@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildServer } from "../src/web/server.js";
-import { createTestEnv, drain, lastText, OWNER_MOBILE } from "./helpers.js";
+import { createAccount } from "../src/services/accounts.js";
+import { createActiveAccount, createTestEnv, drain, lastText, OWNER_MOBILE, textsTo } from "./helpers.js";
 
 type Jar = Map<string, string>;
 
@@ -210,5 +211,185 @@ describe("web onboarding with mocks", () => {
     const { loadConfig } = await import("../src/config.js");
     expect(() => loadConfig({ NODE_ENV: "production", DATABASE_URL: "postgres://x", TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64"), SESSION_SECRET: "s".repeat(40), PUBLIC_BASE_URL: "https://pilot.example" })).toThrow(/cannot run mock adapters/);
     expect(() => loadConfig({ ADAPTER_MODE: "mock", SMS_MODE: "live", TELNYX_API_KEY: "k", TELNYX_PUBLIC_KEY: "p" })).toThrow(/TOKEN_ENCRYPTION_KEY/);
+  });
+});
+
+/** Sign up and get as far as "Check your phone". */
+async function toTextingStep(b: ReturnType<typeof browser>, t: Awaited<ReturnType<typeof createTestEnv>>) {
+  await signUp(b);
+  await b.follow("/onboarding/billing");
+  let res = await b.follow("/auth/google/start");
+  const loc = field(res.body, "location");
+  if (loc) {
+    await b.go("POST", "/onboarding/location", { csrf: field(res.body, "csrf"), location: loc });
+    res = await b.follow("/onboarding");
+  }
+  await b.go("POST", "/onboarding/consent", { csrf: field(res.body, "csrf"), consent: "yes" });
+  await drain(t.ctx);
+  return b.follow("/onboarding");
+}
+
+describe("pages: UI audit", () => {
+  it("shows a real page for unknown addresses, and JSON for API callers", async () => {
+    const t = await createTestEnv();
+    const app = await buildServer(t.ctx);
+    const htmlRes = await app.inject({ method: "GET", url: "/no-such-page", headers: { accept: "text/html" } });
+    expect(htmlRes.statusCode).toBe(404);
+    expect(htmlRes.headers["content-type"]).toContain("text/html");
+    expect(htmlRes.body).toContain("Page not found");
+    const api = await app.inject({ method: "POST", url: "/no-such-page" });
+    expect(api.statusCode).toBe(404);
+    expect(api.json()).toEqual({ error: "not found" });
+    await app.close();
+  });
+
+  it("styles links and focus so they're visible in dark mode and by keyboard", async () => {
+    const t = await createTestEnv();
+    const app = await buildServer(t.ctx);
+    const home = await app.inject({ method: "GET", url: "/" });
+    expect(home.body).toContain("a{color:var(--accent)}");
+    expect(home.body).toContain(":focus-visible");
+    expect(home.body).toContain('name="viewport"');
+    await app.close();
+  });
+
+  it("texting step: readable number, resend after a short wait, and fixing a mistyped mobile", async () => {
+    const t = await createTestEnv();
+    const app = await buildServer(t.ctx);
+    const b = browser(app);
+    let res = await toTextingStep(b, t);
+    expect(res.body).toContain("(555) 555-0100");
+    expect(res.body).not.toContain("+15555550100");
+    expect(textsTo(t)).toHaveLength(1);
+
+    // Straight away: asked to wait, nothing sent.
+    await b.go("POST", "/onboarding/resend", { csrf: field(res.body, "csrf") });
+    await drain(t.ctx);
+    expect(textsTo(t)).toHaveLength(1);
+    expect((await b.follow("/onboarding?error=wait")).body).toContain("Texts can take a minute");
+
+    // Three minutes later: sent again.
+    t.clock.advance(3 * 60_000);
+    res = await b.follow("/onboarding");
+    const again = await b.go("POST", "/onboarding/resend", { csrf: field(res.body, "csrf") });
+    expect(String(again.headers.location)).toContain("sent=1");
+    await drain(t.ctx);
+    expect(textsTo(t)).toHaveLength(2);
+
+    // A mistyped number: the prompt goes to the corrected one.
+    res = await b.follow("/onboarding");
+    await b.go("POST", "/onboarding/mobile", { csrf: field(res.body, "csrf"), mobile: "512-555-0199" });
+    await drain(t.ctx);
+    expect(textsTo(t, "+15125550199")).toHaveLength(1);
+    expect(lastText(t, "+15125550199")).toContain("Reply YES");
+    const a = await t.ctx.db.query<{ mobile: string }>(`SELECT mobile FROM accounts`);
+    expect(a.rows[0]?.mobile).toBe("+15125550199");
+
+    // Without the CSRF token nothing changes.
+    await b.go("POST", "/onboarding/mobile", { mobile: "512-555-0177" });
+    expect((await t.ctx.db.query<{ mobile: string }>(`SELECT mobile FROM accounts`)).rows[0]?.mobile).toBe("+15125550199");
+    await app.close();
+  });
+
+  it("won't move setup onto a number that already has an account, and caps texts a day", async () => {
+    const t = await createTestEnv();
+    const other = await createActiveAccount(t, { mobile: "+15125550111" });
+    await t.ctx.db.query(`UPDATE accounts SET google_location_id = 'another-profile' WHERE id = $1`, [other.id]);
+    const app = await buildServer(t.ctx);
+    const b = browser(app);
+    let res = await toTextingStep(b, t);
+    await b.go("POST", "/onboarding/mobile", { csrf: field(res.body, "csrf"), mobile: "(512) 555-0111" });
+    expect(textsTo(t, "+15125550111")).toHaveLength(0);
+    expect((await b.follow("/onboarding?error=taken")).body).toContain("already has an account");
+
+    for (let i = 0; i < 4; i++) {
+      t.clock.advance(5 * 60_000);
+      res = await b.follow("/onboarding");
+      await b.go("POST", "/onboarding/resend", { csrf: field(res.body, "csrf") });
+    }
+    await drain(t.ctx);
+    expect(textsTo(t).length).toBeLessThanOrEqual(4); // first prompt + at most 3 resends
+    await app.close();
+  });
+
+  it("one business profile can't be run by two accounts", async () => {
+    const t = await createTestEnv();
+    const first = await createActiveAccount(t, { mobile: "+15125550111" });
+    const second = await createAccount(t.ctx, { ownerName: "Sam", mobile: "+15125550122", email: "sam@example.com" });
+    const { selectLocation } = await import("../src/services/onboarding.js");
+    await expect(selectLocation(t.ctx, second.id, t.mocks.google.locations[0]!)).rejects.toThrow("already connected to another");
+    // The owner of the profile can still pick it again.
+    await selectLocation(t.ctx, first.id, t.mocks.google.locations[0]!);
+
+    // Through the web: a clear page, not a crash.
+    const app = await buildServer(t.ctx);
+    const b = browser(app);
+    await signUp(b);
+    await b.follow("/onboarding/billing");
+    let res = await b.follow("/auth/google/start");
+    const loc = field(res.body, "location");
+    if (loc) res = await b.go("POST", "/onboarding/location", { csrf: field(res.body, "csrf"), location: t.mocks.google.locations[0]!.locationId });
+    expect(res.statusCode).toBeGreaterThanOrEqual(400);
+    expect(res.body).toContain("already connected to another Profile Pilot account");
+    await app.close();
+  });
+
+  it("location picker: a Google outage and an account with no profiles get clear pages", async () => {
+    const t = await createTestEnv();
+    const app = await buildServer(t.ctx);
+    const b = browser(app);
+    await signUp(b);
+    await b.follow("/onboarding/billing");
+    const saved = [...t.mocks.google.locations];
+    t.mocks.google.locations.splice(0); // no profiles at all
+    let res = await b.follow("/auth/google/start");
+    expect(res.body).toContain("doesn&#39;t manage any business profiles");
+
+    t.mocks.google.locations.push(...saved);
+    const orig = t.mocks.google.listLocations.bind(t.mocks.google);
+    t.mocks.google.listLocations = async () => {
+      throw new Error("503 from Google");
+    };
+    res = await b.follow("/onboarding");
+    expect(res.statusCode).toBe(503);
+    expect(res.body).toContain("load your Google profiles just now");
+    t.mocks.google.listLocations = orig;
+    await app.close();
+  });
+
+  it("history: local 12-hour times, plain billing words, real photo count, banners for STOP and failed payment", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    await t.ctx.db.query(`UPDATE accounts SET timezone = 'Asia/Kolkata' WHERE id = $1`, [a.id]);
+    for (let i = 0; i < 25; i++) {
+      await t.ctx.db.query(`INSERT INTO photos (account_id, status, caption, created_at, posted_at) VALUES ($1, 'posted', 'job', $2, $2)`, [a.id, new Date(t.clock.now().getTime() - i * 60_000)]);
+    }
+    await t.ctx.db.query(`INSERT INTO messages (account_id, direction, kind, body, created_at) VALUES ($1, 'in', 'owner_text', 'hi', $2)`, [a.id, t.clock.now()]);
+    const app = await buildServer(t.ctx);
+    const { hmac } = await import("../src/lib/crypto.js");
+    const value = `${a.id}.0.${Math.floor(t.clock.now().getTime() / 1000) + 3600}`;
+    const cookie = `pp_session=${value}.${hmac(t.ctx.sessionSecret, `session:${value}`)}`;
+    let res = await app.inject({ method: "GET", url: "/history", headers: { cookie } });
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toContain("25 photos posted");
+    expect(res.body).toMatch(/Free trial/);
+    expect(res.body).not.toContain("trialing");
+    // T0 is 15:00 UTC = 8:30 PM in India; the half hour must survive.
+    expect(res.body).toContain("8:30 PM");
+    expect(res.body).toContain("(555) 555-0100");
+    expect(res.body).toContain('href="/account/cancel"');
+    expect(res.body).not.toContain("confirm(");
+
+    await t.ctx.db.query(`UPDATE accounts SET billing_status = 'past_due', sms_opted_out_at = $2, offboard_at = $3 WHERE id = $1`, [a.id, t.clock.now(), new Date(t.clock.now().getTime() + 3 * 86400_000)]);
+    res = await app.inject({ method: "GET", url: "/history", headers: { cookie } });
+    expect(res.body).toContain("You texted STOP");
+    expect(res.body).toContain("text START to (555) 555-0100");
+    expect(res.body).toContain("Your last payment didn't go through");
+    expect(res.body).toContain("Payment overdue");
+
+    const confirm = await app.inject({ method: "GET", url: "/account/cancel", headers: { cookie } });
+    expect(confirm.body).toContain("Cancel Profile Pilot?");
+    expect(confirm.body).toContain('action="/account/cancel"');
+    await app.close();
   });
 });

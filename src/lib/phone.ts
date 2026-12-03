@@ -19,3 +19,9 @@ export function pickTextingLine(fromNumbers: string[], ownerMobile: string): str
   for (const ch of ownerMobile) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
   return fromNumbers[h % fromNumbers.length]!;
 }
+
+/** "(512) 555-0142" for a US E.164 number; anything else is returned as is. */
+export function formatUsPhone(e164: string): string {
+  const m = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(e164);
+  return m ? `(${m[1]}) ${m[2]}-${m[3]}` : e164;
+}

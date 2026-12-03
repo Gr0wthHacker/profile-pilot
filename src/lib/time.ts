@@ -72,3 +72,8 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 export function shortDate(d: LocalDate): string {
   return `${MONTHS[d.month - 1]} ${d.day}`;
 }
+
+/** "2:05 PM" in the owner's time zone. */
+export function localTime(at: Date, timeZone: string): string {
+  return new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", minute: "2-digit", hour12: true }).format(at);
+}

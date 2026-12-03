@@ -1,14 +1,14 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { AppContext } from "../context.js";
 import { randomToken } from "../lib/crypto.js";
-import { normalizeUsPhone } from "../lib/phone.js";
-import { localParts, shortDate } from "../lib/time.js";
-import { type Account, createAccount, getAccount, ValidationError } from "../services/accounts.js";
+import { formatUsPhone, normalizeUsPhone } from "../lib/phone.js";
+import { localParts, localTime, shortDate } from "../lib/time.js";
+import { type Account, createAccount, findByMobile, getAccount, ValidationError } from "../services/accounts.js";
 import { hitRateLimit } from "../services/ratelimit.js";
 import { allowedPlan, handleBillingEvent, startCheckout } from "../services/billing.js";
 import { maskPhone } from "../services/messaging.js";
 import { requestCancellation } from "../services/offboarding.js";
-import { CONSENT_TEXT, connectGoogle, FREE_NOTICE, giveConsent, listLocationsFor, onboardingStep, selectLocation, UserFacingError } from "../services/onboarding.js";
+import { CONSENT_TEXT, connectGoogle, FREE_NOTICE, giveConsent, listLocationsFor, onboardingStep, selectLocation, sendOptInPrompt, UserFacingError } from "../services/onboarding.js";
 import {
   checkCsrf,
   checkFormToken,
@@ -59,10 +59,10 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
 <p>New review? We text you a reply to approve with YES. Text us a job photo and we post it. Every Monday you get your numbers. $24 a month after a 14-day free trial.</p>
 <form class="card" method="post" action="/signup">
   <input type="hidden" name="form_token" value="${token}">
-  ${error ? html`<p class="error">${error}</p>` : ""}
+  ${error ? html`<p class="error" role="alert">${error}</p>` : ""}
   <label for="owner_name">Your name</label><input id="owner_name" name="owner_name" type="text" autocomplete="name" required value="${values.owner_name ?? ""}">
   <label for="business_name">Business name</label><input id="business_name" name="business_name" type="text" value="${values.business_name ?? ""}">
-  <label for="mobile">Mobile number (we text this number)</label><input id="mobile" name="mobile" type="tel" autocomplete="tel" required value="${values.mobile ?? ""}">
+  <label for="mobile">Mobile number (we text this number)</label><input id="mobile" name="mobile" type="tel" inputmode="tel" autocomplete="tel" required value="${values.mobile ?? ""}">
   <label for="email">Email (copies of every text)</label><input id="email" name="email" type="email" autocomplete="email" required value="${values.email ?? ""}">
   <input type="hidden" name="timezone" id="tz">
   <p class="muted">${SIGNUP_SMS_DISCLOSURE} See our <a href="/terms">Terms</a> and <a href="/privacy">Privacy Policy</a>.</p>
@@ -136,8 +136,15 @@ ${q.checkout === "cancelled" ? html`<p class="error">Checkout was cancelled. You
           page(
             "Check your phone",
             html`<h1>Check your phone</h1><div class="card">
-<p>We texted ${maskPhone(a.mobile)} from ${a.texting_line}. Reply <strong>YES</strong> to finish setup.</p>
-<p class="muted">Save this number as "Profile Pilot" so you know it's us.</p></div>`,
+${q.sent === "1" ? html`<p role="status"><strong>Sent again.</strong></p>` : ""}
+${q.error ? html`<p class="error" role="alert">${q.error === "limit" ? "You've asked for a few texts already. Please try again later." : q.error === "wait" ? "We just sent it. Texts can take a minute or two to arrive." : q.error === "taken" ? "That number already has an account." : "Please enter a US mobile number."}</p>` : ""}
+<p>We texted ${maskPhone(a.mobile)} from ${formatUsPhone(a.texting_line)}. Reply <strong>YES</strong> to finish setup.</p>
+<p class="muted">Save ${formatUsPhone(a.texting_line)} as "Profile Pilot" so you know it's us.</p>
+<form method="post" action="/onboarding/resend"><input type="hidden" name="csrf" value="${csrfFor(a)}"><button class="btn btn-quiet" type="submit">Text me again</button></form>
+<h2>Wrong number?</h2>
+<form method="post" action="/onboarding/mobile" class="inline"><input type="hidden" name="csrf" value="${csrfFor(a)}">
+<div style="flex:1 1 200px"><label for="new_mobile">Your mobile number</label><input id="new_mobile" name="mobile" type="tel" inputmode="tel" autocomplete="tel" required></div>
+<button class="btn btn-quiet" type="submit">Update and text me</button></form></div>`,
           ),
         );
       case "done":
@@ -220,7 +227,22 @@ ${q.checkout === "cancelled" ? html`<p class="error">Checkout was cancelled. You
   app.get("/onboarding/location", async (req, reply) => {
     const a = await current(req);
     if (!a) return reply.redirect("/");
-    const locations = await listLocationsFor(ctx, a);
+    let locations;
+    try {
+      locations = await listLocationsFor(ctx, a);
+    } catch (e) {
+      ctx.log.warn("listing profiles failed", { accountId: a.id, error: (e as Error).message });
+      return send(reply, errorPage("We couldn't load your Google profiles just now. Please try again in a minute."), 503);
+    }
+    if (locations.length === 0) {
+      return send(
+        reply,
+        page(
+          "No profiles found",
+          html`<h1>No business profiles found</h1><div class="card"><p>The Google account you connected doesn't manage any business profiles. Connect the Google account that owns your profile.</p><a class="btn" href="/auth/google/start">Connect a different Google account</a></div>`,
+        ),
+      );
+    }
     return send(
       reply,
       page(
@@ -245,7 +267,12 @@ ${locations.map(
     const [accountName, locationId] = (b.location ?? "").split("|");
     const loc = (await listLocationsFor(ctx, a)).find((l) => l.accountName === accountName && l.locationId === locationId);
     if (!loc) return send(reply, errorPage("Please pick one of your profiles."), 400);
-    await selectLocation(ctx, a.id, loc);
+    try {
+      await selectLocation(ctx, a.id, loc);
+    } catch (e) {
+      if (e instanceof UserFacingError) return send(reply, errorPage(e.message), 409);
+      throw e;
+    }
     return reply.redirect("/onboarding");
   });
 
@@ -279,7 +306,74 @@ ${error ? html`<p class="error">${error}</p>` : ""}
     return reply.redirect("/onboarding");
   });
 
+  // ---------- Fixing setup by text ----------
+
+  app.post("/onboarding/resend", async (req, reply) => {
+    const a = await current(req);
+    const b = req.body as Body;
+    if (!a || !csrfOk(a, b.csrf)) return reply.redirect("/");
+    if (onboardingStep(a, billingRequired) !== "texting") return reply.redirect("/onboarding");
+    // Texts can take a minute to arrive; don't send a second one straight away.
+    if (a.opt_in_prompted_at && ctx.clock.now().getTime() - a.opt_in_prompted_at.getTime() < 2 * 60_000) return reply.redirect("/onboarding?error=wait");
+    if (await hitRateLimit(ctx, `optin_resend:${a.id}`, 3, 24 * 3600_000)) return reply.redirect("/onboarding?error=limit");
+    await ctx.db.query(`UPDATE accounts SET opt_in_prompted_at = NULL WHERE id = $1`, [a.id]);
+    await sendOptInPrompt(ctx, { ...a, opt_in_prompted_at: null });
+    return reply.redirect("/onboarding?sent=1");
+  });
+
+  // A typo in the mobile number would otherwise leave the owner stuck waiting for a text that went elsewhere.
+  app.post("/onboarding/mobile", async (req, reply) => {
+    const a = await current(req);
+    const b = req.body as Body;
+    if (!a || !csrfOk(a, b.csrf)) return reply.redirect("/");
+    if (onboardingStep(a, billingRequired) !== "texting") return reply.redirect("/onboarding");
+    const mobile = normalizeUsPhone(b.mobile ?? "");
+    if (!mobile) return reply.redirect("/onboarding?error=invalid");
+    if (await hitRateLimit(ctx, `optin_resend:${a.id}`, 3, 24 * 3600_000)) return reply.redirect("/onboarding?error=limit");
+    if (mobile !== a.mobile) {
+      const other = await findByMobile(ctx, mobile);
+      if (other) return reply.redirect("/onboarding?error=taken");
+      await ctx.db.query(`UPDATE accounts SET mobile = $2, opt_in_prompted_at = NULL WHERE id = $1`, [a.id, mobile]);
+    }
+    await sendOptInPrompt(ctx, { ...a, mobile, opt_in_prompted_at: null });
+    return reply.redirect("/onboarding?sent=1");
+  });
+
   // ---------- History, billing, cancel ----------
+
+  function billingLabel(a: Account): string {
+    const day = (d: Date | null) => (d ? shortDate(localParts(d, a.timezone)) : null);
+    switch (a.billing_status) {
+      case "trialing":
+        return a.trial_ends_at ? `Free trial until ${day(a.trial_ends_at)}` : "Free trial";
+      case "active":
+        return "Pilot, $24 a month";
+      case "past_due":
+      case "unpaid":
+        return "Payment overdue";
+      case "canceled":
+      case "incomplete_expired":
+        return "Subscription ended";
+      default:
+        return "Not started";
+    }
+  }
+
+  /** Things the owner needs to act on, shown above the history. */
+  function banners(a: Account, csrf: string) {
+    const out = [];
+    if (a.sms_opted_out_at && a.offboard_at) {
+      out.push(
+        html`<div class="banner" role="status"><strong>You texted STOP.</strong> We've stopped texting you, and your account closes on ${shortDate(localParts(a.offboard_at, a.timezone))}. To keep it, text START to ${formatUsPhone(a.texting_line)} before then.</div>`,
+      );
+    }
+    if (a.billing_status === "past_due" || a.billing_status === "unpaid") {
+      out.push(
+        html`<div class="banner" role="status"><strong>Your last payment didn't go through.</strong> Update your card to keep replies and posts going.<form method="post" action="/billing/portal"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Update card</button></form></div>`,
+      );
+    }
+    return out;
+  }
 
   app.get("/history", async (req, reply) => {
     const a = await current(req);
@@ -290,29 +384,29 @@ ${error ? html`<p class="error">${error}</p>` : ""}
       [a.id],
     );
     const replies = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM review_drafts WHERE account_id = $1 AND status = 'posted'`, [a.id]);
+    const photoCount = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM photos WHERE account_id = $1 AND status = 'posted'`, [a.id]);
     const photos = await ctx.db.query<{ caption: string | null; post_url: string | null; posted_at: Date }>(
       `SELECT caption, post_url, posted_at FROM photos WHERE account_id = $1 AND status = 'posted' ORDER BY posted_at DESC LIMIT 20`,
       [a.id],
     );
-    const when = (d: Date) => {
-      const p = localParts(d, a.timezone);
-      return `${shortDate(p)}, ${String(p.hour).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
-    };
-    const trial = a.billing_status === "trialing" && a.trial_ends_at ? html` · trial ends ${shortDate(localParts(a.trial_ends_at, a.timezone))}` : "";
+    const when = (d: Date) => `${shortDate(localParts(d, a.timezone))}, ${localTime(d, a.timezone)}`;
+    const billing = billingLabel(a);
     const csrf = csrfFor(a);
     return send(
       reply,
       page(
         "History",
         html`<h1>${a.google_location_title ?? "Your profile"}</h1>
-<p class="muted">Plan: Pilot, ${a.billing_status}${trial} · ${replies.rows[0]?.n ?? 0} replies posted · ${photos.rows.length} photos posted</p>
+${banners(a, csrf)}
+<p class="muted">${billing} · ${replies.rows[0]?.n ?? 0} replies posted · ${photoCount.rows[0]?.n ?? 0} photos posted</p>
+<p class="muted">Your texting line: <strong>${formatUsPhone(a.texting_line)}</strong>. Text it a job photo any time.</p>
 <h2>Texts</h2><div class="card"><ul class="log">
 ${msgs.rows.length ? msgs.rows.map((m) => html`<li><div class="tag">${m.direction === "out" ? "Profile Pilot" : "You"} · ${when(m.created_at)}${m.status === "failed" ? " · not delivered" : ""}</div><div>${m.body}</div></li>`) : html`<li class="muted">No texts yet.</li>`}
 </ul></div>
 ${photos.rows.length ? html`<h2>Photos posted</h2><div class="card"><ul class="log">${photos.rows.map((p) => html`<li>${p.caption ?? ""} ${p.post_url ? html`<a href="${p.post_url}" rel="noopener">View on Google</a>` : ""}</li>`)}</ul></div>` : ""}
 <h2>Account</h2><div class="card">
 <form method="post" action="/billing/portal"><input type="hidden" name="csrf" value="${csrf}"><button class="btn-quiet btn" type="submit">Manage billing</button></form>
-<form method="post" action="/account/cancel" onsubmit="return confirm('Cancel Profile Pilot? We will remove our Google access and delete your data.')"><input type="hidden" name="csrf" value="${csrf}"><button class="btn-quiet btn danger" type="submit">Cancel account</button></form>
+<p><a class="btn btn-quiet danger" href="/account/cancel">Cancel account</a></p>
 <form method="post" action="/logout"><input type="hidden" name="csrf" value="${csrf}"><button class="btn-quiet btn" type="submit">Sign out everywhere</button></form>
 </div>`,
       ),
@@ -328,6 +422,21 @@ ${photos.rows.length ? html`<h2>Photos posted</h2><div class="card"><ul class="l
     return reply.redirect(url);
   });
 
+  app.get("/account/cancel", async (req, reply) => {
+    const a = await current(req);
+    if (!a) return reply.redirect("/login");
+    return send(
+      reply,
+      page(
+        "Cancel Profile Pilot",
+        html`<h1>Cancel Profile Pilot?</h1><div class="card">
+<p>We'll stop texting you, cancel your subscription, remove our access to your Google profile, and delete the photos and review text we stored. Replies and photos already on Google stay there.</p>
+<form method="post" action="/account/cancel"><input type="hidden" name="csrf" value="${csrfFor(a)}"><button class="btn danger btn-quiet" type="submit">Yes, cancel my account</button></form>
+<p><a href="/history">Keep my account</a></p></div>`,
+      ),
+    );
+  });
+
   app.post("/account/cancel", async (req, reply) => {
     const a = await current(req);
     const b = req.body as Body;
@@ -335,7 +444,7 @@ ${photos.rows.length ? html`<h2>Photos posted</h2><div class="card"><ul class="l
     await requestCancellation(ctx, a.id, "cancelled on the web");
     await ctx.db.query(`UPDATE accounts SET session_version = session_version + 1 WHERE id = $1`, [a.id]);
     clearSession(reply);
-    return send(reply, page("Cancelled", html`<h1>You're cancelled</h1><div class="card"><p>We're removing our access to your Google profile and deleting your data now. Thanks for trying Profile Pilot.</p></div>`));
+    return send(reply, page("Cancelled", html`<h1>You're cancelled</h1><div class="card"><p>We're removing our access to your Google profile and deleting your data now. Thanks for trying Profile Pilot.</p><p class="muted">Changed your mind later? You can sign up again any time.</p></div>`));
   });
 
   // Signing out ends every session for the account (on every device), so a lost phone can be signed out from a laptop.
