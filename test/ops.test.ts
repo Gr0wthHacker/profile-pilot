@@ -129,6 +129,7 @@ describe("lost Google access", () => {
     acct = await requireAccount(t.ctx, a.id);
     expect(acct.google_disconnected_at).toBeNull();
     expect(acct.google_location_id).toBe("2002");
+    await drain(t.ctx); // notifications are turned back on by a retried job
     expect(t.mocks.google.notificationsEnabledFor).toContain("accounts/1001");
   });
 

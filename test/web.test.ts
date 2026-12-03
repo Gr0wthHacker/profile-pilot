@@ -345,7 +345,9 @@ describe("pages: UI audit", () => {
     let res = await b.follow("/auth/google/start");
     expect(res.body).toContain("doesn&#39;t manage any business profiles");
 
-    t.mocks.google.locations.push(...saved);
+    t.mocks.google.locations.push(...saved, { accountName: "accounts/1001", locationId: "2003", title: "Rivera Plumbing North" });
+    res = await b.follow("/auth/google/start");
+    expect(res.body).toContain("Rivera Plumbing North"); // two profiles: the picker
     const orig = t.mocks.google.listLocations.bind(t.mocks.google);
     t.mocks.google.listLocations = async () => {
       throw new Error("503 from Google");

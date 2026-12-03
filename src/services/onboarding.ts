@@ -49,19 +49,27 @@ export async function connectGoogle(ctx: AppContext, accountId: string, tokens: 
     const clash = await ctx.db.query(`SELECT 1 FROM accounts WHERE google_sub = $1 AND id <> $2 AND status <> 'deleted'`, [sub, accountId]);
     if (clash.rowCount) throw new UserFacingError("That Google account is already connected to another Profile Pilot account.");
   }
+  // Look before saving anything: a Google account that manages no profile is the wrong one.
+  const locations = await ctx.adapters.google.listLocations(tokens.accessToken);
+  if (locations.length === 0) throw new UserFacingError("That Google account doesn't manage any business profiles. Sign in with the account that owns your profile.");
+  const before = await requireAccount(ctx, accountId);
   await ctx.db.query(
     `UPDATE accounts SET google_sub = $2, google_email = $3, google_refresh_token_enc = $4, google_access_token_enc = $5, google_token_expires_at = $6,
        google_disconnected_at = NULL, google_reconnect_texted_at = NULL
      WHERE id = $1`,
     [accountId, sub, tokens.idToken?.email ?? null, ctx.cipher.encrypt(tokens.refreshToken, `${accountId}:refresh`), ctx.cipher.encrypt(tokens.accessToken, `${accountId}:access`), tokens.expiresAt],
   );
-  const locations = await ctx.adapters.google.listLocations(tokens.accessToken);
-  const before = await requireAccount(ctx, accountId);
   // Reconnecting after a lost grant: keep the profile they picked if this Google account still manages it.
   const keep = before.google_location_id && locations.find((l) => l.accountName === before.google_account_name && l.locationId === before.google_location_id);
   if (keep) {
-    if (before.consent_at) await ctx.adapters.google.enableNotifications(tokens.accessToken, keep.accountName);
-  } else if (locations.length === 1) await selectLocation(ctx, accountId, locations[0]!);
+    if (before.consent_at) await enqueue(ctx, "google.enable_notifications", { accountId });
+  } else {
+    // Their old profile isn't managed by this Google account: don't keep pointing at it. They pick again.
+    if (before.google_location_id) await ctx.db.query(`UPDATE accounts SET google_account_name = NULL, google_location_id = NULL, google_location_title = NULL WHERE id = $1`, [accountId]);
+    if (locations.length === 1) await selectLocation(ctx, accountId, locations[0]!);
+  }
+  // Drafts that queued while Google was disconnected go out again.
+  if (before.sms_opt_in_at) await enqueue(ctx, "review.prompt_next", { accountId });
   return locations;
 }
 
@@ -73,12 +81,18 @@ export async function selectLocation(ctx: AppContext, accountId: string, loc: Go
   // Two accounts on one profile would both draft and post replies to the same reviews.
   const taken = await ctx.db.query(`SELECT 1 FROM accounts WHERE google_location_id = $1 AND id <> $2 AND status <> 'deleted'`, [loc.locationId, accountId]);
   if (taken.rowCount) throw new UserFacingError("That business profile is already connected to another Profile Pilot account. Sign in to that account, or contact support if it isn't yours.");
-  await ctx.db.query(`UPDATE accounts SET google_account_name = $2, google_location_id = $3, google_location_title = $4 WHERE id = $1`, [
-    accountId,
-    loc.accountName,
-    loc.locationId,
-    loc.title,
-  ]);
+  const r = await ctx.db.query<{ consent_at: Date | null }>(
+    `UPDATE accounts SET google_account_name = $2, google_location_id = $3, google_location_title = $4 WHERE id = $1 RETURNING consent_at`,
+    [accountId, loc.accountName, loc.locationId, loc.title],
+  );
+  if (r.rows[0]?.consent_at) await enqueue(ctx, "google.enable_notifications", { accountId });
+}
+
+/** Turn on Google's live review notifications. A job of its own, so a Google error is retried and never blocks setup. */
+export async function enableReviewNotifications(ctx: AppContext, accountId: string): Promise<void> {
+  const a = await requireAccount(ctx, accountId);
+  if (a.status === "deleted" || a.status === "cancelled" || !a.google_account_name || !a.google_refresh_token_enc || !a.consent_at) return;
+  await ctx.adapters.google.enableNotifications(await googleAccessToken(ctx, a), a.google_account_name);
 }
 
 /** The owner ticked the consent box: record it, turn on review notifications, and send the opt-in text. */
@@ -88,8 +102,9 @@ export async function giveConsent(ctx: AppContext, accountId: string, source: st
   const now = ctx.clock.now();
   await recordConsent(ctx, accountId, "post_and_reply", true, `${CONSENT_TEXT}\n\n${FREE_NOTICE}`, source);
   await ctx.db.query(`UPDATE accounts SET consent_at = $2 WHERE id = $1`, [accountId, now]);
-  await ctx.adapters.google.enableNotifications(await googleAccessToken(ctx, account), account.google_account_name);
+  // The opt-in text first: a Google hiccup must not leave the owner waiting for a text that never comes.
   await sendOptInPrompt(ctx, { ...account, consent_at: now });
+  await enqueue(ctx, "google.enable_notifications", { accountId }, { maxAttempts: 8 });
 }
 
 export async function sendOptInPrompt(ctx: AppContext, account: Account): Promise<void> {

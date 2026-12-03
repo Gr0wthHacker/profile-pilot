@@ -80,6 +80,10 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
         `UPDATE accounts SET stripe_customer_id = $2, stripe_subscription_id = $3, billing_status = $4, trial_ends_at = $5, billing_event_at = COALESCE($6, billing_event_at) WHERE id = $1`,
         [a.id, ev.customerId, ev.subscriptionId, ev.status, ev.trialEnd, ev.created ?? null],
       );
+      // Back in good standing after a failed payment: drafts that queued meanwhile go out.
+      if (["past_due", "unpaid", "incomplete"].includes(a.billing_status) && ["active", "trialing"].includes(ev.status) && a.sms_opt_in_at) {
+        await enqueue(ctx, "review.prompt_next", { accountId: a.id });
+      }
       return;
     }
     case "subscription_deleted": {

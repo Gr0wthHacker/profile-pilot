@@ -1,7 +1,7 @@
 import type { AppContext } from "../context.js";
 import { offboard, purgeExpired } from "../services/offboarding.js";
 import { sendTrialEndingText } from "../services/billing.js";
-import { afterOptIn, dayThreeCheckIn, dueForNoPostNudge, sendNoPostNudge } from "../services/onboarding.js";
+import { afterOptIn, dayThreeCheckIn, dueForNoPostNudge, enableReviewNotifications, sendNoPostNudge } from "../services/onboarding.js";
 import { deliverMessage, sendEmailCopy } from "../services/messaging.js";
 import { processPhoto } from "../services/photos.js";
 import { checkReplyState, expireDraft, expireOverdue, handleReviewNotification, postReply, promptNext, reconcileReviews } from "../services/reviews.js";
@@ -35,15 +35,27 @@ const handlers: { [T in JobType]: Handler<T> } = {
     ctx.log.info("retention purge", r);
   },
   "scheduler.tick": (ctx) => schedulerTick(ctx),
+  "google.enable_notifications": (ctx, p) => enableReviewNotifications(ctx, p.accountId),
 };
 
 /** Recurring work, run every few minutes: Monday summaries, expired drafts, daily per-account checks, the daily purge. */
 export async function schedulerTick(ctx: AppContext): Promise<void> {
-  await queueDueSummaries(ctx);
-  await expireOverdue(ctx);
   const day = ctx.clock.now().toISOString().slice(0, 10);
-  await enqueue(ctx, "retention.purge", {}, { dedupeKey: `purge:${day}` });
-  await queueDailyAccountChecks(ctx, day);
+  // Each step on its own, cheapest and most important first, so one failure can't stop the others.
+  const steps: Array<[string, () => Promise<unknown>]> = [
+    ["expire", () => expireOverdue(ctx)],
+    ["purge", () => enqueue(ctx, "retention.purge", {}, { dedupeKey: `purge:${day}` })],
+    ["summaries", () => queueDueSummaries(ctx)],
+    ["daily checks", () => queueDailyAccountChecks(ctx, day)],
+  ];
+  for (const [name, run] of steps) {
+    try {
+      await run();
+    } catch (e) {
+      ctx.log.error("scheduler step failed", { step: name, error: (e as Error).message });
+      await ctx.adapters.alerts.send({ title: `scheduler step ${name} failed`, detail: { error: (e as Error).message } }).catch(() => undefined);
+    }
+  }
 }
 
 /** Once a day per account: look for reviews Pub/Sub missed, and check whether the 30-day photo nudge is due. */
@@ -51,8 +63,12 @@ async function queueDailyAccountChecks(ctx: AppContext, day: string): Promise<vo
   const r = await ctx.db.query<Account>(`SELECT * FROM accounts WHERE status = 'active' AND sms_opted_out_at IS NULL`);
   for (const a of r.rows) {
     if (!isServiceable(a)) continue;
-    await enqueue(ctx, "review.reconcile", { accountId: a.id }, { dedupeKey: `reconcile:${a.id}:${day}`, maxAttempts: 3 });
-    if (await dueForNoPostNudge(ctx, a)) await enqueue(ctx, "nudge.no_post", { accountId: a.id }, { dedupeKey: `nudge:${a.id}:${day}` });
+    try {
+      await enqueue(ctx, "review.reconcile", { accountId: a.id }, { dedupeKey: `reconcile:${a.id}:${day}`, maxAttempts: 3 });
+      if (await dueForNoPostNudge(ctx, a)) await enqueue(ctx, "nudge.no_post", { accountId: a.id }, { dedupeKey: `nudge:${a.id}:${day}` });
+    } catch (e) {
+      ctx.log.error("daily check failed", { accountId: a.id, error: (e as Error).message });
+    }
   }
 }
 
@@ -96,6 +112,9 @@ async function onFinalFailure(ctx: AppContext, job: Job, error: string, alert: b
       // The owner never got this text: show it as not delivered in their history.
       const { messageId } = job.payload as JobPayloads["message.deliver"];
       await ctx.db.query(`UPDATE messages SET status = 'failed', error = $2 WHERE id = $1 AND status = 'queued'`, [messageId, error.slice(0, 500)]);
+      // The email copy is the fallback: send it even though the text didn't go.
+      const m = await ctx.db.query(`SELECT 1 FROM messages WHERE id = $1 AND email_copy_status = 'queued'`, [messageId]);
+      if (m.rowCount) await enqueue(ctx, "message.email_copy", { messageId }, { dedupeKey: `email:${messageId}`, maxAttempts: 5 });
     }
     if (alert) await ctx.adapters.alerts.send({ title: `job ${job.type} gave up`, detail: { jobId: job.id, attempts: job.attempts, error } });
   } catch (e) {

@@ -57,7 +57,11 @@ export async function offboard(ctx: AppContext, accountId: string): Promise<void
   // Google first: removing our access is the step Google's policy puts a deadline on.
   if (a.google_refresh_token_enc) {
     const refresh = ctx.cipher.decrypt(a.google_refresh_token_enc, `${a.id}:refresh`);
-    if (a.google_account_name) {
+    // Google's notification setting covers the whole business account; another of our customers may share it.
+    const shared = a.google_account_name
+      ? await ctx.db.query(`SELECT 1 FROM accounts WHERE google_account_name = $1 AND id <> $2 AND status IN ('pending', 'active') LIMIT 1`, [a.google_account_name, a.id])
+      : null;
+    if (a.google_account_name && !shared?.rowCount) {
       try {
         const token = (await ctx.adapters.google.refresh(refresh)).accessToken;
         await ctx.adapters.google.disableNotifications(token, a.google_account_name);
@@ -125,6 +129,8 @@ export async function purgeExpired(ctx: AppContext): Promise<{ apiContent: numbe
     await ctx.adapters.storage.delete(p.storage_key);
     await ctx.db.query(`UPDATE photos SET storage_deleted_at = $2, storage_key = NULL WHERE id = $1`, [p.id, now]);
   }
+  // A draft still queued after 30 days is too old to ask about, and its text names the reviewer.
+  await ctx.db.query(`UPDATE review_drafts SET status = 'expired', decision = 'stale', draft_text = '' WHERE status = 'queued' AND created_at < $1`, [cutoff]);
   // Star ratings and Google's moderation reasons on our drafts are Google data too.
   await ctx.db.query(`UPDATE review_drafts SET star_rating = NULL, reply_state_reason = NULL WHERE created_at < $1 AND (star_rating IS NOT NULL OR reply_state_reason IS NOT NULL)`, [cutoff]);
   await ctx.db.query(`DELETE FROM oauth_states WHERE created_at < $1`, [new Date(now.getTime() - 3600_000)]);

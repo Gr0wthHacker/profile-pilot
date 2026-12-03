@@ -76,7 +76,7 @@ export class MockGoogle implements GoogleBusinessAdapter {
   }
   async getReview(_t: string, reviewName: string): Promise<GoogleReview> {
     const r = this.reviews.get(reviewName);
-    if (!r) throw new Error(`Review not found: ${reviewName}`);
+    if (!r) throw Object.assign(new Error(`Review not found: ${reviewName}`), { status: 404 });
     return structuredClone(r);
   }
   async listReviews(_t: string, accountName: string, locationId: string) {

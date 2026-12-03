@@ -25,6 +25,7 @@ export type JobPayloads = {
   "account.offboard": { accountId: string; reason: string };
   "retention.purge": Record<string, never>;
   "scheduler.tick": Record<string, never>;
+  "google.enable_notifications": { accountId: string };
 };
 
 export type JobType = keyof JobPayloads;

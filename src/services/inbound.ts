@@ -1,13 +1,16 @@
 import type { InboundSms } from "../adapters/types.js";
 import type { AppContext } from "../context.js";
 import { normalizeUsPhone } from "../lib/phone.js";
+import { isStopPhrase, isTapback, isYes } from "../lib/replies.js";
 import { DAY, localParts, shortDate } from "../lib/time.js";
 import { type Account, findByMobile, isServiceable, recordConsent } from "./accounts.js";
 import { logInbound, sendToOwner } from "./messaging.js";
-import { scheduleCancellation, undoScheduledCancellation } from "./offboarding.js";
+import { hitRateLimit } from "./ratelimit.js";
+import { requestCancellation, scheduleCancellation, undoScheduledCancellation } from "./offboarding.js";
 import { handleOptIn, OPT_IN_TEXT, sendOptInPrompt } from "./onboarding.js";
 import { receivePhoto } from "./photos.js";
-import { handleOwnerDecision } from "./reviews.js";
+import { enqueue } from "../queue/queue.js";
+import { handleOwnerDecision, yesAfterExpiry } from "./reviews.js";
 
 /**
  * Routes a text that arrived on the shared line. The sender is matched to an account
@@ -16,7 +19,6 @@ import { handleOwnerDecision } from "./reviews.js";
  */
 const STOP_WORDS = new Set(["STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT", "REVOKE", "OPTOUT"]);
 const HELP_WORDS = new Set(["HELP", "INFO"]);
-const OPT_IN_YES = /^(y|yes|yep|yeah|ok|okay|start|unstop)[.!]*$/i;
 const RESUBSCRIBE_WORDS = new Set(["START", "UNSTOP", "YES", "RESUME"]);
 
 export type InboundOutcome =
@@ -42,12 +44,24 @@ export async function handleInboundSms(ctx: AppContext, sms: InboundSms): Promis
   }
 
   const text = sms.text.trim();
-  const keyword = text.toUpperCase().replace(/[^A-Z]/g, "");
-  const kind = sms.media.length ? "photo_in" : "owner_text";
-  const messageId = await logInbound(ctx, account.id, { providerId: sms.providerId, body: text, mediaCount: sms.media.length, kind });
+  // An MMS can carry a text part (or a contact card) beside the photo; only images go down the photo path.
+  const media = sms.media.filter((m) => !m.contentType || m.contentType.startsWith("image/"));
+  const kind = media.length ? "photo_in" : "owner_text";
+  const messageId = await logInbound(ctx, account.id, { providerId: sms.providerId, body: text, mediaCount: media.length, kind });
   if (!messageId && sms.providerId) return "duplicate"; // webhook retry
 
-  if (STOP_WORDS.has(keyword)) {
+  try {
+    return await routeInbound(ctx, account, { ...sms, media }, text, messageId);
+  } catch (e) {
+    // Let the carrier's retry through, so a STOP or a YES is never lost to a passing error.
+    if (messageId) await ctx.db.query(`UPDATE messages SET provider_id = NULL, kind = 'owner_text_failed' WHERE id = $1`, [messageId]);
+    throw e;
+  }
+}
+
+async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, text: string, messageId: string | null): Promise<InboundOutcome> {
+  const keyword = text.toUpperCase().replace(/[^A-Z]/g, "");
+  if (STOP_WORDS.has(keyword) || (!sms.media.length && isStopPhrase(text))) {
     if (!account.sms_opted_out_at) await handleStop(ctx, account, messageId);
     return "stop";
   }
@@ -65,11 +79,18 @@ export async function handleInboundSms(ctx: AppContext, sms: InboundSms): Promis
   }
 
   if (!account.sms_opt_in_at) {
-    if (account.consent_at && OPT_IN_YES.test(text)) {
+    if (account.consent_at && (isYes(text) || ["START", "UNSTOP"].includes(keyword))) {
       await handleOptIn(ctx, account, messageId);
       return "opt_in";
     }
-    if (account.consent_at) await sendOptInPrompt(ctx, account);
+    if (account.consent_at) {
+      const due = !account.opt_in_prompted_at || ctx.clock.now().getTime() - account.opt_in_prompted_at.getTime() >= DAY;
+      if (due) await sendOptInPrompt(ctx, account);
+      // The prompt itself goes once a day; a short answer means they always hear back.
+      else if (!(await hitRateLimit(ctx, `optin_nudge:${account.id}`, 3, DAY))) {
+        await sendToOwner(ctx, account, { kind: "info", body: "Profile Pilot: reply YES to finish setting up your texting line, or STOP to cancel." });
+      }
+    }
     return "awaiting_opt_in";
   }
 
@@ -89,6 +110,8 @@ export async function handleInboundSms(ctx: AppContext, sms: InboundSms): Promis
   }
 
   if (await handleOwnerDecision(ctx, account, text)) return "decision";
+  if (isTapback(text)) return "other"; // a reaction to one of our texts, with nothing waiting
+  if (isYes(text) && (await yesAfterExpiry(ctx, account))) return "decision";
 
   if (await mayAutoReply(ctx, account)) {
     await sendToOwner(ctx, account, {
@@ -116,11 +139,25 @@ async function mayAutoReply(ctx: AppContext, account: Account): Promise<boolean>
  */
 async function handleStop(ctx: AppContext, account: Account, messageId: string | null): Promise<void> {
   const now = ctx.clock.now();
-  const at = new Date(now.getTime() + ctx.config.STOP_GRACE_DAYS * DAY);
+  let at = new Date(now.getTime() + ctx.config.STOP_GRACE_DAYS * DAY);
+  // The trial-ending text says "reply CANCEL": the grace period must not run past the first charge.
+  if (account.billing_status === "trialing" && account.trial_ends_at && account.trial_ends_at.getTime() - 2 * 3600_000 < at.getTime()) {
+    at = new Date(Math.max(now.getTime(), account.trial_ends_at.getTime() - 2 * 3600_000));
+  }
   await recordConsent(ctx, account.id, "sms_opt_out", false, OPT_IN_TEXT, messageId ? `message:${messageId}` : "sms");
   await ctx.db.query(`UPDATE accounts SET sms_opted_out_at = COALESCE(sms_opted_out_at, $2) WHERE id = $1`, [account.id, now]);
-  const when = ctx.config.STOP_GRACE_DAYS > 0 ? ` on ${shortDate(localParts(at, account.timezone))}` : " now";
-  const undo = ctx.config.STOP_GRACE_DAYS > 0 ? " Changed your mind? Reply START before then." : "";
+  if (account.status === "cancelled") {
+    // Already closing (cancelled on the web): confirm, and make sure it finishes now rather than pushing it back.
+    await sendToOwner(ctx, { ...account, sms_opted_out_at: now }, {
+      kind: "stop_confirm",
+      body: "Profile Pilot: you're unsubscribed and won't get more texts. Your account is already being closed.",
+    });
+    await requestCancellation(ctx, account.id, "owner texted STOP after cancelling");
+    return;
+  }
+  const graceLeft = at.getTime() - now.getTime() > 3600_000;
+  const when = graceLeft ? ` on ${shortDate(localParts(at, account.timezone))}` : " now";
+  const undo = graceLeft ? " Changed your mind? Reply START before then." : "";
   await sendToOwner(ctx, { ...account, sms_opted_out_at: now }, {
     kind: "stop_confirm",
     body: `Profile Pilot: you're unsubscribed and won't get more texts. Your account will be cancelled and our access to your Google profile removed${when}.${undo}`,
@@ -138,5 +175,7 @@ async function handleStart(ctx: AppContext, account: Account, messageId: string 
     kind: "start_confirm",
     body: "Profile Pilot: you're back on. Your account stays open and review drafts will come here again. Reply HELP for help, STOP to cancel.",
   });
+  // Drafts that queued up meanwhile go out again.
+  await enqueue(ctx, "review.prompt_next", { accountId: account.id });
   return true;
 }

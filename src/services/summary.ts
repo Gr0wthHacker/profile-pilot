@@ -70,7 +70,7 @@ export async function computeWeek(ctx: AppContext, account: Account, token: stri
 
   // Our own activity over the last 7 days (our records, not Google content).
   const since = new Date(now.getTime() - 7 * 24 * 3600_000);
-  const replies = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM review_drafts WHERE account_id = $1 AND posted_at >= $2`, [account.id, since]);
+  const replies = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM review_drafts WHERE account_id = $1 AND posted_at >= $2 AND status = 'posted' AND reply_state IS DISTINCT FROM 'REJECTED'`, [account.id, since]);
   const photos = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM photos WHERE account_id = $1 AND posted_at >= $2`, [account.id, since]);
 
   return {
@@ -147,11 +147,15 @@ export async function queueDueSummaries(ctx: AppContext): Promise<number> {
   let queued = 0;
   for (const a of r.rows) {
     if (!isServiceable(a)) continue;
-    const lp = localParts(now, a.timezone);
-    if (lp.weekday !== 1 || lp.hour < ctx.config.SUMMARY_LOCAL_HOUR) continue;
-    const weekKey = isoWeekKey({ year: lp.year, month: lp.month, day: lp.day });
-    const id = await enqueue(ctx, "summary.send", { accountId: a.id, weekKey }, { dedupeKey: `summary:${a.id}:${weekKey}` });
-    if (id) queued++;
+    try {
+      const lp = localParts(now, a.timezone);
+      if (lp.weekday !== 1 || lp.hour < ctx.config.SUMMARY_LOCAL_HOUR) continue;
+      const weekKey = isoWeekKey({ year: lp.year, month: lp.month, day: lp.day });
+      const id = await enqueue(ctx, "summary.send", { accountId: a.id, weekKey }, { dedupeKey: `summary:${a.id}:${weekKey}` });
+      if (id) queued++;
+    } catch (e) {
+      ctx.log.error("summary scheduling failed", { accountId: a.id, error: (e as Error).message });
+    }
   }
   return queued;
 }
