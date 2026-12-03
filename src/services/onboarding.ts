@@ -70,6 +70,9 @@ export async function listLocationsFor(ctx: AppContext, account: Account): Promi
 }
 
 export async function selectLocation(ctx: AppContext, accountId: string, loc: GoogleLocation): Promise<void> {
+  // Two accounts on one profile would both draft and post replies to the same reviews.
+  const taken = await ctx.db.query(`SELECT 1 FROM accounts WHERE google_location_id = $1 AND id <> $2 AND status <> 'deleted'`, [loc.locationId, accountId]);
+  if (taken.rowCount) throw new UserFacingError("That business profile is already connected to another Profile Pilot account. Sign in to that account, or contact support if it isn't yours.");
   await ctx.db.query(`UPDATE accounts SET google_account_name = $2, google_location_id = $3, google_location_title = $4 WHERE id = $1`, [
     accountId,
     loc.accountName,
