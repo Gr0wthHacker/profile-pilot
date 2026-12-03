@@ -11,12 +11,19 @@ import { fakeJpeg } from "./helpers.js";
 describe("token encryption", () => {
   it("round-trips and refuses tampered data", () => {
     const c = new TokenCipher(DEV_TOKEN_KEY);
-    const enc = c.encrypt("1//refresh-token");
+    const enc = c.encrypt("1//refresh-token", "acct-1:refresh");
     expect(enc).not.toContain("refresh");
-    expect(c.decrypt(enc)).toBe("1//refresh-token");
+    expect(c.decrypt(enc, "acct-1:refresh")).toBe("1//refresh-token");
     const parts = enc.split(".");
     parts[3] = Buffer.from("x" + Buffer.from(parts[3]!, "base64url").toString("latin1")).toString("base64url");
-    expect(() => c.decrypt(parts.join("."))).toThrow();
+    expect(() => c.decrypt(parts.join("."), "acct-1:refresh")).toThrow();
+    // bound to its account and column
+    expect(() => c.decrypt(enc, "acct-2:refresh")).toThrow();
+    expect(() => c.decrypt(enc, "acct-1:access")).toThrow();
+    // a truncated tag is refused
+    const short = enc.split(".");
+    short[2] = Buffer.from(short[2]!, "base64url").subarray(0, 4).toString("base64url");
+    expect(() => c.decrypt(short.join("."), "acct-1:refresh")).toThrow();
   });
 });
 

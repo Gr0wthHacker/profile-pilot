@@ -53,7 +53,7 @@ export async function createActiveAccount(t: TestEnv, overrides: Partial<{ mobil
        google_refresh_token_enc = $7, google_access_token_enc = $8, google_token_expires_at = $9,
        stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', billing_status = 'trialing'
      WHERE id = $1`,
-    [a.id, now, `sub-${a.id}`, loc.accountName, loc.locationId, loc.title, t.ctx.cipher.encrypt("refresh-1"), t.ctx.cipher.encrypt("access-1"), new Date(now.getTime() + 3600_000)],
+    [a.id, now, `sub-${a.id}`, loc.accountName, loc.locationId, loc.title, t.ctx.cipher.encrypt("refresh-1", `${a.id}:refresh`), t.ctx.cipher.encrypt("access-1", `${a.id}:access`), new Date(now.getTime() + 3600_000)],
   );
   return requireAccount(t.ctx, a.id);
 }

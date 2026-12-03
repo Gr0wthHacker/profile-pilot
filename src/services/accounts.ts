@@ -104,14 +104,14 @@ export function isServiceable(a: Account): boolean {
 export async function googleAccessToken(ctx: AppContext, account: Account): Promise<string> {
   const now = ctx.clock.now();
   if (account.google_access_token_enc && account.google_token_expires_at && account.google_token_expires_at.getTime() > now.getTime() + 60_000) {
-    return ctx.cipher.decrypt(account.google_access_token_enc);
+    return ctx.cipher.decrypt(account.google_access_token_enc, `${account.id}:access`);
   }
   if (!account.google_refresh_token_enc) throw new Error("Account has no Google connection");
-  const tokens = await ctx.adapters.google.refresh(ctx.cipher.decrypt(account.google_refresh_token_enc));
+  const tokens = await ctx.adapters.google.refresh(ctx.cipher.decrypt(account.google_refresh_token_enc, `${account.id}:refresh`));
   await ctx.db.query(
     `UPDATE accounts SET google_access_token_enc = $2, google_token_expires_at = $3,
        google_refresh_token_enc = COALESCE($4, google_refresh_token_enc) WHERE id = $1`,
-    [account.id, ctx.cipher.encrypt(tokens.accessToken), tokens.expiresAt, tokens.refreshToken ? ctx.cipher.encrypt(tokens.refreshToken) : null],
+    [account.id, ctx.cipher.encrypt(tokens.accessToken, `${account.id}:access`), tokens.expiresAt, tokens.refreshToken ? ctx.cipher.encrypt(tokens.refreshToken, `${account.id}:refresh`) : null],
   );
   return tokens.accessToken;
 }

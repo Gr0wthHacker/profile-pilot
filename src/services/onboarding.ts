@@ -42,7 +42,7 @@ export async function connectGoogle(ctx: AppContext, accountId: string, tokens: 
   await ctx.db.query(
     `UPDATE accounts SET google_sub = $2, google_email = $3, google_refresh_token_enc = $4, google_access_token_enc = $5, google_token_expires_at = $6
      WHERE id = $1`,
-    [accountId, sub, tokens.idToken?.email ?? null, ctx.cipher.encrypt(tokens.refreshToken), ctx.cipher.encrypt(tokens.accessToken), tokens.expiresAt],
+    [accountId, sub, tokens.idToken?.email ?? null, ctx.cipher.encrypt(tokens.refreshToken, `${accountId}:refresh`), ctx.cipher.encrypt(tokens.accessToken, `${accountId}:access`), tokens.expiresAt],
   );
   const locations = await ctx.adapters.google.listLocations(tokens.accessToken);
   if (locations.length === 1) await selectLocation(ctx, accountId, locations[0]!);

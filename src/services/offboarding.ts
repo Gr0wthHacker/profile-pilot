@@ -28,7 +28,7 @@ export async function offboard(ctx: AppContext, accountId: string): Promise<void
     await ctx.adapters.billing.cancelSubscription(a.stripe_subscription_id);
   }
   if (a.google_refresh_token_enc) {
-    await ctx.adapters.google.revoke(ctx.cipher.decrypt(a.google_refresh_token_enc));
+    await ctx.adapters.google.revoke(ctx.cipher.decrypt(a.google_refresh_token_enc, `${a.id}:refresh`));
   }
 
   const photos = await ctx.db.query<{ id: string; storage_key: string }>(
