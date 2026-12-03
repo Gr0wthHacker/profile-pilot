@@ -5,7 +5,7 @@ import { normalizeUsPhone } from "../lib/phone.js";
 import { localParts, shortDate } from "../lib/time.js";
 import { type Account, createAccount, getAccount, ValidationError } from "../services/accounts.js";
 import { hitRateLimit } from "../services/ratelimit.js";
-import { handleBillingEvent, startCheckout } from "../services/billing.js";
+import { allowedPlan, handleBillingEvent, startCheckout } from "../services/billing.js";
 import { maskPhone } from "../services/messaging.js";
 import { requestCancellation } from "../services/offboarding.js";
 import { CONSENT_TEXT, connectGoogle, FREE_NOTICE, giveConsent, listLocationsFor, onboardingStep, selectLocation, UserFacingError } from "../services/onboarding.js";
@@ -104,7 +104,14 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
           reply,
           page(
             "Start your trial",
-            html`<h1>Start your free trial</h1><div class="card"><p>14 days free, then $24 a month. You won't be charged today.</p>
+            ctx.config.CALLS_TIER_ENABLED
+              ? html`<h1>Start your free trial</h1><div class="card"><p>14 days free on either plan. You won't be charged today.</p>
+${q.checkout === "cancelled" ? html`<p class="error">Checkout was cancelled. You can try again.</p>` : ""}
+<h2>Pilot, $24 a month</h2><p>Review replies you approve by text, photo posts, and a Monday report.</p>
+<a class="btn" href="/onboarding/billing?plan=pilot">Start Pilot trial</a>
+<h2>Pilot + Calls, $39 a month</h2><p>Everything in Pilot, plus missed calls caught by your own Profile Pilot number and texted to you with the caller's name, the job and how urgent it is.</p>
+<a class="btn" href="/onboarding/billing?plan=calls">Start Pilot + Calls trial</a></div>`
+              : html`<h1>Start your free trial</h1><div class="card"><p>14 days free, then $24 a month. You won't be charged today.</p>
 ${q.checkout === "cancelled" ? html`<p class="error">Checkout was cancelled. You can try again.</p>` : ""}
 <a class="btn" href="/onboarding/billing">Add card and start trial</a></div>`,
           ),
@@ -143,7 +150,7 @@ ${q.checkout === "cancelled" ? html`<p class="error">Checkout was cancelled. You
     if (!a) return reply.redirect("/");
     // One subscription per account: once checkout has completed, card changes go through the billing portal.
     if (a.billing_status !== "none") return reply.redirect("/onboarding");
-    return reply.redirect(await startCheckout(ctx, a));
+    return reply.redirect(await startCheckout(ctx, a, allowedPlan(ctx, (req.query as Body).plan)));
   });
 
   // ---------- Google OAuth ----------
@@ -350,8 +357,9 @@ ${photos.rows.length ? html`<h2>Photos posted</h2><div class="card"><ul class="l
       if (!a || a.id !== accountId) return reply.code(404).send("unknown account");
       if (a.billing_status !== "none") return reply.redirect("/onboarding");
       const trialEnd = new Date(ctx.clock.now().getTime() + ctx.config.TRIAL_DAYS * 86400_000);
-      await handleBillingEvent(ctx, { type: "checkout_completed", accountId, customerId: `cus_mock_${a.id.slice(0, 8)}`, subscriptionId: `sub_mock_${a.id.slice(0, 8)}` });
-      await handleBillingEvent(ctx, { type: "subscription_updated", accountId, customerId: `cus_mock_${a.id.slice(0, 8)}`, subscriptionId: `sub_mock_${a.id.slice(0, 8)}`, status: "trialing", trialEnd });
+      const plan = allowedPlan(ctx, (req.query as Body).plan);
+      await handleBillingEvent(ctx, { type: "checkout_completed", accountId, customerId: `cus_mock_${a.id.slice(0, 8)}`, subscriptionId: `sub_mock_${a.id.slice(0, 8)}`, plan });
+      await handleBillingEvent(ctx, { type: "subscription_updated", accountId, customerId: `cus_mock_${a.id.slice(0, 8)}`, subscriptionId: `sub_mock_${a.id.slice(0, 8)}`, status: "trialing", trialEnd, plan });
       return reply.redirect("/onboarding?checkout=done");
     });
   }

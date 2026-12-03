@@ -74,6 +74,14 @@ None of these exist yet. Each one unlocks one `*_MODE=live`.
 8. **A lawyer's read of the terms and privacy pages** (`src/web/legal.ts`). The wording is a starting draft, and the 10DLC campaign reviewers will look at both pages and the sign-up disclosure.
 9. **A host and Postgres** (any Node host plus managed Postgres). → `DATABASE_URL`, `PUBLIC_BASE_URL`, and generate `TOKEN_ENCRYPTION_KEY` and `SESSION_SECRET` with `openssl rand -base64 32`.
 
+## Calls tier ($39), behind a flag
+
+Off unless `CALLS_TIER_ENABLED=true`. With it off, the sign-up page offers only Pilot, the call pages and voice webhook return 404, and a Calls price arriving from Stripe is kept as Pilot so nothing is bought.
+
+With it on, sign-up offers Pilot ($24) and Pilot + Calls ($39). Once a Calls owner finishes setup we buy a local voice number in their area code and text them the setup page, which shows the forwarding code for their carrier and places a test call to check it. A forwarded missed call hears a greeting and three short prompts (name, job and address, how urgent); we transcribe the answers, summarise them and text plus email the owner. We never text or call the caller. Recordings and transcripts are deleted after 30 days. Switching plans in Stripe's portal buys or releases the number, and closing the account releases it.
+
+Accounts it needs on top of the Pilot list: a Telnyx Call Control application (`TELNYX_CONNECTION_ID`, webhook at `{PUBLIC_BASE_URL}/webhooks/telnyx-voice`) and a Telnyx number for test calls (`CALLS_TEST_FROM_NUMBER`), a Deepgram key (`DEEPGRAM_API_KEY`), and a $39 Stripe price (`STRIPE_PRICE_CALLS_MONTHLY`). Turn on the portal's plan switching between the two prices if owners should be able to change plans themselves.
+
 ## Environment variables
 
 See `.env.example` for the full list with comments. Defaults: `APPROVAL_WINDOW_HOURS=48`, `API_CONTENT_RETENTION_DAYS=30`, `SUMMARY_LOCAL_HOUR=8`, `TRIAL_DAYS=14`.

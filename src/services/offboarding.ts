@@ -1,3 +1,4 @@
+import { purgeRecordings } from "../calls/service.js";
 import type { AppContext } from "../context.js";
 import { DAY } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
@@ -73,6 +74,13 @@ export async function offboard(ctx: AppContext, accountId: string): Promise<void
     await ctx.adapters.billing.cancelSubscription(a.stripe_subscription_id);
   }
 
+  // Calls tier: give the number back (it stops costing money) and remove recordings and transcripts.
+  if (a.voice_number) {
+    await ctx.adapters.voice.releaseNumber(a.voice_number);
+    await ctx.db.query(`UPDATE accounts SET voice_number = NULL, forwarding_verified_at = NULL WHERE id = $1`, [a.id]);
+  }
+  await purgeRecordings(ctx, true, accountId);
+
   const photos = await ctx.db.query<{ id: string; storage_key: string }>(
     `SELECT id, storage_key FROM photos WHERE account_id = $1 AND storage_key IS NOT NULL AND storage_deleted_at IS NULL`,
     [accountId],
@@ -129,6 +137,8 @@ export async function purgeExpired(ctx: AppContext): Promise<{ apiContent: numbe
   await ctx.db.query(`UPDATE review_drafts SET star_rating = NULL, reply_state_reason = NULL WHERE created_at < $1 AND (star_rating IS NOT NULL OR reply_state_reason IS NOT NULL)`, [cutoff]);
   await ctx.db.query(`DELETE FROM oauth_states WHERE created_at < $1`, [new Date(now.getTime() - 3600_000)]);
   await ctx.db.query(`DELETE FROM rate_events WHERE at < $1`, [new Date(now.getTime() - 7 * DAY)]);
+  await purgeRecordings(ctx);
+  await ctx.db.query(`DELETE FROM voice_events WHERE received_at < $1`, [new Date(now.getTime() - 7 * DAY)]);
   await ctx.db.query(`DELETE FROM stripe_events WHERE received_at < $1`, [new Date(now.getTime() - 90 * DAY)]);
   // Job payloads hold only our ids, but last_error can quote a provider's response: keep failures 90 days for debugging.
   await ctx.db.query(`DELETE FROM jobs WHERE status = 'done' AND finished_at < $1`, [cutoff]);

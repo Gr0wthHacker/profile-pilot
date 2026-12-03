@@ -4,6 +4,8 @@
  * talks to these interfaces, so switching a service to real credentials is a config change.
  */
 
+import type { TranscriptionAdapter, VoiceAdapter, VoicemailInput, VoicemailSummary } from "../calls/types.js";
+
 // ---------- Google Business Profile ----------
 
 export type GoogleTokens = {
@@ -123,13 +125,15 @@ export type CaptionInput = {
 export interface LlmAdapter {
   draftReviewReply(input: DraftInput): Promise<string>;
   writeCaption(input: CaptionInput): Promise<string>;
+  /** Calls tier: turn the caller's three recorded answers into a one-line alert. */
+  summarizeVoicemail(input: VoicemailInput): Promise<VoicemailSummary>;
 }
 
 // ---------- Billing ----------
 
 export type BillingEvent = (
-  | { type: "checkout_completed"; accountId: string; customerId: string; subscriptionId: string }
-  | { type: "subscription_updated"; accountId?: string; customerId: string; subscriptionId: string; status: string; trialEnd: Date | null }
+  | { type: "checkout_completed"; accountId: string; customerId: string; subscriptionId: string; plan?: Plan }
+  | { type: "subscription_updated"; accountId?: string; customerId: string; subscriptionId: string; status: string; trialEnd: Date | null; plan?: Plan }
   | { type: "subscription_deleted"; customerId: string; subscriptionId: string }
   | { type: "trial_will_end"; customerId: string; trialEnd: Date | null }
   | { type: "payment_failed"; customerId: string; subscriptionId?: string }
@@ -141,8 +145,11 @@ export type BillingEvent = (
   created?: Date;
 };
 
+/** Pilot is $24 a month; Pilot + Calls is $39 (only offered while CALLS_TIER_ENABLED=true). */
+export type Plan = "pilot" | "calls";
+
 export interface BillingAdapter {
-  createCheckout(input: { accountId: string; email: string; customerId?: string; successUrl: string; cancelUrl: string; trialDays: number }): Promise<{ url: string }>;
+  createCheckout(input: { accountId: string; email: string; customerId?: string; plan: Plan; successUrl: string; cancelUrl: string; trialDays: number }): Promise<{ url: string }>;
   createPortal(input: { customerId: string; returnUrl: string }): Promise<{ url: string }>;
   cancelSubscription(subscriptionId: string): Promise<void>;
   parseWebhook(rawBody: string, signature: string | undefined): BillingEvent;
@@ -164,6 +171,8 @@ export type Adapters = {
   storage: StorageAdapter;
   llm: LlmAdapter;
   billing: BillingAdapter;
+  voice: VoiceAdapter;
+  transcriber: TranscriptionAdapter;
 };
 
 /** The refresh token no longer works: the owner revoked access, changed their password, or the grant expired. */

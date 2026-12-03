@@ -1,6 +1,7 @@
 import cookie from "@fastify/cookie";
 import formbody from "@fastify/formbody";
 import Fastify, { type FastifyInstance } from "fastify";
+import { registerCallsRoutes } from "../calls/web.js";
 import type { AppContext } from "../context.js";
 import { registerPages } from "./pages.js";
 import { errorPage } from "./views.js";
@@ -67,6 +68,7 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
   });
 
   registerWebhooks(app, ctx);
+  registerCallsRoutes(app, ctx);
   registerPages(app, ctx);
   return app;
 }

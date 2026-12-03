@@ -1,0 +1,179 @@
+import { createPublicKey, verify } from "node:crypto";
+import { WebhookAuthError } from "../adapters/types.js";
+import type { CallState, VoiceAdapter, VoiceEvent, VoiceEventType } from "./types.js";
+
+/**
+ * Telnyx Call Control (v2). Each Calls-tier owner gets a voice-only local number on one
+ * Call Control application (TELNYX_CONNECTION_ID); the owner forwards unanswered calls to it.
+ *
+ * Fields marked VERIFY should be checked against a live webhook before launch.
+ */
+export class TelnyxVoice implements VoiceAdapter {
+  private publicKey;
+
+  constructor(
+    private apiKey: string,
+    publicKeyBase64: string,
+    private connectionId: string,
+    private fetchImpl: typeof fetch = fetch,
+    private maxSkewSeconds = 300,
+  ) {
+    const raw = Buffer.from(publicKeyBase64, "base64");
+    this.publicKey = createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), raw]), format: "der", type: "spki" });
+  }
+
+  parseEvent(rawBody: string, headers: Record<string, string | string[] | undefined>): VoiceEvent | null {
+    const sig = header(headers, "telnyx-signature-ed25519");
+    const ts = header(headers, "telnyx-timestamp");
+    if (!sig || !ts) throw new WebhookAuthError("missing Telnyx signature headers");
+    const age = Math.abs(Date.now() / 1000 - Number(ts));
+    if (!Number.isFinite(age) || age > this.maxSkewSeconds) throw new WebhookAuthError("stale Telnyx webhook");
+    if (!verify(null, Buffer.from(`${ts}|${rawBody}`), this.publicKey, Buffer.from(sig, "base64"))) throw new WebhookAuthError("bad Telnyx signature");
+
+    const j = JSON.parse(rawBody) as {
+      data?: {
+        id?: string;
+        event_type?: string;
+        payload?: {
+          call_control_id?: string;
+          direction?: string;
+          from?: string;
+          to?: string;
+          client_state?: string;
+          hangup_cause?: string;
+          recording_urls?: { mp3?: string; wav?: string }; // VERIFY: call.recording.saved payload shape
+        };
+      };
+    };
+    const d = j.data;
+    const p = d?.payload;
+    if (!d?.id || !p?.call_control_id) return null;
+    const map: Record<string, VoiceEventType> = {
+      "call.initiated": "initiated",
+      "call.answered": "answered",
+      "call.speak.ended": "speak_ended",
+      "call.recording.saved": "recording_saved",
+      "call.hangup": "hangup",
+    };
+    return {
+      eventId: d.id,
+      type: map[d.event_type ?? ""] ?? "other",
+      callControlId: p.call_control_id,
+      direction: p.direction === "outgoing" ? "outgoing" : "incoming",
+      from: p.from ?? "",
+      to: p.to ?? "",
+      clientState: decodeState(p.client_state),
+      recordingUrl: p.recording_urls?.mp3 ?? p.recording_urls?.wav,
+      hangupCause: p.hangup_cause,
+    };
+  }
+
+  answer(id: string, state: CallState) {
+    return this.action(id, "answer", { client_state: encodeState(state) });
+  }
+
+  speak(id: string, text: string, state: CallState) {
+    return this.action(id, "speak", { payload: text, voice: "female", language: "en-US", client_state: encodeState(state) });
+  }
+
+  record(id: string, opts: { maxSeconds: number; silenceSeconds: number }, state: CallState) {
+    // VERIFY: timeout_secs is the silence timeout that ends the recording.
+    return this.action(id, "record_start", {
+      format: "mp3",
+      channels: "single",
+      play_beep: true,
+      max_length: opts.maxSeconds,
+      timeout_secs: opts.silenceSeconds,
+      client_state: encodeState(state),
+    });
+  }
+
+  async hangup(id: string) {
+    await this.action(id, "hangup", {});
+  }
+
+  async placeCall(input: { from: string; to: string; state: CallState; timeoutSeconds: number }) {
+    const j = await this.api<{ data: { call_control_id: string } }>("POST", "/v2/calls", {
+      connection_id: this.connectionId,
+      from: input.from,
+      to: input.to,
+      timeout_secs: input.timeoutSeconds,
+      client_state: encodeState(input.state),
+    });
+    return { callControlId: j.data.call_control_id };
+  }
+
+  async downloadRecording(url: string) {
+    // Recording links are signed and short-lived; only fetch Telnyx-hosted URLs over https.
+    const u = new URL(url);
+    if (u.protocol !== "https:") throw new Error("Refusing non-https recording URL");
+    const res = await this.fetchImpl(url);
+    if (!res.ok) throw new Error(`Recording download failed with ${res.status}`);
+    return { data: Buffer.from(await res.arrayBuffer()), contentType: res.headers.get("content-type") ?? "audio/mpeg" };
+  }
+
+  async orderNumber(areaCode: string | null) {
+    const search = async (ndc: string | null) => {
+      const q = new URLSearchParams({ "filter[country_code]": "US", "filter[features]": "voice", "filter[limit]": "1" });
+      if (ndc) q.set("filter[national_destination_code]", ndc);
+      const j = await this.api<{ data: Array<{ phone_number: string }> }>("GET", `/v2/available_phone_numbers?${q}`);
+      return j.data[0]?.phone_number ?? null;
+    };
+    const phoneNumber = (areaCode ? await search(areaCode) : null) ?? (await search(null));
+    if (!phoneNumber) throw new Error("No phone numbers available to order");
+    await this.api("POST", "/v2/number_orders", { phone_numbers: [{ phone_number: phoneNumber }], connection_id: this.connectionId });
+    return { phoneNumber };
+  }
+
+  async releaseNumber(phoneNumber: string) {
+    // VERIFY: the numbers list filter and the id used by DELETE /v2/phone_numbers/{id}.
+    const q = new URLSearchParams({ "filter[phone_number]": phoneNumber });
+    const j = await this.api<{ data: Array<{ id: string }> }>("GET", `/v2/phone_numbers?${q}`);
+    const id = j.data[0]?.id;
+    if (id) await this.api("DELETE", `/v2/phone_numbers/${encodeURIComponent(id)}`);
+  }
+
+  async lookupCarrier(phoneNumber: string) {
+    try {
+      const j = await this.api<{ data?: { carrier?: { name?: string } } }>("GET", `/v2/number_lookup/${encodeURIComponent(phoneNumber)}?type=carrier`);
+      return j.data?.carrier?.name ?? null;
+    } catch {
+      return null; // the setup page then shows every carrier's codes
+    }
+  }
+
+  private async action(id: string, name: string, body: Record<string, unknown>) {
+    await this.api("POST", `/v2/calls/${encodeURIComponent(id)}/actions/${name}`, body);
+  }
+
+  private async api<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
+    const res = await this.fetchImpl(`https://api.telnyx.com${path}`, {
+      method,
+      headers: { authorization: `Bearer ${this.apiKey}`, ...(body ? { "content-type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    if (!res.ok) throw new Error(`Telnyx ${method} ${path.split("?")[0]} failed with ${res.status}: ${text.slice(0, 300)}`);
+    return (text ? JSON.parse(text) : {}) as T;
+  }
+}
+
+export function encodeState(s: CallState): string {
+  return Buffer.from(JSON.stringify(s)).toString("base64");
+}
+
+export function decodeState(s: string | undefined): CallState | undefined {
+  if (!s) return undefined;
+  try {
+    const v = JSON.parse(Buffer.from(s, "base64").toString("utf8")) as CallState;
+    if (v && (v.kind === "voicemail" || v.kind === "test")) return v;
+  } catch {
+    /* not ours */
+  }
+  return undefined;
+}
+
+function header(h: Record<string, string | string[] | undefined>, name: string): string | undefined {
+  const v = h[name];
+  return Array.isArray(v) ? v[0] : v;
+}

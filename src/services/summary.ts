@@ -1,4 +1,5 @@
 import type { DailyMetric, MetricSeries } from "../adapters/types.js";
+import { missedCallsBetween } from "../calls/service.js";
 import type { AppContext } from "../context.js";
 import { addDays, compareDate, isoDate, isoWeekKey, type LocalDate, localParts, shortDate } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
@@ -26,6 +27,8 @@ export type WeekNumbers = {
   photosPosted: number;
   /** Metrics where Google has not reported every day of the latest week yet: shown without a comparison. */
   incomplete?: DailyMetric[];
+  /** Calls tier only: missed calls we caught over the last 7 days (our own records). */
+  missedCalls?: number;
 };
 
 export function summaryWindow(today: LocalDate) {
@@ -83,6 +86,7 @@ export async function computeWeek(ctx: AppContext, account: Account, token: stri
     repliesPosted: Number(replies.rows[0]?.n ?? 0),
     photosPosted: Number(photos.rows[0]?.n ?? 0),
     incomplete: incompleteMetrics(series, w.current.start, w.current.end),
+    missedCalls: ctx.config.CALLS_TIER_ENABLED && account.plan === "calls" && account.voice_number ? await missedCallsBetween(ctx, account.id, since, now) : undefined,
   };
 }
 
@@ -107,6 +111,7 @@ export function formatSummary(w: WeekNumbers): { text: string; email: string } {
   const lines = [
     `Your Google week, ${shortDate(w.range.start)} to ${shortDate(w.range.end)}:`,
     `Call taps: ${c.CALL_CLICKS} (${cmp("CALL_CLICKS")})`,
+    ...(w.missedCalls !== undefined ? [`Missed calls we caught (last 7 days): ${w.missedCalls}`] : []),
     `Website clicks: ${c.WEBSITE_CLICKS} (${cmp("WEBSITE_CLICKS")})`,
     `Directions: ${c.BUSINESS_DIRECTION_REQUESTS} (${cmp("BUSINESS_DIRECTION_REQUESTS")})`,
     `New reviews: ${w.newReviews}${rating}`,

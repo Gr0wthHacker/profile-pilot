@@ -31,7 +31,11 @@ export type OutboundKind =
   | "google_disconnected"
   | "payment_failed"
   | "nudge"
-  | "info";
+  | "info"
+  | "calls_setup"
+  | "calls_verified"
+  | "calls_test_failed"
+  | "missed_call";
 
 const SUBJECTS: Record<OutboundKind, string> = {
   opt_in_prompt: "Confirm your texting line",
@@ -51,6 +55,10 @@ const SUBJECTS: Record<OutboundKind, string> = {
   payment_failed: "Payment didn't go through",
   nudge: "Time for a new photo?",
   info: "Message",
+  calls_setup: "Your call line is ready",
+  calls_verified: "Call forwarding works",
+  calls_test_failed: "Call forwarding isn't on yet",
+  missed_call: "Missed call",
 };
 
 export async function sendToOwner(

@@ -1,3 +1,4 @@
+import { forwardingTestTimeout, processCall, provisionNumber, releaseNumber } from "../calls/service.js";
 import type { AppContext } from "../context.js";
 import { offboard, purgeExpired } from "../services/offboarding.js";
 import { sendTrialEndingText } from "../services/billing.js";
@@ -35,6 +36,10 @@ const handlers: { [T in JobType]: Handler<T> } = {
     ctx.log.info("retention purge", r);
   },
   "scheduler.tick": (ctx) => schedulerTick(ctx),
+  "calls.provision": (ctx, p) => provisionNumber(ctx, p.accountId),
+  "calls.release": (ctx, p) => releaseNumber(ctx, p.accountId),
+  "call.process": (ctx, p) => processCall(ctx, p.callId, p.wait),
+  "call.test_timeout": (ctx, p) => forwardingTestTimeout(ctx, p.testId),
 };
 
 /** Recurring work, run every few minutes: Monday summaries, expired drafts, daily per-account checks, the daily purge. */

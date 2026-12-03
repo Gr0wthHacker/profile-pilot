@@ -190,4 +190,59 @@ CREATE TABLE rate_events (
 CREATE INDEX rate_events_bucket ON rate_events (bucket, at);
 `,
   },
+  {
+    id: "003_calls",
+    sql: `
+-- Calls tier ($39): one voice-only number per owner for missed-call catching.
+ALTER TABLE accounts ADD COLUMN plan text NOT NULL DEFAULT 'pilot'; -- pilot | calls
+ALTER TABLE accounts ADD COLUMN voice_number text;
+ALTER TABLE accounts ADD COLUMN carrier text;
+ALTER TABLE accounts ADD COLUMN forwarding_verified_at timestamptz;
+CREATE UNIQUE INDEX accounts_voice_number_live ON accounts (voice_number) WHERE voice_number IS NOT NULL AND status <> 'deleted';
+
+CREATE TABLE voice_events (
+  event_id text PRIMARY KEY,
+  received_at timestamptz NOT NULL
+);
+
+CREATE TABLE calls (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  account_id uuid NOT NULL REFERENCES accounts(id),
+  call_control_id text NOT NULL UNIQUE,
+  caller text NOT NULL,
+  status text NOT NULL,             -- in_progress | ended | processed
+  step text,
+  recordings_started int NOT NULL DEFAULT 0,
+  caller_name text,
+  job text,
+  urgency text,
+  summary text,
+  started_at timestamptz NOT NULL,
+  ended_at timestamptz,
+  processed_at timestamptz
+);
+CREATE INDEX calls_account_time ON calls (account_id, started_at);
+
+CREATE TABLE call_recordings (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  call_id uuid NOT NULL REFERENCES calls(id),
+  prompt text NOT NULL,             -- name | job | urgency
+  provider_url text,
+  storage_key text,
+  transcript text,
+  created_at timestamptz NOT NULL,
+  deleted_at timestamptz,
+  UNIQUE (call_id, prompt)
+);
+
+CREATE TABLE forwarding_tests (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  account_id uuid NOT NULL REFERENCES accounts(id),
+  call_control_id text,
+  status text NOT NULL,             -- calling | verified | answered | failed
+  started_at timestamptz NOT NULL,
+  finished_at timestamptz
+);
+`,
+  },
 ];

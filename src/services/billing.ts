@@ -1,4 +1,4 @@
-import type { BillingEvent } from "../adapters/types.js";
+import type { BillingEvent, Plan } from "../adapters/types.js";
 import type { AppContext } from "../context.js";
 import { isoDate, localParts, shortDate } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
@@ -10,14 +10,21 @@ import { hitRateLimit } from "./ratelimit.js";
 /** Subscription states in which the account still has a live Stripe subscription. */
 const LIVE = new Set(["trialing", "active", "past_due", "unpaid", "incomplete"]);
 
-/** Stripe: 14-day trial with a card on file, $24/mo Pilot plan. */
+/** Stripe: 14-day trial with a card on file. Pilot is $24/mo; Pilot + Calls is $39/mo behind CALLS_TIER_ENABLED. */
+export const PLAN_PRICE: Record<Plan, number> = { pilot: 24, calls: 39 };
 
-export async function startCheckout(ctx: AppContext, account: Account): Promise<string> {
+/** The plan an owner may pick: Calls only while the tier is switched on. */
+export function allowedPlan(ctx: AppContext, requested: unknown): Plan {
+  return requested === "calls" && ctx.config.CALLS_TIER_ENABLED ? "calls" : "pilot";
+}
+
+export async function startCheckout(ctx: AppContext, account: Account, plan: Plan = "pilot"): Promise<string> {
   const base = ctx.config.PUBLIC_BASE_URL;
   const { url } = await ctx.adapters.billing.createCheckout({
     accountId: account.id,
     email: account.email,
     customerId: account.stripe_customer_id ?? undefined,
+    plan: allowedPlan(ctx, plan),
     successUrl: `${base}/onboarding?checkout=done`,
     cancelUrl: `${base}/onboarding?checkout=cancelled`,
     trialDays: ctx.config.TRIAL_DAYS,
@@ -68,6 +75,7 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
            billing_status = CASE WHEN billing_status = 'none' THEN 'trialing' ELSE billing_status END WHERE id = $1`,
         [a.id, ev.customerId, ev.subscriptionId],
       );
+      if (ev.plan) await applyPlan(ctx, a, ev.plan);
       return;
     }
     case "subscription_updated": {
@@ -80,6 +88,7 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
         `UPDATE accounts SET stripe_customer_id = $2, stripe_subscription_id = $3, billing_status = $4, trial_ends_at = $5, billing_event_at = COALESCE($6, billing_event_at) WHERE id = $1`,
         [a.id, ev.customerId, ev.subscriptionId, ev.status, ev.trialEnd, ev.created ?? null],
       );
+      if (ev.plan) await applyPlan(ctx, a, ev.plan);
       return;
     }
     case "subscription_deleted": {
@@ -114,6 +123,20 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
   }
 }
 
+/**
+ * Record the plan the subscription is on. Moving to Calls gets the owner a voice number (once
+ * they're set up); moving back to Pilot gives the number back. A Calls price arriving while the
+ * tier is switched off is kept as Pilot, so nothing is bought until the flag is on.
+ */
+export async function applyPlan(ctx: AppContext, a: Account, plan: Plan): Promise<void> {
+  const effective = allowedPlan(ctx, plan);
+  if (plan === "calls" && effective !== "calls") ctx.log.warn("calls plan while CALLS_TIER_ENABLED is off", { accountId: a.id });
+  if (effective === a.plan) return;
+  await ctx.db.query(`UPDATE accounts SET plan = $2 WHERE id = $1`, [a.id, effective]);
+  if (effective === "calls" && a.status === "active") await enqueue(ctx, "calls.provision", { accountId: a.id }, { dedupeKey: `calls_provision:${a.id}` });
+  if (effective === "pilot" && a.voice_number) await enqueue(ctx, "calls.release", { accountId: a.id });
+}
+
 /** Day-12 text: what we did during the trial (Stripe fires trial_will_end three days before the end). */
 export async function sendTrialEndingText(ctx: AppContext, accountId: string, trialEnd: Date | null): Promise<void> {
   const a = await requireAccount(ctx, accountId);
@@ -126,6 +149,6 @@ export async function sendTrialEndingText(ctx: AppContext, accountId: string, tr
   const did = r || p ? `So far we've posted ${r} ${r === 1 ? "reply" : "replies"} and ${p} ${p === 1 ? "photo" : "photos"} for you.` : "Text a job photo any time and I'll post it.";
   await sendToOwner(ctx, a, {
     kind: "trial_ending",
-    body: `Your Profile Pilot trial ends${when}, then it's $24 a month. ${did} To cancel, reply CANCEL.`,
+    body: `Your Profile Pilot trial ends${when}, then it's $${PLAN_PRICE[a.plan] ?? 24} a month. ${did} To cancel, reply CANCEL.`,
   });
 }
