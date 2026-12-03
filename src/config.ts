@@ -38,6 +38,7 @@ const schema = z.object({
   TELNYX_PUBLIC_KEY: z.string().optional(), // base64 ed25519 key for webhook signatures
   TELNYX_MESSAGING_PROFILE_ID: z.string().optional(),
   TELNYX_FROM_NUMBERS: z.string().default("+15555550100"), // comma separated E.164
+  TELNYX_MEDIA_HOSTS: z.string().default(".telnyx.com,.amazonaws.com"), // host suffixes inbound MMS media may come from (VERIFY)
 
   // Email (Postmark)
   POSTMARK_SERVER_TOKEN: z.string().optional(),
@@ -49,11 +50,11 @@ const schema = z.object({
   S3_ENDPOINT: z.string().optional(),
   S3_ACCESS_KEY_ID: z.string().optional(),
   S3_SECRET_ACCESS_KEY: z.string().optional(),
-  PHOTO_LINK_TTL_SECONDS: z.coerce.number().int().default(6 * 3600),
+  PHOTO_LINK_TTL_SECONDS: z.coerce.number().int().default(20 * 60), // Google copies the photo when the post is made
 
   // LLM (Anthropic)
   ANTHROPIC_API_KEY: z.string().optional(),
-  LLM_MODEL: z.string().default("claude-opus-5-5"),
+  LLM_MODEL: z.string().default("claude-haiku-5-5"), // short drafts and captions: the small model is enough
 
   // Stripe
   STRIPE_SECRET_KEY: z.string().optional(),
@@ -66,6 +67,9 @@ const schema = z.object({
   API_CONTENT_RETENTION_DAYS: z.coerce.number().int().default(30),
   SUMMARY_LOCAL_HOUR: z.coerce.number().int().min(0).max(23).default(8),
   WORKER_POLL_MS: z.coerce.number().int().default(1000),
+  SUPPORT_EMAIL: z.string().default("help@example.com"), // shown in HELP replies and on the terms page
+  ALERT_WEBHOOK_URL: z.string().url().optional(), // Slack-style incoming webhook for failures that need a person
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).default(1), // load balancers in front of the app
   RUN_WORKER: z
     .enum(["true", "false"])
     .default("true")
@@ -119,7 +123,22 @@ function validateLive(c: Config): void {
   need(c.modes.llm === "live", ["ANTHROPIC_API_KEY"]);
   need(c.modes.billing === "live", ["STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PRICE_PILOT_MONTHLY"]);
   need(c.NODE_ENV === "production", ["DATABASE_URL", "TOKEN_ENCRYPTION_KEY", "SESSION_SECRET"]);
+  // Real customer tokens never get encrypted with the built-in dev key, whatever NODE_ENV says.
+  need(Object.values(c.modes).some((m) => m === "live"), ["TOKEN_ENCRYPTION_KEY", "SESSION_SECRET"]);
   if (missing.length) {
     throw new Error(`Missing environment variables for live mode: ${[...new Set(missing)].join(", ")}`);
   }
+  if (c.NODE_ENV === "production") {
+    // A mock adapter in production would accept unsigned webhooks and fake payments.
+    const mocks = Object.entries(c.modes).filter(([, m]) => m === "mock").map(([k]) => k);
+    if (mocks.length) throw new Error(`NODE_ENV=production cannot run mock adapters: ${mocks.join(", ")}`);
+    if (!c.PUBLIC_BASE_URL.startsWith("https://")) throw new Error("PUBLIC_BASE_URL must be https in production");
+    if (Buffer.from(c.TOKEN_ENCRYPTION_KEY ?? "", "base64").length !== 32) throw new Error("TOKEN_ENCRYPTION_KEY must be 32 bytes, base64");
+    if ((c.SESSION_SECRET ?? "").length < 32) throw new Error("SESSION_SECRET must be at least 32 characters");
+  }
+}
+
+/** True when any adapter is a mock: used to warn loudly at startup and to gate dev-only routes. */
+export function mockModes(c: Config): string[] {
+  return Object.entries(c.modes).filter(([, m]) => m === "mock").map(([k]) => k);
 }

@@ -84,7 +84,7 @@ describe("30-day rule for Google API content", () => {
     t.clock.advance(2 * DAY);
     const res = await purgeExpired(t.ctx);
     expect(res.apiContent).toBe(1);
-    expect(res.messages).toBe(1); // the prompt that quoted the review
+    expect(res.messages).toBe(2); // the prompt that quoted the review, and the notice that named the reviewer
     const prompt = await t.ctx.db.query<{ body: string }>(`SELECT body FROM messages WHERE kind = 'review_prompt'`);
     expect(prompt.rows[0]?.body).toContain("[removed after 30 days");
     // our own draft and the owner's reply are kept

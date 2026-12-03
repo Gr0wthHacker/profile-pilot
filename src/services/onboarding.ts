@@ -40,12 +40,18 @@ export async function connectGoogle(ctx: AppContext, accountId: string, tokens: 
     if (clash.rowCount) throw new Error("That Google account is already connected to another Profile Pilot account.");
   }
   await ctx.db.query(
-    `UPDATE accounts SET google_sub = $2, google_email = $3, google_refresh_token_enc = $4, google_access_token_enc = $5, google_token_expires_at = $6
+    `UPDATE accounts SET google_sub = $2, google_email = $3, google_refresh_token_enc = $4, google_access_token_enc = $5, google_token_expires_at = $6,
+       google_disconnected_at = NULL, google_reconnect_texted_at = NULL
      WHERE id = $1`,
     [accountId, sub, tokens.idToken?.email ?? null, ctx.cipher.encrypt(tokens.refreshToken, `${accountId}:refresh`), ctx.cipher.encrypt(tokens.accessToken, `${accountId}:access`), tokens.expiresAt],
   );
   const locations = await ctx.adapters.google.listLocations(tokens.accessToken);
-  if (locations.length === 1) await selectLocation(ctx, accountId, locations[0]!);
+  const before = await requireAccount(ctx, accountId);
+  // Reconnecting after a lost grant: keep the profile they picked if this Google account still manages it.
+  const keep = before.google_location_id && locations.find((l) => l.accountName === before.google_account_name && l.locationId === before.google_location_id);
+  if (keep) {
+    if (before.consent_at) await ctx.adapters.google.enableNotifications(tokens.accessToken, keep.accountName);
+  } else if (locations.length === 1) await selectLocation(ctx, accountId, locations[0]!);
   return locations;
 }
 

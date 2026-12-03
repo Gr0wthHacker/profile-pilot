@@ -47,6 +47,7 @@ export interface GoogleBusinessAdapter {
   /** Point the Google account's review notifications at our Pub/Sub topic. */
   enableNotifications(accessToken: string, accountName: string): Promise<void>;
 
+  disableNotifications(accessToken: string, accountName: string): Promise<void>;
   getReview(accessToken: string, reviewName: string): Promise<GoogleReview>;
   listReviews(accessToken: string, accountName: string, locationId: string, pageSize?: number): Promise<{ reviews: GoogleReview[]; averageRating?: number; totalReviewCount?: number }>;
   updateReply(accessToken: string, reviewName: string, comment: string): Promise<{ state?: ReplyState }>;
@@ -137,7 +138,15 @@ export interface BillingAdapter {
   parseWebhook(rawBody: string, signature: string | undefined): BillingEvent;
 }
 
+// ---------- Alerts ----------
+
+/** Failures a person needs to look at: a job that gave up, an offboarding that couldn't finish. */
+export interface AlertAdapter {
+  send(input: { title: string; detail?: Record<string, unknown> }): Promise<void>;
+}
+
 export type Adapters = {
+  alerts: AlertAdapter;
   google: GoogleBusinessAdapter;
   pubsub: PubSubVerifier;
   sms: SmsAdapter;
@@ -146,3 +155,10 @@ export type Adapters = {
   llm: LlmAdapter;
   billing: BillingAdapter;
 };
+
+/** The refresh token no longer works: the owner revoked access, changed their password, or the grant expired. */
+export class GoogleGrantRevokedError extends Error {
+  constructor() {
+    super("Google access was revoked (invalid_grant)");
+  }
+}

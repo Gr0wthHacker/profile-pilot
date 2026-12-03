@@ -84,7 +84,7 @@ describe("web onboarding with mocks", () => {
     const res = await app.inject({ method: "POST", url: "/webhooks/google-pubsub", headers: { authorization: "Bearer dev-pubsub-token" }, payload: { message: { data, messageId: "m1" } } });
     expect(res.statusCode).toBe(204);
     await drain(t.ctx);
-    expect(lastText(t)).toContain("New 5★ review from Sam C.");
+    expect(lastText(t)).toContain("New 5-star review from Sam C.");
     await app.close();
   });
 });

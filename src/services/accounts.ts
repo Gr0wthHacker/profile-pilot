@@ -1,3 +1,4 @@
+import { GoogleGrantRevokedError } from "../adapters/types.js";
 import type { AppContext } from "../context.js";
 import type { Db } from "../db/db.js";
 import { normalizeUsPhone, pickTextingLine } from "../lib/phone.js";
@@ -30,6 +31,12 @@ export type Account = {
   trial_ends_at: Date | null;
   deletion_requested_at: Date | null;
   deleted_at: Date | null;
+  session_version: number;
+  billing_event_at: Date | null;
+  google_disconnected_at: Date | null;
+  google_reconnect_texted_at: Date | null;
+  offboard_at: Date | null;
+  last_info_reply_at: Date | null;
 };
 
 export class ValidationError extends Error {}
@@ -96,6 +103,7 @@ export function isServiceable(a: Account): boolean {
     a.consent_at !== null &&
     a.google_location_id !== null &&
     a.google_refresh_token_enc !== null &&
+    a.google_disconnected_at === null &&
     ["trialing", "active", "past_due"].includes(a.billing_status)
   );
 }
@@ -106,14 +114,50 @@ export async function googleAccessToken(ctx: AppContext, account: Account): Prom
   if (account.google_access_token_enc && account.google_token_expires_at && account.google_token_expires_at.getTime() > now.getTime() + 60_000) {
     return ctx.cipher.decrypt(account.google_access_token_enc, `${account.id}:access`);
   }
-  if (!account.google_refresh_token_enc) throw new Error("Account has no Google connection");
-  const tokens = await ctx.adapters.google.refresh(ctx.cipher.decrypt(account.google_refresh_token_enc, `${account.id}:refresh`));
+  if (!account.google_refresh_token_enc) throw new GoogleDisconnectedError();
+  let tokens;
+  try {
+    tokens = await ctx.adapters.google.refresh(ctx.cipher.decrypt(account.google_refresh_token_enc, `${account.id}:refresh`));
+  } catch (e) {
+    if (e instanceof GoogleGrantRevokedError) {
+      await markGoogleDisconnected(ctx, account);
+      throw new GoogleDisconnectedError();
+    }
+    throw e;
+  }
   await ctx.db.query(
     `UPDATE accounts SET google_access_token_enc = $2, google_token_expires_at = $3,
        google_refresh_token_enc = COALESCE($4, google_refresh_token_enc) WHERE id = $1`,
     [account.id, ctx.cipher.encrypt(tokens.accessToken, `${account.id}:access`), tokens.expiresAt, tokens.refreshToken ? ctx.cipher.encrypt(tokens.refreshToken, `${account.id}:refresh`) : null],
   );
   return tokens.accessToken;
+}
+
+/** Thrown when an account has no working Google connection. Job handlers treat it as permanent. */
+export class GoogleDisconnectedError extends Error {
+  constructor() {
+    super("Google is not connected for this account");
+  }
+}
+
+/**
+ * The owner revoked our access in their Google account (or the grant lapsed). Forget the dead
+ * tokens, stop work for the account, and text them once with where to reconnect.
+ */
+export async function markGoogleDisconnected(ctx: AppContext, account: Account): Promise<void> {
+  const now = ctx.clock.now();
+  const r = await ctx.db.query<{ id: string }>(
+    `UPDATE accounts SET google_disconnected_at = COALESCE(google_disconnected_at, $2), google_refresh_token_enc = NULL, google_access_token_enc = NULL,
+       google_token_expires_at = NULL, google_reconnect_texted_at = COALESCE(google_reconnect_texted_at, $2)
+     WHERE id = $1 AND google_reconnect_texted_at IS NULL RETURNING id`,
+    [account.id, now],
+  );
+  if (!r.rowCount || account.status !== "active" || account.sms_opted_out_at) return;
+  const { sendToOwner } = await import("./messaging.js");
+  await sendToOwner(ctx, account, {
+    kind: "google_disconnected",
+    body: `Profile Pilot lost access to your Google profile, so new reviews and photos are on hold. Reconnect here: ${ctx.config.PUBLIC_BASE_URL}/onboarding`,
+  });
 }
 
 export async function recordConsent(ctx: AppContext, accountId: string, kind: string, granted: boolean, textShown: string, source?: string, db: Db = ctx.db): Promise<void> {

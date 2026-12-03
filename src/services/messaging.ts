@@ -1,7 +1,13 @@
 import type { AppContext } from "../context.js";
 import type { Db } from "../db/db.js";
 import { enqueue } from "../queue/queue.js";
+import { toSmsText } from "../lib/text.js";
 import type { Account } from "./accounts.js";
+
+/** Most texts one account may get in 24 hours. A loop that hits this is a bug; the cap stops it costing money or annoying the owner. */
+export const DAILY_TEXT_CAP = 40;
+/** Kinds that always go out: the carrier-required confirmations. */
+const UNCAPPED = new Set(["stop_confirm", "start_confirm", "help"]);
 
 /**
  * Every text to an owner goes through here: it is logged, then delivered by a job
@@ -21,6 +27,10 @@ export type OutboundKind =
   | "trial_ending"
   | "help"
   | "stop_confirm"
+  | "start_confirm"
+  | "google_disconnected"
+  | "payment_failed"
+  | "nudge"
   | "info";
 
 const SUBJECTS: Record<OutboundKind, string> = {
@@ -36,6 +46,10 @@ const SUBJECTS: Record<OutboundKind, string> = {
   trial_ending: "Your trial ends soon",
   help: "Help",
   stop_confirm: "You're unsubscribed",
+  start_confirm: "You're back on",
+  google_disconnected: "Reconnect Google",
+  payment_failed: "Payment didn't go through",
+  nudge: "Time for a new photo?",
   info: "Message",
 };
 
@@ -45,10 +59,11 @@ export async function sendToOwner(
   input: { kind: OutboundKind; body: string; containsApiContent?: boolean; emailText?: string; db?: Db },
 ): Promise<string> {
   const db = input.db ?? ctx.db;
+  const body = toSmsText(input.body);
   const r = await db.query<{ id: string }>(
     `INSERT INTO messages (account_id, direction, kind, body, email_text, contains_api_content, status, email_copy_status, created_at)
      VALUES ($1, 'out', $2, $3, $4, $5, 'queued', 'queued', $6) RETURNING id`,
-    [account.id, input.kind, input.body, input.emailText ?? null, input.containsApiContent ?? false, ctx.clock.now()],
+    [account.id, input.kind, body, input.emailText ?? null, input.containsApiContent ?? false, ctx.clock.now()],
   );
   const id = r.rows[0]!.id;
   await enqueue(ctx, "message.deliver", { messageId: id }, { db, maxAttempts: 6 });
@@ -75,29 +90,46 @@ export async function deliverMessage(ctx: AppContext, messageId: string): Promis
   );
   const m = r.rows[0];
   if (!m) return;
-  if (m.account_status === "deleted") return;
+  // A closed account gets nothing more, except the STOP confirmation the carrier rules require.
+  if (m.account_status === "deleted" && m.kind !== "stop_confirm") return;
 
   if (m.status === "queued") {
-    // After STOP the only text allowed is the one confirmation.
-    if (m.sms_opted_out_at && m.kind !== "stop_confirm") {
+    // After STOP the only text allowed is the one confirmation (and HELP, which carriers require us to answer).
+    if (m.sms_opted_out_at && !["stop_confirm", "help"].includes(m.kind)) {
       await ctx.db.query(`UPDATE messages SET status = 'failed', error = 'owner opted out', email_copy_status = 'skipped' WHERE id = $1`, [m.id]);
       return;
+    }
+    if (!UNCAPPED.has(m.kind)) {
+      const recent = await ctx.db.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM messages WHERE account_id = (SELECT account_id FROM messages WHERE id = $1) AND direction = 'out' AND status = 'sent' AND sent_at > $2`,
+        [m.id, new Date(ctx.clock.now().getTime() - 24 * 3600_000)],
+      );
+      if (Number(recent.rows[0]?.n ?? 0) >= DAILY_TEXT_CAP) {
+        await ctx.db.query(`UPDATE messages SET status = 'failed', error = 'daily text cap reached', email_copy_status = 'skipped' WHERE id = $1`, [m.id]);
+        await ctx.adapters.alerts.send({ title: "daily text cap reached", detail: { messageId: m.id, kind: m.kind } });
+        return;
+      }
     }
     const sent = await ctx.adapters.sms.send({ from: m.texting_line, to: m.mobile, text: m.body });
     await ctx.db.query(`UPDATE messages SET status = 'sent', provider_id = $2, sent_at = $3 WHERE id = $1`, [m.id, sent.providerId, ctx.clock.now()]);
   }
 
-  if (m.email_copy_status === "queued") {
-    const text = m.email_text ?? `${m.body}\n\n--\nThis is a copy of a text Profile Pilot sent to ${maskPhone(m.mobile)}. To answer, reply to the text, not this email.`;
-    try {
-      await ctx.adapters.email.send({ to: m.email, subject: `Profile Pilot: ${SUBJECTS[m.kind]}`, text });
-      await ctx.db.query(`UPDATE messages SET email_copy_status = 'sent' WHERE id = $1`, [m.id]);
-    } catch (e) {
-      // The text already went out; don't fail the job (that would not resend the text, but would spam retries).
-      ctx.log.warn("email copy failed", { messageId: m.id, error: (e as Error).message });
-      await ctx.db.query(`UPDATE messages SET email_copy_status = 'failed' WHERE id = $1`, [m.id]);
-    }
-  }
+  // The email copy is its own job, so an email outage retries the email and never resends the text.
+  if (m.email_copy_status === "queued") await enqueue(ctx, "message.email_copy", { messageId: m.id }, { dedupeKey: `email:${m.id}`, maxAttempts: 5 });
+}
+
+export async function sendEmailCopy(ctx: AppContext, messageId: string): Promise<void> {
+  const r = await ctx.db.query<{ id: string; kind: OutboundKind; body: string; email_text: string | null; email_copy_status: string | null; mobile: string; email: string; account_status: string }>(
+    `SELECT m.id, m.kind, m.body, m.email_text, m.email_copy_status, a.mobile, a.email, a.status AS account_status
+     FROM messages m JOIN accounts a ON a.id = m.account_id WHERE m.id = $1`,
+    [messageId],
+  );
+  const m = r.rows[0];
+  if (!m || m.email_copy_status !== "queued") return;
+  if (m.account_status === "deleted" && m.kind !== "stop_confirm") return;
+  const text = m.email_text ?? `${m.body}\n\n--\nThis is a copy of a text Profile Pilot sent to ${maskPhone(m.mobile)}. To answer, reply to the text, not this email.`;
+  await ctx.adapters.email.send({ to: m.email, subject: `Profile Pilot: ${SUBJECTS[m.kind]}`, text });
+  await ctx.db.query(`UPDATE messages SET email_copy_status = 'sent' WHERE id = $1`, [m.id]);
 }
 
 export async function logInbound(

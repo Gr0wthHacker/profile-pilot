@@ -30,12 +30,26 @@ describe("Monday summary", () => {
         "Call taps: 14 (up 3)",
         "Website clicks: 20 (down 2)",
         "Directions: 9 (same as the week before)",
-        "New reviews: 2, rated 4.8★ from 63",
+        "New reviews: 2, rated 4.8 stars from 63",
         "",
-        "This week we posted 2 replies and 1 photo.",
+        "In the last 7 days we posted 2 replies and 1 photo.",
       ].join("\n"),
     );
     expect(email).toContain("Google doesn't report whether the call connected");
+  });
+
+  it("doesn't call a week 'down' when Google hasn't reported its last days yet", () => {
+    const { text } = formatSummary({
+      range: { start: { year: 2026, month: 11, day: 26 }, end: { year: 2026, month: 12, day: 2 } },
+      current: { CALL_CLICKS: 4, WEBSITE_CLICKS: 20, BUSINESS_DIRECTION_REQUESTS: 9 },
+      previous: { CALL_CLICKS: 11, WEBSITE_CLICKS: 22, BUSINESS_DIRECTION_REQUESTS: 9 },
+      newReviews: 0,
+      repliesPosted: 0,
+      photosPosted: 0,
+      incomplete: ["CALL_CLICKS"],
+    });
+    expect(text).toContain("Call taps: 4 (Google is still counting)");
+    expect(text).toContain("Website clicks: 20 (down 2)");
   });
 
   it("sends once on Monday morning local time, from numbers fetched live", async () => {
@@ -66,7 +80,7 @@ describe("Monday summary", () => {
     expect(lastText(t)).toContain("Your Google week, Nov 26 to Dec 2:");
     expect(lastText(t)).toContain("Call taps: 14 (up 7)");
     expect(lastText(t)).toContain("Website clicks: 42 (up 21)");
-    expect(lastText(t)).toContain("New reviews: 1, rated 4.5★ from 2");
+    expect(lastText(t)).toContain("New reviews: 1, rated 4.5 stars from 2");
     expect(t.mocks.email.sent.at(-1)?.subject).toBe("Profile Pilot: Your Monday Google summary");
     expect(t.mocks.email.sent.at(-1)?.text).toContain("Call taps are how many people tapped Call");
 

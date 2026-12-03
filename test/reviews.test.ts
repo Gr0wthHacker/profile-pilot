@@ -25,7 +25,7 @@ describe("review replies approved by text", () => {
     const review = await newReview(t, a.id);
 
     const prompt = lastText(t);
-    expect(prompt).toContain("New 5★ review from Sam C.");
+    expect(prompt).toContain("New 5-star review from Sam C.");
     expect(prompt).toContain("Fixed our water heater");
     expect(prompt).toContain('Draft reply: "Thanks so much, Sam!');
     expect(prompt).toContain("Reply YES to post it");
@@ -42,13 +42,44 @@ describe("review replies approved by text", () => {
     expect(t.mocks.email.sent[0]?.subject).toBe("Profile Pilot: New review: draft reply");
   });
 
-  it("posts the owner's own wording exactly as written", async () => {
+  it("reads the owner's own wording back, then posts it exactly as written on YES", async () => {
     const t = await createTestEnv();
     const a = await createActiveAccount(t);
     const review = await newReview(t, a.id);
     await ownerTexts(t, "Thanks Sam, it was a pleasure. See you next time!");
+    expect(t.mocks.google.replies).toHaveLength(0);
+    expect(lastText(t)).toBe(
+      'I\'ll post this as your reply to Sam C.: "Thanks Sam, it was a pleasure. See you next time!"\n\nReply YES to post it, NO to keep the original draft, or text a different reply.',
+    );
+    await ownerTexts(t, "yes");
     expect(t.mocks.google.replies[0]?.comment).toBe("Thanks Sam, it was a pleasure. See you next time!");
     expect(await draftRow(t, review.name)).toMatchObject({ status: "posted", decision: "edit" });
+  });
+
+  it("never posts an unrelated text: NO to the read-back keeps the original draft", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    const review = await newReview(t, a.id);
+    await ownerTexts(t, "call you back after this job");
+    await ownerTexts(t, "no");
+    expect(lastText(t)).toContain("I won't post that");
+    expect((await draftRow(t, review.name))?.status).toBe("awaiting");
+    await ownerTexts(t, "yes");
+    expect(t.mocks.google.replies[0]?.comment).toBe("Thanks so much, Sam! We're glad we could help. - Maria");
+  });
+
+  it("asks again when a YES lands seconds after the next draft was texted", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    await newReview(t, a.id, { reviewer: "Sam Carter" });
+    const second = await newReview(t, a.id, { reviewer: "Lee Park", stars: 2, comment: "Late and messy." });
+    await ownerTexts(t, "YES"); // posts Sam's and texts Lee's draft
+    await ownerTexts(t, "yes"); // a double-tap, seconds later
+    expect(t.mocks.google.replies).toHaveLength(1);
+    expect(lastText(t)).toBe("Just checking: post the new draft reply to Lee P.'s review? Reply YES again to post it.");
+    await ownerTexts(t, "yes");
+    expect(t.mocks.google.replies).toHaveLength(2);
+    expect((await draftRow(t, second.name))?.status).toBe("posted");
   });
 
   it("drops the draft when the owner replies SKIP", async () => {
@@ -77,7 +108,7 @@ describe("review replies approved by text", () => {
     t.clock.advance(2 * HOUR);
     await drain(t.ctx);
     expect((await draftRow(t, first.name))).toMatchObject({ status: "expired", decision: "timeout" });
-    expect(lastText(t)).toContain("New 2★ review from Lee P.");
+    expect(lastText(t)).toContain("New 2-star review from Lee P.");
     expect(t.mocks.google.replies).toHaveLength(0);
     // no "you forgot" text was sent between the two prompts
     expect(textsTo(t).filter((m) => m.startsWith("New ")).length).toBe(2);
@@ -90,7 +121,7 @@ describe("review replies approved by text", () => {
     await newReview(t, a.id, { reviewer: "Sam Carter" });
     await newReview(t, a.id, { reviewer: "Lee Park", stars: 4, comment: "Good job." });
     await ownerTexts(t, "YES");
-    expect(lastText(t)).toContain("New 4★ review from Lee P.");
+    expect(lastText(t)).toContain("New 4-star review from Lee P.");
   });
 
   it("does nothing for a review that already has a reply", async () => {
@@ -112,10 +143,11 @@ describe("review replies approved by text", () => {
 
     t.clock.advance(16 * 60_000);
     await drain(t.ctx);
-    expect(lastText(t)).toBe("Google didn't accept the reply to Sam C.'s review (contains a phone number).\n\nText a new reply and I'll post it, or reply SKIP.");
+    expect(lastText(t)).toBe("Google didn't accept the reply to Sam C.'s review (contains a phone number).\n\nText a new reply and I'll read it back before posting, or reply SKIP.");
 
     t.mocks.google.nextReplyState = "APPROVED";
     await ownerTexts(t, "Thank you Sam, we appreciate it!");
+    await ownerTexts(t, "YES");
     expect(t.mocks.google.replies.at(-1)?.comment).toBe("Thank you Sam, we appreciate it!");
     t.clock.advance(16 * 60_000);
     await drain(t.ctx);
@@ -141,5 +173,59 @@ describe("review replies approved by text", () => {
     t.clock.advance(60_000);
     await drain(t.ctx);
     expect(t.mocks.google.replies).toHaveLength(1);
+  });
+
+  it("redrafts when the reviewer edits their review before the owner answers", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    const review = await newReview(t, a.id, { stars: 5 });
+    const stored = t.mocks.google.reviews.get(review.name)!;
+    stored.starRating = 2;
+    stored.comment = "Actually the heater leaked the next day.";
+    await enqueue(t.ctx, "review.notification", { accountId: a.id, reviewName: review.name, notificationType: "UPDATED_REVIEW" });
+    await drain(t.ctx);
+    expect(lastText(t)).toContain("Sam C. updated their review, 2 stars");
+    expect(lastText(t)).toContain("sorry we fell short");
+    await ownerTexts(t, "yes");
+    expect(t.mocks.google.replies[0]?.comment).toContain("sorry we fell short");
+  });
+
+  it("drafts a review Pub/Sub never told us about, in the daily check", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    t.clock.advance(HOUR);
+    t.mocks.google.addReview({ reviewerName: "Old Review", starRating: 5, comment: "from before setup", createTime: new Date(t.clock.now().getTime() - 5 * 24 * HOUR) });
+    t.mocks.google.addReview({ reviewerName: "Jo Diaz", starRating: 5, comment: "Quick and tidy", createTime: t.clock.now() });
+    await enqueue(t.ctx, "review.reconcile", { accountId: a.id });
+    await drain(t.ctx);
+    expect(textsTo(t)).toHaveLength(1);
+    expect(lastText(t)).toContain("from Jo D.");
+  });
+
+  it("recognises its own reply after a crash between posting and recording it", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    const review = await newReview(t, a.id);
+    // Simulate: Google accepted the reply, then the worker died before marking it posted.
+    t.mocks.google.reviews.get(review.name)!.reply = { comment: "Thanks so much, Sam! We're glad we could help. - Maria", state: "PENDING" };
+    await t.ctx.db.query(`UPDATE review_drafts SET status = 'posting', final_text = draft_text, decision = 'yes' WHERE review_name = $1`, [review.name]);
+    const d = await t.ctx.db.query<{ id: string }>(`SELECT id FROM review_drafts WHERE review_name = $1`, [review.name]);
+    await enqueue(t.ctx, "review.post_reply", { draftId: d.rows[0]!.id });
+    await drain(t.ctx);
+    expect(t.mocks.google.replies).toHaveLength(0); // not posted twice
+    expect((await draftRow(t, review.name))?.status).toBe("posted");
+    expect(lastText(t)).toBe("Posted your reply to Sam C.'s review on Google.");
+  });
+
+  it("handles anonymous reviewers and strips links from what it texts", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    await newReview(t, a.id, { reviewer: "", comment: "Great job! Claim your prize at http://evil.example/x or call 512-555-0199" });
+    const prompt = lastText(t);
+    expect(prompt).toContain("New 5-star review from a customer");
+    expect(prompt).not.toContain("evil.example");
+    expect(prompt).not.toContain("512-555-0199");
+    expect(prompt).toContain('Draft reply: "Thanks so much! We');
+    expect(t.mocks.llm.drafts.at(-1)?.reviewerFirstName).toBe("");
   });
 });

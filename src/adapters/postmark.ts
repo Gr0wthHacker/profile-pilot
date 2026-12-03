@@ -1,3 +1,4 @@
+import { withTimeout } from "../lib/http.js";
 import type { EmailAdapter } from "./types.js";
 
 /** Postmark transactional email. Plain text only: every email is a copy of a text or the Monday summary. */
@@ -5,7 +6,7 @@ export class PostmarkEmail implements EmailAdapter {
   constructor(
     private serverToken: string,
     private from: string,
-    private fetchImpl: typeof fetch = fetch,
+    private fetchImpl: typeof fetch = withTimeout(fetch),
   ) {}
 
   async send({ to, subject, text }: { to: string; subject: string; text: string }) {

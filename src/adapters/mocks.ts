@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type {
+  AlertAdapter,
   BillingAdapter,
   BillingEvent,
   CaptionInput,
@@ -18,7 +19,7 @@ import type {
   SmsAdapter,
   StorageAdapter,
 } from "./types.js";
-import { WebhookAuthError } from "./types.js";
+import { GoogleGrantRevokedError, WebhookAuthError } from "./types.js";
 
 /**
  * In-memory stand-ins for every outside service. They keep what they were asked
@@ -47,8 +48,15 @@ export class MockGoogle implements GoogleBusinessAdapter {
   async exchangeCode(): Promise<GoogleTokens> {
     return { accessToken: "mock-access", refreshToken: "mock-refresh", expiresAt: new Date(Date.now() + 3600_000), idToken: { ...this.identity } };
   }
+  /** Set to make the next refresh fail the way Google does when the owner revoked access. */
+  grantRevoked = false;
+  notificationsDisabledFor: string[] = [];
   async refresh(): Promise<GoogleTokens> {
+    if (this.grantRevoked) throw new GoogleGrantRevokedError();
     return { accessToken: "mock-access-2", expiresAt: new Date(Date.now() + 3600_000) };
+  }
+  async disableNotifications(_t: string, accountName: string): Promise<void> {
+    this.notificationsDisabledFor.push(accountName);
   }
   async revoke(token: string): Promise<void> {
     this.revoked.push(token);
@@ -166,8 +174,9 @@ export class MockLlm implements LlmAdapter {
   captions: Array<Omit<CaptionInput, "image">> = [];
   async draftReviewReply(input: DraftInput): Promise<string> {
     this.drafts.push(input);
-    if (input.starRating >= 4) return `Thanks so much, ${input.reviewerFirstName}! We're glad we could help. - ${input.ownerFirstName}`;
-    return `${input.reviewerFirstName}, thank you for the feedback. I'm sorry we fell short and I'd like to make it right. Please give us a call. - ${input.ownerFirstName}`;
+    const n = input.reviewerFirstName;
+    if (input.starRating >= 4) return `Thanks so much${n ? `, ${n}` : ""}! We're glad we could help. - ${input.ownerFirstName}`;
+    return `${n ? `${n}, thank` : "Thank"} you for the feedback. I'm sorry we fell short and I'd like to make it right. Please give us a call. - ${input.ownerFirstName}`;
   }
   async writeCaption(input: CaptionInput): Promise<string> {
     this.captions.push({ businessName: input.businessName, ownerText: input.ownerText });
@@ -194,5 +203,12 @@ export class MockBilling implements BillingAdapter {
   parseWebhook(rawBody: string, signature: string | undefined): BillingEvent {
     if (signature !== "mock") throw new WebhookAuthError("bad mock signature");
     return JSON.parse(rawBody) as BillingEvent;
+  }
+}
+
+export class MockAlerts implements AlertAdapter {
+  sent: Array<{ title: string; detail?: Record<string, unknown> }> = [];
+  async send(input: { title: string; detail?: Record<string, unknown> }) {
+    this.sent.push(input);
   }
 }

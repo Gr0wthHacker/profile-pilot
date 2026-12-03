@@ -1,18 +1,24 @@
 import type { AppContext } from "../context.js";
 import { offboard, purgeExpired } from "../services/offboarding.js";
 import { afterOptIn } from "../services/onboarding.js";
-import { deliverMessage } from "../services/messaging.js";
+import { deliverMessage, sendEmailCopy } from "../services/messaging.js";
 import { processPhoto } from "../services/photos.js";
-import { checkReplyState, expireDraft, expireOverdue, handleReviewNotification, postReply, promptNext } from "../services/reviews.js";
+import { checkReplyState, expireDraft, expireOverdue, handleReviewNotification, postReply, promptNext, reconcileReviews } from "../services/reviews.js";
 import { queueDueSummaries, sendWeeklySummary } from "../services/summary.js";
-import { claim, complete, enqueue, fail, type Job, type JobPayloads, type JobType, PermanentJobError } from "./queue.js";
+import { RetryAfterError } from "../lib/http.js";
+import { GoogleDisconnectedError } from "../services/accounts.js";
+import { claim, complete, enqueue, fail, heartbeat, type Job, type JobPayloads, type JobType, PermanentJobError } from "./queue.js";
 
 type Handler<T extends JobType> = (ctx: AppContext, payload: JobPayloads[T], job: Job<T>) => Promise<void>;
 
 const handlers: { [T in JobType]: Handler<T> } = {
   "message.deliver": (ctx, p) => deliverMessage(ctx, p.messageId),
+  "message.email_copy": (ctx, p) => sendEmailCopy(ctx, p.messageId),
   "review.notification": (ctx, p) => handleReviewNotification(ctx, p),
-  "review.prompt_next": (ctx, p) => promptNext(ctx, p.accountId),
+  "review.prompt_next": (ctx, p) => promptNext(ctx, p.accountId, { updated: p.updated }),
+  "review.reconcile": async (ctx, p) => {
+    await reconcileReviews(ctx, p.accountId);
+  },
   "review.post_reply": (ctx, p, job) => postReply(ctx, p.draftId, job),
   "review.check_state": (ctx, p) => checkReplyState(ctx, p.draftId, p.attempt),
   "review.expire": (ctx, p) => expireDraft(ctx, p.draftId),
@@ -35,21 +41,51 @@ export async function schedulerTick(ctx: AppContext): Promise<void> {
   await enqueue(ctx, "retention.purge", {}, { dedupeKey: `purge:${day}` });
 }
 
+/** Job types whose final failure leaves a customer worse off than a missed text: page a person. */
+const ALERT_ON_FAILURE: ReadonlySet<JobType> = new Set<JobType>(["account.offboard", "review.post_reply", "photo.process", "retention.purge", "message.deliver"]);
+
 /** Run one job if one is due. Returns false when the queue had nothing runnable. */
-export async function runOnce(ctx: AppContext): Promise<boolean> {
+export async function runOnce(ctx: AppContext, opts: { heartbeatMs?: number } = {}): Promise<boolean> {
   const job = await claim(ctx);
   if (!job) return false;
   const handler = handlers[job.type] as Handler<JobType> | undefined;
+  // Keep the lock fresh while the handler runs, so a slow job isn't taken over by a second worker.
+  const beat = opts.heartbeatMs ? setInterval(() => void heartbeat(ctx, job).catch(() => {}), opts.heartbeatMs) : null;
   try {
+    // A job taken over from dead workers more times than it is allowed to run is not run again.
+    if (job.attempts > job.max_attempts) throw new PermanentJobError("gave up after repeated worker crashes");
     if (!handler) throw new PermanentJobError(`No handler for job type ${job.type}`);
     await handler(ctx, job.payload, job);
-    await complete(ctx, job.id);
+    if (!(await complete(ctx, job))) ctx.log.warn("job finished after another worker took it over", { jobId: job.id, type: job.type });
   } catch (e) {
-    if (e instanceof PermanentJobError) job.attempts = job.max_attempts;
-    const outcome = await fail(ctx, job, e);
-    ctx.log.error("job failed", { jobId: job.id, type: job.type, attempt: job.attempts, outcome, error: (e as Error).message });
+    // No Google connection: retrying can't help, and the owner has already been told to reconnect.
+    const disconnected = e instanceof GoogleDisconnectedError;
+    if (e instanceof PermanentJobError || disconnected) job.attempts = job.max_attempts;
+    const outcome = await fail(ctx, job, e, e instanceof RetryAfterError ? e.retryAfterMs : undefined);
+    const error = (e as Error).message;
+    ctx.log.error("job failed", { jobId: job.id, type: job.type, attempt: job.attempts, outcome, error });
+    if (outcome === "failed") await onFinalFailure(ctx, job, error, ALERT_ON_FAILURE.has(job.type) && !disconnected);
+  } finally {
+    if (beat) clearInterval(beat);
   }
   return true;
+}
+
+async function onFinalFailure(ctx: AppContext, job: Job, error: string, alert: boolean): Promise<void> {
+  try {
+    if (job.type === "message.email_copy") {
+      const { messageId } = job.payload as JobPayloads["message.email_copy"];
+      await ctx.db.query(`UPDATE messages SET email_copy_status = 'failed' WHERE id = $1 AND email_copy_status = 'queued'`, [messageId]);
+    }
+    if (job.type === "message.deliver") {
+      // The owner never got this text: show it as not delivered in their history.
+      const { messageId } = job.payload as JobPayloads["message.deliver"];
+      await ctx.db.query(`UPDATE messages SET status = 'failed', error = $2 WHERE id = $1 AND status = 'queued'`, [messageId, error.slice(0, 500)]);
+    }
+    if (alert) await ctx.adapters.alerts.send({ title: `job ${job.type} gave up`, detail: { jobId: job.id, attempts: job.attempts, error } });
+  } catch (e) {
+    ctx.log.error("alert failed", { jobId: job.id, error: (e as Error).message });
+  }
 }
 
 /** Run every job that is due now (tests and the simulator use this). */
@@ -67,7 +103,7 @@ export function startWorker(ctx: AppContext): { stop: () => Promise<void> } {
       try {
         const bucket = Math.floor(ctx.clock.now().getTime() / (5 * 60_000));
         await enqueue(ctx, "scheduler.tick", {}, { dedupeKey: `tick:${bucket}`, maxAttempts: 1 });
-        const didWork = await runOnce(ctx);
+        const didWork = await runOnce(ctx, { heartbeatMs: 60_000 });
         if (!didWork) await new Promise((r) => setTimeout(r, ctx.config.WORKER_POLL_MS));
       } catch (e) {
         ctx.log.error("worker loop error", { error: (e as Error).message });

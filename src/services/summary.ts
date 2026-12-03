@@ -24,6 +24,8 @@ export type WeekNumbers = {
   totalReviews?: number;
   repliesPosted: number;
   photosPosted: number;
+  /** Metrics where Google has not reported every day of the latest week yet: shown without a comparison. */
+  incomplete?: DailyMetric[];
 };
 
 export function summaryWindow(today: LocalDate) {
@@ -37,6 +39,18 @@ export function sumRange(series: MetricSeries, start: LocalDate, end: LocalDate)
   const out = { CALL_CLICKS: 0, WEBSITE_CLICKS: 0, BUSINESS_DIRECTION_REQUESTS: 0 } as Record<DailyMetric, number>;
   for (const k of Object.keys(out) as DailyMetric[]) {
     for (const p of series[k] ?? []) if (p.date >= s && p.date <= e) out[k] += p.value;
+  }
+  return out;
+}
+
+/** Metrics missing at least one day in the range. Google lags; a missing day is "not counted yet", not zero. */
+export function incompleteMetrics(series: MetricSeries, start: LocalDate, end: LocalDate): DailyMetric[] {
+  const days: string[] = [];
+  for (let d = start; compareDate(d, end) <= 0; d = addDays(d, 1)) days.push(isoDate(d));
+  const out: DailyMetric[] = [];
+  for (const k of ["CALL_CLICKS", "WEBSITE_CLICKS", "BUSINESS_DIRECTION_REQUESTS"] as DailyMetric[]) {
+    const have = new Set((series[k] ?? []).map((p) => p.date));
+    if (days.some((d) => !have.has(d))) out.push(k);
   }
   return out;
 }
@@ -68,6 +82,7 @@ export async function computeWeek(ctx: AppContext, account: Account, token: stri
     totalReviews: totalReviewCount,
     repliesPosted: Number(replies.rows[0]?.n ?? 0),
     photosPosted: Number(photos.rows[0]?.n ?? 0),
+    incomplete: incompleteMetrics(series, w.current.start, w.current.end),
   };
 }
 
@@ -83,16 +98,17 @@ function plural(n: number, one: string, many = `${one}s`): string {
 export function formatSummary(w: WeekNumbers): { text: string; email: string } {
   const c = w.current;
   const p = w.previous;
-  const rating = w.averageRating !== undefined ? `, rated ${w.averageRating.toFixed(1)}★${w.totalReviews !== undefined ? ` from ${w.totalReviews}` : ""}` : "";
+  const rating = w.averageRating !== undefined ? `, rated ${w.averageRating.toFixed(1)} stars${w.totalReviews !== undefined ? ` from ${w.totalReviews}` : ""}` : "";
   const ours =
     w.repliesPosted || w.photosPosted
-      ? `This week we posted ${plural(w.repliesPosted, "reply", "replies")} and ${plural(w.photosPosted, "photo")}.`
+      ? `In the last 7 days we posted ${plural(w.repliesPosted, "reply", "replies")} and ${plural(w.photosPosted, "photo")}.`
       : "Text a job photo any time and I'll post it.";
+  const cmp = (k: DailyMetric) => (w.incomplete?.includes(k) ? "Google is still counting" : change(c[k], p[k]));
   const lines = [
     `Your Google week, ${shortDate(w.range.start)} to ${shortDate(w.range.end)}:`,
-    `Call taps: ${c.CALL_CLICKS} (${change(c.CALL_CLICKS, p.CALL_CLICKS)})`,
-    `Website clicks: ${c.WEBSITE_CLICKS} (${change(c.WEBSITE_CLICKS, p.WEBSITE_CLICKS)})`,
-    `Directions: ${c.BUSINESS_DIRECTION_REQUESTS} (${change(c.BUSINESS_DIRECTION_REQUESTS, p.BUSINESS_DIRECTION_REQUESTS)})`,
+    `Call taps: ${c.CALL_CLICKS} (${cmp("CALL_CLICKS")})`,
+    `Website clicks: ${c.WEBSITE_CLICKS} (${cmp("WEBSITE_CLICKS")})`,
+    `Directions: ${c.BUSINESS_DIRECTION_REQUESTS} (${cmp("BUSINESS_DIRECTION_REQUESTS")})`,
     `New reviews: ${w.newReviews}${rating}`,
     "",
     ours,

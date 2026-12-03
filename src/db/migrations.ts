@@ -162,4 +162,32 @@ CREATE UNIQUE INDEX jobs_dedupe ON jobs (dedupe_key) WHERE dedupe_key IS NOT NUL
 CREATE INDEX jobs_runnable ON jobs (status, run_at, seq);
 `,
   },
+  {
+    id: "002_hardening",
+    sql: `
+ALTER TABLE jobs ADD COLUMN lock_token text;
+ALTER TABLE accounts ADD COLUMN session_version int NOT NULL DEFAULT 0;
+ALTER TABLE accounts ADD COLUMN billing_event_at timestamptz;      -- created time of the newest Stripe event applied
+ALTER TABLE accounts ADD COLUMN google_disconnected_at timestamptz; -- refresh token stopped working
+ALTER TABLE accounts ADD COLUMN offboard_at timestamptz;           -- STOP grace period ends; START before then keeps the account
+ALTER TABLE accounts ADD COLUMN last_info_reply_at timestamptz;     -- rate limit for automatic "got it" replies
+ALTER TABLE accounts ADD COLUMN google_reconnect_texted_at timestamptz;
+ALTER TABLE review_drafts ADD COLUMN pending_edit text;            -- an edit the owner texted, waiting for YES
+ALTER TABLE review_drafts ADD COLUMN yes_confirm_asked_at timestamptz; -- a YES arrived seconds after this draft was sent; we asked again
+ALTER TABLE review_drafts ALTER COLUMN star_rating DROP NOT NULL;  -- Google data: cleared after 30 days
+ALTER TABLE oauth_states ADD COLUMN browser_hash text;             -- hash of a nonce cookie set on the browser that started the flow
+
+CREATE TABLE stripe_events (
+  id text PRIMARY KEY,
+  type text NOT NULL,
+  received_at timestamptz NOT NULL
+);
+
+CREATE TABLE rate_events (
+  bucket text NOT NULL,     -- e.g. signup:ip:1.2.3.4, outbound:<account id>
+  at timestamptz NOT NULL
+);
+CREATE INDEX rate_events_bucket ON rate_events (bucket, at);
+`,
+  },
 ];

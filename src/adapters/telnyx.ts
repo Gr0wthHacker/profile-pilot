@@ -1,4 +1,5 @@
 import { createPublicKey, verify } from "node:crypto";
+import { readCapped, RetryAfterError, retryAfterMs, withTimeout } from "../lib/http.js";
 import type { InboundSms, SmsAdapter } from "./types.js";
 import { WebhookAuthError } from "./types.js";
 
@@ -13,8 +14,10 @@ export class TelnyxSms implements SmsAdapter {
     private apiKey: string,
     publicKeyBase64: string,
     private messagingProfileId?: string,
-    private fetchImpl: typeof fetch = fetch,
+    private fetchImpl: typeof fetch = withTimeout(fetch),
     private maxSkewSeconds = 300,
+    /** Host suffixes inbound media may come from. VERIFY against a live MMS webhook. */
+    private mediaHosts: string[] = [".telnyx.com", ".amazonaws.com"],
   ) {
     // Telnyx publishes a raw 32-byte Ed25519 key; wrap it in the SPKI DER prefix for node:crypto.
     const raw = Buffer.from(publicKeyBase64, "base64");
@@ -29,6 +32,7 @@ export class TelnyxSms implements SmsAdapter {
       body: JSON.stringify({ from, to, text, ...(this.messagingProfileId ? { messaging_profile_id: this.messagingProfileId } : {}) }),
     });
     const body = await res.text();
+    if (res.status === 429) throw new RetryAfterError("Telnyx rate limit", retryAfterMs(res.headers.get("retry-after")));
     if (!res.ok) throw new Error(`Telnyx send failed with ${res.status}: ${body.slice(0, 300)}`);
     const j = JSON.parse(body) as { data?: { id?: string } };
     return { providerId: j.data?.id ?? "" };
@@ -67,14 +71,26 @@ export class TelnyxSms implements SmsAdapter {
   }
 
   async downloadMedia(url: string) {
-    // Telnyx inbound media links are short-lived and public; refuse anything else.
-    const u = new URL(url);
-    if (u.protocol !== "https:") throw new Error("Refusing non-HTTPS media URL");
-    const res = await this.fetchImpl(url);
+    // Telnyx inbound media links are short-lived and public. Only fetch them from Telnyx's own hosts,
+    // never follow a redirect, and never buffer more than Google's photo limit.
+    assertMediaUrl(url, this.mediaHosts);
+    const res = await this.fetchImpl(url, { redirect: "manual" });
+    if (res.status >= 300 && res.status < 400) throw new Error("Refusing redirected media URL");
     if (!res.ok) throw new Error(`Media download failed with ${res.status}`);
-    const len = Number(res.headers.get("content-length") ?? 0);
-    if (len > 8 * 1024 * 1024) throw new Error("Media too large");
-    return { data: Buffer.from(await res.arrayBuffer()), contentType: res.headers.get("content-type") ?? undefined };
+    const data = await readCapped(res, MAX_MEDIA_BYTES);
+    return { data, contentType: res.headers.get("content-type") ?? undefined };
+  }
+}
+
+export const MAX_MEDIA_BYTES = 8 * 1024 * 1024;
+
+export function assertMediaUrl(url: string, hostSuffixes: string[]): void {
+  const u = new URL(url);
+  if (u.protocol !== "https:") throw new Error("Refusing non-HTTPS media URL");
+  if (u.username || u.password || (u.port && u.port !== "443")) throw new Error("Refusing unusual media URL");
+  const host = u.hostname.toLowerCase();
+  if (!hostSuffixes.some((s) => host.endsWith(s.toLowerCase()) || host === s.replace(/^\./, "").toLowerCase())) {
+    throw new Error(`Refusing media URL on host ${host}`);
   }
 }
 

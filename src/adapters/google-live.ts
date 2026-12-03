@@ -10,6 +10,8 @@ import type {
   ReplyState,
   StarRating,
 } from "./types.js";
+import { GoogleGrantRevokedError } from "./types.js";
+import { RetryAfterError, retryAfterMs, withTimeout } from "../lib/http.js";
 
 /**
  * Live Google Business Profile adapter. Every Google call in the app goes through
@@ -42,8 +44,12 @@ export class LiveGoogle implements GoogleBusinessAdapter {
     private clientId: string,
     private clientSecret: string,
     private pubsubTopic: string,
-    private fetchImpl: typeof fetch = fetch,
-  ) {}
+    fetchImpl: typeof fetch = fetch,
+  ) {
+    this.fetchImpl = withTimeout(fetchImpl);
+  }
+
+  private fetchImpl: typeof fetch;
 
   authUrl({ state, redirectUri, purpose }: { state: string; redirectUri: string; purpose: "connect" | "login" }): string {
     const params = new URLSearchParams({
@@ -88,7 +94,11 @@ export class LiveGoogle implements GoogleBusinessAdapter {
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ ...fields, client_id: this.clientId, client_secret: this.clientSecret }),
     });
-    if (!res.ok) throw new GoogleApiError(res.status, await res.text(), "token");
+    if (!res.ok) {
+      const text = await res.text();
+      if (res.status === 400 && /invalid_grant/.test(text)) throw new GoogleGrantRevokedError();
+      throw new GoogleApiError(res.status, text, "token");
+    }
     const j = (await res.json()) as { access_token: string; refresh_token?: string; expires_in: number; id_token?: string };
     let idToken: GoogleTokens["idToken"];
     if (j.id_token) {
@@ -106,6 +116,9 @@ export class LiveGoogle implements GoogleBusinessAdapter {
       body: body ? JSON.stringify(body) : undefined,
     });
     const text = await res.text();
+    if (res.status === 429 || res.status === 503) {
+      throw new RetryAfterError(`Google API ${method} ${new URL(url).pathname} asked us to slow down (${res.status})`, retryAfterMs(res.headers.get("retry-after")));
+    }
     if (!res.ok) throw new GoogleApiError(res.status, text, `${method} ${new URL(url).pathname}`);
     return (text ? JSON.parse(text) : {}) as T;
   }
@@ -138,6 +151,16 @@ export class LiveGoogle implements GoogleBusinessAdapter {
       name: `${accountName}/notificationSetting`,
       pubsubTopic: this.pubsubTopic,
       notificationTypes: ["NEW_REVIEW", "UPDATED_REVIEW"],
+    });
+  }
+
+  /** Stop sending this account's review notifications to our topic (on offboarding). VERIFY: an empty topic clears the setting. */
+  async disableNotifications(token: string, accountName: string): Promise<void> {
+    const qs = new URLSearchParams({ updateMask: "pubsubTopic,notificationTypes" });
+    await this.call(token, "PATCH", `https://mybusinessnotifications.googleapis.com/v1/${accountName}/notificationSetting?${qs}`, {
+      name: `${accountName}/notificationSetting`,
+      pubsubTopic: "",
+      notificationTypes: [],
     });
   }
 
@@ -229,7 +252,7 @@ function toReplyState(s: string | undefined): ReplyState | undefined {
 function toReview(r: RawReview): GoogleReview {
   return {
     name: r.name,
-    reviewerName: r.reviewer?.isAnonymous ? "A customer" : (r.reviewer?.displayName ?? "A customer"),
+    reviewerName: r.reviewer?.isAnonymous ? "" : (r.reviewer?.displayName ?? ""),
     starRating: STARS[r.starRating ?? ""] ?? 3,
     comment: r.comment ?? "",
     createTime: r.createTime ? new Date(r.createTime) : new Date(0),

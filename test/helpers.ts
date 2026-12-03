@@ -1,4 +1,4 @@
-import { MockBilling, MockEmail, MockGoogle, MockLlm, MockPubSubVerifier, MockSms, MockStorage } from "../src/adapters/mocks.js";
+import { MockAlerts, MockBilling, MockEmail, MockGoogle, MockLlm, MockPubSubVerifier, MockSms, MockStorage } from "../src/adapters/mocks.js";
 import type { InboundSms } from "../src/adapters/types.js";
 import { loadConfig } from "../src/config.js";
 import { type AppContext, createContext, silentLogger } from "../src/context.js";
@@ -10,6 +10,7 @@ import { type Account, createAccount, requireAccount } from "../src/services/acc
 import { handleInboundSms } from "../src/services/inbound.js";
 
 export type Mocks = {
+  alerts: MockAlerts;
   google: MockGoogle;
   sms: MockSms;
   email: MockEmail;
@@ -29,6 +30,7 @@ export async function createTestEnv(env: Record<string, string> = {}): Promise<T
   await migrate(db);
   const clock = new ManualClock(T0);
   const mocks: Mocks = {
+    alerts: new MockAlerts(),
     google: new MockGoogle(),
     sms: new MockSms(),
     email: new MockEmail(),
