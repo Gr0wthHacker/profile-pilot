@@ -64,6 +64,7 @@ const schema = z.object({
 
   // Behaviour
   APPROVAL_WINDOW_HOURS: z.coerce.number().default(48),
+  STOP_GRACE_DAYS: z.coerce.number().min(0).max(7).default(3), // STOP closes the account after this; START before then keeps it
   API_CONTENT_RETENTION_DAYS: z.coerce.number().int().default(30),
   SUMMARY_LOCAL_HOUR: z.coerce.number().int().min(0).max(23).default(8),
   WORKER_POLL_MS: z.coerce.number().int().default(1000),

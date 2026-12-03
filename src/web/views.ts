@@ -39,7 +39,7 @@ footer{max-width:640px;margin:0 auto;padding:0 16px 32px;color:var(--muted);font
 export function page(title: string, body: Html): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)}</title><style>${CSS}</style></head><body><main>${body.value}</main>
-<footer>${esc(FREE_NOTICE)}</footer></body></html>`;
+<footer>${esc(FREE_NOTICE)} <a href="/terms">Terms</a> · <a href="/privacy">Privacy</a></footer></body></html>`;
 }
 
 export function errorPage(message: string): string {

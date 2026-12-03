@@ -99,14 +99,14 @@ export class LiveGoogle implements GoogleBusinessAdapter {
       if (res.status === 400 && /invalid_grant/.test(text)) throw new GoogleGrantRevokedError();
       throw new GoogleApiError(res.status, text, "token");
     }
-    const j = (await res.json()) as { access_token: string; refresh_token?: string; expires_in: number; id_token?: string };
+    const j = (await res.json()) as { access_token: string; refresh_token?: string; expires_in: number; id_token?: string; scope?: string };
     let idToken: GoogleTokens["idToken"];
     if (j.id_token) {
       // The id_token came straight from Google's token endpoint over TLS, so decoding without verifying is acceptable here.
       const claims = decodeJwt(j.id_token);
       idToken = { sub: String(claims.sub), email: typeof claims.email === "string" ? claims.email : undefined };
     }
-    return { accessToken: j.access_token, refreshToken: j.refresh_token, expiresAt: new Date(Date.now() + (j.expires_in - 60) * 1000), idToken };
+    return { accessToken: j.access_token, refreshToken: j.refresh_token, expiresAt: new Date(Date.now() + (j.expires_in - 60) * 1000), idToken, scope: j.scope };
   }
 
   private async call<T>(token: string, method: string, url: string, body?: unknown): Promise<T> {

@@ -1,5 +1,6 @@
 import type { AppContext } from "../context.js";
 import { photoProblem, sniffImage } from "../lib/image.js";
+import { clip, stripContactsAndLinks } from "../lib/text.js";
 import { enqueue, type Job } from "../queue/queue.js";
 import { type Account, businessName, googleAccessToken, isServiceable, requireAccount } from "./accounts.js";
 import { sendToOwner } from "./messaging.js";
@@ -55,6 +56,7 @@ export async function processPhoto(ctx: AppContext, photoId: string, job: Job): 
     return;
   }
 
+  let mediaAdded = Boolean(photo.media_name);
   try {
     let storageKey = photo.storage_key;
     let contentType = photo.content_type as "image/jpeg" | "image/png" | null;
@@ -85,11 +87,10 @@ export async function processPhoto(ctx: AppContext, photoId: string, job: Job): 
 
     let caption = photo.caption;
     if (!caption) {
-      if (!data) data = (await ctx.adapters.sms.downloadMedia(photo.source_url!)).data;
-      caption = clip(
-        await ctx.adapters.llm.writeCaption({ businessName: businessName(account), ownerText: photo.owner_text ?? "", image: { data, mediaType: contentType ?? "image/jpeg" } }),
-        1400,
-      );
+      // On a retry, read our own copy: Telnyx's media links expire.
+      if (!data) data = await ctx.adapters.storage.get(storageKey);
+      const raw = await ctx.adapters.llm.writeCaption({ businessName: businessName(account), ownerText: photo.owner_text ?? "", image: { data, mediaType: contentType ?? "image/jpeg" } });
+      caption = clip(stripContactsAndLinks(raw), 1400);
       await ctx.db.query(`UPDATE photos SET caption = $2 WHERE id = $1`, [photoId, caption]);
     }
 
@@ -102,6 +103,7 @@ export async function processPhoto(ctx: AppContext, photoId: string, job: Job): 
     }
     let postUrl = photo.post_url;
     if (!photo.post_name) {
+      mediaAdded = true;
       const post = await ctx.adapters.google.createLocalPost(token, account.google_account_name!, account.google_location_id!, { summary: caption, photoUrl: url });
       postUrl = post.searchUrl ?? null;
       await ctx.db.query(`UPDATE photos SET post_name = $2, post_url = $3 WHERE id = $1`, [photoId, post.name, postUrl]);
@@ -111,12 +113,11 @@ export async function processPhoto(ctx: AppContext, photoId: string, job: Job): 
     await sendToOwner(ctx, account, { kind: "photo_posted", body: `Posted your photo to Google with this caption: "${caption}"${link}` });
   } catch (e) {
     if (job.attempts < job.max_attempts) throw e;
-    await ctx.db.query(`UPDATE photos SET status = 'failed', error = $2 WHERE id = $1`, [photoId, (e as Error).message]);
-    await sendToOwner(ctx, account, { kind: "photo_problem", body: "I couldn't post that photo because Google kept returning an error. Try sending it again later." });
+    await ctx.db.query(`UPDATE photos SET status = 'failed', error = $2 WHERE id = $1`, [photoId, (e as Error).message.slice(0, 500)]);
+    // Google policy: tell the owner about every change we made, including a half-done one.
+    const body = mediaAdded
+      ? "Your photo was added to the photos on your Google profile, but the post with it didn't go up because Google kept returning an error. Try sending it again later."
+      : "I couldn't post that photo because Google kept returning an error. Try sending it again later.";
+    await sendToOwner(ctx, account, { kind: "photo_problem", body });
   }
-}
-
-function clip(s: string, n: number): string {
-  const t = s.trim();
-  return t.length <= n ? t : `${t.slice(0, n - 1).trimEnd()}…`;
 }

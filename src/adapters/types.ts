@@ -11,6 +11,8 @@ export type GoogleTokens = {
   refreshToken?: string;
   expiresAt: Date;
   idToken?: { sub: string; email?: string };
+  /** Space-separated scopes Google actually granted (the owner can untick one). */
+  scope?: string;
 };
 
 export type GoogleLocation = {
@@ -95,6 +97,7 @@ export interface EmailAdapter {
 
 export interface StorageAdapter {
   put(key: string, data: Buffer, contentType: string): Promise<void>;
+  get(key: string): Promise<Buffer>;
   /** A short-lived public link Google can fetch the photo from. */
   signedUrl(key: string, ttlSeconds: number): Promise<string>;
   delete(key: string): Promise<void>;
@@ -124,15 +127,22 @@ export interface LlmAdapter {
 
 // ---------- Billing ----------
 
-export type BillingEvent =
+export type BillingEvent = (
   | { type: "checkout_completed"; accountId: string; customerId: string; subscriptionId: string }
   | { type: "subscription_updated"; accountId?: string; customerId: string; subscriptionId: string; status: string; trialEnd: Date | null }
   | { type: "subscription_deleted"; customerId: string; subscriptionId: string }
   | { type: "trial_will_end"; customerId: string; trialEnd: Date | null }
-  | { type: "ignored"; stripeType: string };
+  | { type: "payment_failed"; customerId: string; subscriptionId?: string }
+  | { type: "ignored"; stripeType: string }
+) & {
+  /** Stripe's event id, for de-duplicating redeliveries. */
+  eventId?: string;
+  /** When Stripe created the event: events can arrive out of order. */
+  created?: Date;
+};
 
 export interface BillingAdapter {
-  createCheckout(input: { accountId: string; email: string; successUrl: string; cancelUrl: string; trialDays: number }): Promise<{ url: string }>;
+  createCheckout(input: { accountId: string; email: string; customerId?: string; successUrl: string; cancelUrl: string; trialDays: number }): Promise<{ url: string }>;
   createPortal(input: { customerId: string; returnUrl: string }): Promise<{ url: string }>;
   cancelSubscription(subscriptionId: string): Promise<void>;
   parseWebhook(rawBody: string, signature: string | undefined): BillingEvent;

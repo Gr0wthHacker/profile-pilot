@@ -41,12 +41,13 @@ export class MockGoogle implements GoogleBusinessAdapter {
   metrics: MetricSeries = { CALL_CLICKS: [], WEBSITE_CLICKS: [], BUSINESS_DIRECTION_REQUESTS: [] };
   identity = { sub: "google-sub-1", email: "owner@example.com" };
   failNextReply = false;
+  grantedScope = "openid email https://www.googleapis.com/auth/business.manage";
 
   authUrl({ state, redirectUri }: { state: string; redirectUri: string }): string {
     return `${redirectUri}?code=mock-code&state=${encodeURIComponent(state)}`;
   }
   async exchangeCode(): Promise<GoogleTokens> {
-    return { accessToken: "mock-access", refreshToken: "mock-refresh", expiresAt: new Date(Date.now() + 3600_000), idToken: { ...this.identity } };
+    return { accessToken: "mock-access", refreshToken: "mock-refresh", expiresAt: new Date(Date.now() + 3600_000), idToken: { ...this.identity }, scope: this.grantedScope };
   }
   /** Set to make the next refresh fail the way Google does when the owner revoked access. */
   grantRevoked = false;
@@ -160,6 +161,11 @@ export class MockStorage implements StorageAdapter {
   objects = new Map<string, { data: Buffer; contentType: string }>();
   async put(key: string, data: Buffer, contentType: string) {
     this.objects.set(key, { data, contentType });
+  }
+  async get(key: string) {
+    const o = this.objects.get(key);
+    if (!o) throw new Error(`No object ${key}`);
+    return o.data;
   }
   async signedUrl(key: string, ttlSeconds: number) {
     return `https://storage.example.test/${encodeURIComponent(key)}?ttl=${ttlSeconds}`;

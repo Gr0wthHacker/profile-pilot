@@ -32,7 +32,7 @@ describe("shared texting line", () => {
 });
 
 describe("leaving", () => {
-  it("STOP sends one confirmation, revokes Google, cancels billing and deletes stored data", async () => {
+  it("STOP stops texts at once, then after the grace period revokes Google, cancels billing and deletes stored data", async () => {
     const t = await createTestEnv();
     const a = await createActiveAccount(t);
     const r = t.mocks.google.addReview({ reviewerName: "Sam Carter", starRating: 5, comment: "Great" });
@@ -40,8 +40,19 @@ describe("leaving", () => {
     await drain(t.ctx);
 
     expect(await ownerTexts(t, "STOP")).toBe("stop");
-    expect(lastText(t)).toContain("you're unsubscribed and your account is cancelled");
+    expect(lastText(t)).toBe(
+      "Profile Pilot: you're unsubscribed and won't get more texts. Your account will be cancelled and our access to your Google profile removed on Dec 5. Changed your mind? Reply START before then.",
+    );
+    expect(await ownerTexts(t, "STOP")).toBe("stop"); // a second STOP sends nothing more
+    expect(textsTo(t).filter((m) => m.includes("unsubscribed"))).toHaveLength(1);
+    expect(t.mocks.google.revoked).toEqual([]);
+    expect(await ownerTexts(t, "yes")).toBe("start"); // "yes" during the grace period resubscribes...
+    expect(await ownerTexts(t, "STOP")).toBe("stop"); // ...and STOP again restarts the clock
+
+    t.clock.advance(3 * DAY + 60_000);
+    await drain(t.ctx);
     expect(t.mocks.google.revoked).toEqual(["refresh-1"]);
+    expect(t.mocks.google.notificationsDisabledFor).toEqual(["accounts/1001"]);
     expect(t.mocks.billing.cancelled).toEqual(["sub_1"]);
 
     const acct = await t.ctx.db.query<{ status: string; google_refresh_token_enc: string | null }>(`SELECT status, google_refresh_token_enc FROM accounts WHERE id = $1`, [a.id]);
@@ -56,6 +67,61 @@ describe("leaving", () => {
     const before = textsTo(t).length;
     await ownerTexts(t, "yes");
     expect(textsTo(t).length).toBe(before);
+  });
+
+  it("START during the grace period keeps the account and opts back in", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    await ownerTexts(t, "stop");
+    expect(await ownerTexts(t, "hello?")).toBe("ignored_opted_out");
+    expect(await ownerTexts(t, "START")).toBe("start");
+    expect(lastText(t)).toContain("you're back on");
+    t.clock.advance(4 * DAY);
+    await drain(t.ctx);
+    const acct = await t.ctx.db.query<{ status: string; sms_opted_out_at: Date | null }>(`SELECT status, sms_opted_out_at FROM accounts WHERE id = $1`, [a.id]);
+    expect(acct.rows[0]).toEqual({ status: "active", sms_opted_out_at: null });
+    expect(t.mocks.google.revoked).toHaveLength(0);
+    const kinds = await t.ctx.db.query<{ kind: string }>(`SELECT kind FROM consent_records WHERE account_id = $1 ORDER BY created_at`, [a.id]);
+    expect(kinds.rows.map((r) => r.kind)).toEqual(["sms_opt_out", "sms_opt_in"]);
+  });
+
+  it("answers HELP even after STOP", async () => {
+    const t = await createTestEnv();
+    await createActiveAccount(t);
+    await ownerTexts(t, "stop");
+    await ownerTexts(t, "HELP");
+    expect(lastText(t)).toContain("Help: help@example.com");
+  });
+
+  it("cancelling on the web after STOP closes the account straight away", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    await ownerTexts(t, "stop");
+    const { requestCancellation } = await import("../src/services/offboarding.js");
+    await requestCancellation(t.ctx, a.id, "cancelled on the web");
+    await drain(t.ctx);
+    expect(t.mocks.google.revoked).toEqual(["refresh-1"]);
+  });
+
+  it("retries a failed offboarding when asked again, and alerts when it gives up", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    const realRevoke = t.mocks.google.revoke.bind(t.mocks.google);
+    t.mocks.google.revoke = async () => {
+      throw new Error("Google is down");
+    };
+    const { requestCancellation } = await import("../src/services/offboarding.js");
+    await requestCancellation(t.ctx, a.id, "test");
+    for (let i = 0; i < 12; i++) {
+      await drain(t.ctx);
+      t.clock.advance(2 * 3600_000);
+    }
+    expect(t.mocks.alerts.sent.map((x) => x.title)).toContain("job account.offboard gave up");
+    t.mocks.google.revoke = realRevoke;
+    await requestCancellation(t.ctx, a.id, "test again");
+    await drain(t.ctx);
+    const acct = await t.ctx.db.query<{ status: string }>(`SELECT status FROM accounts WHERE id = $1`, [a.id]);
+    expect(acct.rows[0]?.status).toBe("deleted");
   });
 
   it("the Stripe subscription ending also offboards", async () => {

@@ -13,7 +13,8 @@ declare module "fastify" {
 }
 
 export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
-  const app = Fastify({ logger: false, trustProxy: true, bodyLimit: 1024 * 1024 });
+  // Trust only as many proxies as actually sit in front of us, so a client can't spoof its IP (used for rate limits and consent records).
+  const app = Fastify({ logger: false, trustProxy: (_addr: string, hop: number) => hop < ctx.config.TRUST_PROXY_HOPS, bodyLimit: 1024 * 1024 });
 
   // Keep the raw body: Telnyx and Stripe sign the exact bytes.
   app.addContentTypeParser("application/json", { parseAs: "string" }, (req, body, done) => {
@@ -29,9 +30,18 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
   await app.register(formbody);
   await app.register(cookie);
 
+  app.addHook("onSend", async (_req, reply) => {
+    reply.header("x-frame-options", "DENY");
+    reply.header("x-content-type-options", "nosniff");
+    reply.header("referrer-policy", "same-origin");
+    reply.header("content-security-policy", "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'");
+    if (ctx.config.PUBLIC_BASE_URL.startsWith("https://")) reply.header("strict-transport-security", "max-age=31536000");
+  });
+
   app.setErrorHandler((error, req, reply) => {
     const err = error as Error & { statusCode?: number };
-    ctx.log.error("request failed", { url: req.url, error: err.message });
+    // Path only: query strings carry OAuth codes and states.
+    ctx.log.error("request failed", { method: req.method, path: req.url.split("?")[0], error: err.message });
     if (req.url.startsWith("/webhooks/")) return reply.code(500).send({ error: "internal error" });
     return reply.code(err.statusCode ?? 500).type("text/html; charset=utf-8").send(errorPage("Please try again in a minute."));
   });

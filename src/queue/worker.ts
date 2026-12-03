@@ -1,12 +1,13 @@
 import type { AppContext } from "../context.js";
 import { offboard, purgeExpired } from "../services/offboarding.js";
-import { afterOptIn } from "../services/onboarding.js";
+import { sendTrialEndingText } from "../services/billing.js";
+import { afterOptIn, dayThreeCheckIn, dueForNoPostNudge, sendNoPostNudge } from "../services/onboarding.js";
 import { deliverMessage, sendEmailCopy } from "../services/messaging.js";
 import { processPhoto } from "../services/photos.js";
 import { checkReplyState, expireDraft, expireOverdue, handleReviewNotification, postReply, promptNext, reconcileReviews } from "../services/reviews.js";
 import { queueDueSummaries, sendWeeklySummary } from "../services/summary.js";
 import { RetryAfterError } from "../lib/http.js";
-import { GoogleDisconnectedError } from "../services/accounts.js";
+import { type Account, GoogleDisconnectedError, isServiceable } from "../services/accounts.js";
 import { claim, complete, enqueue, fail, heartbeat, type Job, type JobPayloads, type JobType, PermanentJobError } from "./queue.js";
 
 type Handler<T extends JobType> = (ctx: AppContext, payload: JobPayloads[T], job: Job<T>) => Promise<void>;
@@ -25,6 +26,9 @@ const handlers: { [T in JobType]: Handler<T> } = {
   "photo.process": (ctx, p, job) => processPhoto(ctx, p.photoId, job),
   "summary.send": (ctx, p) => sendWeeklySummary(ctx, p.accountId, p.weekKey),
   "onboarding.after_opt_in": (ctx, p) => afterOptIn(ctx, p.accountId),
+  "onboarding.day3": (ctx, p) => dayThreeCheckIn(ctx, p.accountId),
+  "billing.trial_ending": (ctx, p) => sendTrialEndingText(ctx, p.accountId, p.trialEnd ? new Date(p.trialEnd) : null),
+  "nudge.no_post": (ctx, p) => sendNoPostNudge(ctx, p.accountId),
   "account.offboard": (ctx, p) => offboard(ctx, p.accountId),
   "retention.purge": async (ctx) => {
     const r = await purgeExpired(ctx);
@@ -33,12 +37,23 @@ const handlers: { [T in JobType]: Handler<T> } = {
   "scheduler.tick": (ctx) => schedulerTick(ctx),
 };
 
-/** Recurring work, run every few minutes: Monday summaries, expired drafts, the daily purge. */
+/** Recurring work, run every few minutes: Monday summaries, expired drafts, daily per-account checks, the daily purge. */
 export async function schedulerTick(ctx: AppContext): Promise<void> {
   await queueDueSummaries(ctx);
   await expireOverdue(ctx);
   const day = ctx.clock.now().toISOString().slice(0, 10);
   await enqueue(ctx, "retention.purge", {}, { dedupeKey: `purge:${day}` });
+  await queueDailyAccountChecks(ctx, day);
+}
+
+/** Once a day per account: look for reviews Pub/Sub missed, and check whether the 30-day photo nudge is due. */
+async function queueDailyAccountChecks(ctx: AppContext, day: string): Promise<void> {
+  const r = await ctx.db.query<Account>(`SELECT * FROM accounts WHERE status = 'active' AND sms_opted_out_at IS NULL`);
+  for (const a of r.rows) {
+    if (!isServiceable(a)) continue;
+    await enqueue(ctx, "review.reconcile", { accountId: a.id }, { dedupeKey: `reconcile:${a.id}:${day}`, maxAttempts: 3 });
+    if (await dueForNoPostNudge(ctx, a)) await enqueue(ctx, "nudge.no_post", { accountId: a.id }, { dedupeKey: `nudge:${a.id}:${day}` });
+  }
 }
 
 /** Job types whose final failure leaves a customer worse off than a missed text: page a person. */

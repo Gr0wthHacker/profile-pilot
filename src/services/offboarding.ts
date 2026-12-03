@@ -11,24 +11,66 @@ import { requireAccount } from "./accounts.js";
  * texts) is purged after 30 days for everyone.
  */
 
+const offboardKey = (accountId: string) => `offboard:${accountId}`;
+
+/** Cancel now (web, Stripe portal): status goes to cancelled and offboarding runs straight away. */
 export async function requestCancellation(ctx: AppContext, accountId: string, reason: string): Promise<void> {
   const now = ctx.clock.now();
-  await ctx.db.query(`UPDATE accounts SET status = 'cancelled', deletion_requested_at = COALESCE(deletion_requested_at, $2) WHERE id = $1 AND status <> 'deleted'`, [
+  await ctx.db.query(
+    `UPDATE accounts SET status = 'cancelled', deletion_requested_at = COALESCE(deletion_requested_at, $2), offboard_at = $2 WHERE id = $1 AND status <> 'deleted'`,
+    [accountId, now],
+  );
+  await enqueue(ctx, "account.offboard", { accountId, reason }, { dedupeKey: offboardKey(accountId), maxAttempts: 10 });
+  // If a STOP had scheduled it for later, bring it forward.
+  await ctx.db.query(`UPDATE jobs SET run_at = $2 WHERE dedupe_key = $1 AND status = 'queued' AND run_at > $2`, [offboardKey(accountId), now]);
+}
+
+/**
+ * STOP: texting stops at once (the account is opted out, so nothing more is sent or posted),
+ * and offboarding is scheduled after a short grace period in which START undoes it. Google's
+ * policy allows 7 business days to remove access and data.
+ */
+export async function scheduleCancellation(ctx: AppContext, accountId: string, reason: string, at: Date): Promise<void> {
+  await ctx.db.query(`UPDATE accounts SET deletion_requested_at = COALESCE(deletion_requested_at, $2), offboard_at = $3 WHERE id = $1 AND status <> 'deleted'`, [
     accountId,
-    now,
+    ctx.clock.now(),
+    at,
   ]);
-  await enqueue(ctx, "account.offboard", { accountId, reason }, { dedupeKey: `offboard:${accountId}`, maxAttempts: 10 });
+  await enqueue(ctx, "account.offboard", { accountId, reason }, { dedupeKey: offboardKey(accountId), maxAttempts: 10, runAt: at });
+}
+
+/** START during the grace period: drop the scheduled offboarding. Returns false if it was too late. */
+export async function undoScheduledCancellation(ctx: AppContext, accountId: string): Promise<boolean> {
+  return ctx.db.tx(async (t) => {
+    const del = await t.query(`DELETE FROM jobs WHERE dedupe_key = $1 AND status = 'queued'`, [offboardKey(accountId)]);
+    if (!del.rowCount) return false;
+    await t.query(`UPDATE accounts SET offboard_at = NULL, deletion_requested_at = NULL WHERE id = $1 AND status = 'active'`, [accountId]);
+    return true;
+  });
 }
 
 export async function offboard(ctx: AppContext, accountId: string): Promise<void> {
   const a = await requireAccount(ctx, accountId);
   if (a.status === "deleted") return;
+  if (!a.offboard_at && a.status !== "cancelled") return; // undone by START
 
+  // Google first: removing our access is the step Google's policy puts a deadline on.
+  if (a.google_refresh_token_enc) {
+    const refresh = ctx.cipher.decrypt(a.google_refresh_token_enc, `${a.id}:refresh`);
+    if (a.google_account_name) {
+      try {
+        const token = (await ctx.adapters.google.refresh(refresh)).accessToken;
+        await ctx.adapters.google.disableNotifications(token, a.google_account_name);
+      } catch (e) {
+        // Best effort: once the token is revoked Google stops delivering anyway, and our webhook ignores closed accounts.
+        ctx.log.warn("could not clear notification setting", { accountId, error: (e as Error).message });
+      }
+    }
+    await ctx.adapters.google.revoke(refresh);
+    await ctx.db.query(`UPDATE accounts SET google_refresh_token_enc = NULL, google_access_token_enc = NULL, google_token_expires_at = NULL WHERE id = $1`, [a.id]);
+  }
   if (a.stripe_subscription_id && !["canceled", "incomplete_expired"].includes(a.billing_status)) {
     await ctx.adapters.billing.cancelSubscription(a.stripe_subscription_id);
-  }
-  if (a.google_refresh_token_enc) {
-    await ctx.adapters.google.revoke(ctx.cipher.decrypt(a.google_refresh_token_enc, `${a.id}:refresh`));
   }
 
   const photos = await ctx.db.query<{ id: string; storage_key: string }>(
@@ -41,7 +83,14 @@ export async function offboard(ctx: AppContext, accountId: string): Promise<void
   await ctx.db.tx(async (t) => {
     await t.query(`DELETE FROM api_content WHERE account_id = $1`, [accountId]);
     await t.query(`UPDATE photos SET storage_deleted_at = $2, storage_key = NULL, source_url = NULL, owner_text = NULL, caption = NULL WHERE account_id = $1`, [accountId, now]);
-    await t.query(`UPDATE review_drafts SET status = 'skipped', decision = COALESCE(decision, 'cancelled') WHERE account_id = $1 AND status IN ('queued', 'awaiting', 'approved')`, [accountId]);
+    // Drafts quote reviewer names: remove their text with the account.
+    await t.query(
+      `UPDATE review_drafts SET status = CASE WHEN status IN ('queued', 'awaiting', 'approved', 'posting') THEN 'skipped' ELSE status END,
+         decision = COALESCE(decision, 'cancelled'), draft_text = '[removed: account closed]', final_text = NULL, pending_edit = NULL, star_rating = NULL, reply_state_reason = NULL
+       WHERE account_id = $1`,
+      [accountId],
+    );
+    await t.query(`DELETE FROM jobs WHERE status = 'queued' AND payload->>'accountId' = $1 AND type <> 'message.deliver'`, [accountId]);
     await t.query(`UPDATE messages SET body = '[removed: account closed]', email_text = NULL, redacted_at = $2 WHERE account_id = $1 AND redacted_at IS NULL AND kind <> 'stop_confirm'`, [
       accountId,
       now,
@@ -76,7 +125,21 @@ export async function purgeExpired(ctx: AppContext): Promise<{ apiContent: numbe
     await ctx.adapters.storage.delete(p.storage_key);
     await ctx.db.query(`UPDATE photos SET storage_deleted_at = $2, storage_key = NULL WHERE id = $1`, [p.id, now]);
   }
+  // Star ratings and Google's moderation reasons on our drafts are Google data too.
+  await ctx.db.query(`UPDATE review_drafts SET star_rating = NULL, reply_state_reason = NULL WHERE created_at < $1 AND (star_rating IS NOT NULL OR reply_state_reason IS NOT NULL)`, [cutoff]);
   await ctx.db.query(`DELETE FROM oauth_states WHERE created_at < $1`, [new Date(now.getTime() - 3600_000)]);
+  await ctx.db.query(`DELETE FROM rate_events WHERE at < $1`, [new Date(now.getTime() - 7 * DAY)]);
+  await ctx.db.query(`DELETE FROM stripe_events WHERE received_at < $1`, [new Date(now.getTime() - 90 * DAY)]);
+  // Job payloads hold only our ids, but last_error can quote a provider's response: keep failures 90 days for debugging.
   await ctx.db.query(`DELETE FROM jobs WHERE status = 'done' AND finished_at < $1`, [cutoff]);
+  await ctx.db.query(`DELETE FROM jobs WHERE status = 'failed' AND finished_at < $1`, [new Date(now.getTime() - 90 * DAY)]);
+  // Sign-ups that never started a trial: nothing was sent or connected, so remove them after a week (frees the mobile number).
+  await ctx.db.query(
+    `DELETE FROM accounts a WHERE a.status = 'pending' AND a.billing_status = 'none' AND a.google_refresh_token_enc IS NULL AND a.created_at < $1
+       AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.account_id = a.id)
+       AND NOT EXISTS (SELECT 1 FROM consent_records c WHERE c.account_id = a.id)
+       AND NOT EXISTS (SELECT 1 FROM oauth_states o WHERE o.account_id = a.id)`,
+    [new Date(now.getTime() - 7 * DAY)],
+  );
   return { apiContent: api.rowCount, messages: msgs.rowCount, photos: old.rows.length };
 }

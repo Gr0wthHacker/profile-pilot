@@ -1,9 +1,14 @@
 import type { BillingEvent } from "../adapters/types.js";
 import type { AppContext } from "../context.js";
-import { localParts, shortDate } from "../lib/time.js";
+import { isoDate, localParts, shortDate } from "../lib/time.js";
+import { enqueue } from "../queue/queue.js";
 import { type Account, getAccount, requireAccount } from "./accounts.js";
 import { sendToOwner } from "./messaging.js";
 import { requestCancellation } from "./offboarding.js";
+import { hitRateLimit } from "./ratelimit.js";
+
+/** Subscription states in which the account still has a live Stripe subscription. */
+const LIVE = new Set(["trialing", "active", "past_due", "unpaid", "incomplete"]);
 
 /** Stripe: 14-day trial with a card on file, $24/mo Pilot plan. */
 
@@ -12,6 +17,7 @@ export async function startCheckout(ctx: AppContext, account: Account): Promise<
   const { url } = await ctx.adapters.billing.createCheckout({
     accountId: account.id,
     email: account.email,
+    customerId: account.stripe_customer_id ?? undefined,
     successUrl: `${base}/onboarding?checkout=done`,
     cancelUrl: `${base}/onboarding?checkout=cancelled`,
     trialDays: ctx.config.TRIAL_DAYS,
@@ -31,11 +37,32 @@ async function findAccount(ctx: AppContext, ids: { accountId?: string; customerI
   return r.rows[0] ?? null;
 }
 
+/**
+ * Apply a Stripe event. Redeliveries are dropped by event id, and an event older than the last
+ * one applied to the account doesn't overwrite newer state (Stripe doesn't guarantee order).
+ */
 export async function handleBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<void> {
+  if (ev.eventId) {
+    const seen = await ctx.db.query(`SELECT 1 FROM stripe_events WHERE id = $1`, [ev.eventId]);
+    if (seen.rowCount) return;
+  }
+  await applyBillingEvent(ctx, ev);
+  if (ev.eventId) {
+    await ctx.db.query(`INSERT INTO stripe_events (id, type, received_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [ev.eventId, ev.type, ctx.clock.now()]);
+  }
+}
+
+async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<void> {
   switch (ev.type) {
     case "checkout_completed": {
       const a = await findAccount(ctx, ev);
       if (!a) return ctx.log.warn("checkout for unknown account", { accountId: ev.accountId });
+      // A second checkout finished (two tabs, back button): keep the first subscription, cancel the new one.
+      if (a.stripe_subscription_id && a.stripe_subscription_id !== ev.subscriptionId && LIVE.has(a.billing_status)) {
+        await ctx.adapters.billing.cancelSubscription(ev.subscriptionId);
+        await ctx.adapters.alerts.send({ title: "duplicate subscription cancelled", detail: { accountId: a.id, kept: a.stripe_subscription_id, cancelled: ev.subscriptionId } });
+        return;
+      }
       await ctx.db.query(
         `UPDATE accounts SET stripe_customer_id = $2, stripe_subscription_id = $3,
            billing_status = CASE WHEN billing_status = 'none' THEN 'trialing' ELSE billing_status END WHERE id = $1`,
@@ -46,15 +73,19 @@ export async function handleBillingEvent(ctx: AppContext, ev: BillingEvent): Pro
     case "subscription_updated": {
       const a = await findAccount(ctx, ev);
       if (!a) return ctx.log.warn("subscription for unknown account", { customerId: ev.customerId });
+      // Events about a duplicate subscription we cancelled must not replace the real one.
+      if (a.stripe_subscription_id && a.stripe_subscription_id !== ev.subscriptionId && LIVE.has(a.billing_status)) return;
+      if (ev.created && a.billing_event_at && ev.created.getTime() < a.billing_event_at.getTime()) return; // stale
       await ctx.db.query(
-        `UPDATE accounts SET stripe_customer_id = $2, stripe_subscription_id = $3, billing_status = $4, trial_ends_at = $5 WHERE id = $1`,
-        [a.id, ev.customerId, ev.subscriptionId, ev.status, ev.trialEnd],
+        `UPDATE accounts SET stripe_customer_id = $2, stripe_subscription_id = $3, billing_status = $4, trial_ends_at = $5, billing_event_at = COALESCE($6, billing_event_at) WHERE id = $1`,
+        [a.id, ev.customerId, ev.subscriptionId, ev.status, ev.trialEnd, ev.created ?? null],
       );
       return;
     }
     case "subscription_deleted": {
       const a = await findAccount(ctx, ev);
       if (!a) return;
+      if (a.stripe_subscription_id && a.stripe_subscription_id !== ev.subscriptionId) return; // a duplicate we cancelled
       await ctx.db.query(`UPDATE accounts SET billing_status = 'canceled' WHERE id = $1`, [a.id]);
       // Ending the subscription (e.g. from Stripe's portal) is leaving: revoke Google access and delete data.
       if (a.status !== "deleted" && a.status !== "cancelled") await requestCancellation(ctx, a.id, "subscription ended");
@@ -63,7 +94,19 @@ export async function handleBillingEvent(ctx: AppContext, ev: BillingEvent): Pro
     case "trial_will_end": {
       const a = await findAccount(ctx, ev);
       if (!a || a.status !== "active" || a.sms_opted_out_at) return;
-      await sendTrialEndingText(ctx, a.id, ev.trialEnd);
+      const day = ev.trialEnd ? isoDate(localParts(ev.trialEnd, a.timezone)) : "unknown";
+      await enqueue(ctx, "billing.trial_ending", { accountId: a.id, trialEnd: ev.trialEnd?.toISOString() ?? null }, { dedupeKey: `trial_ending:${a.id}:${day}` });
+      return;
+    }
+    case "payment_failed": {
+      const a = await findAccount(ctx, ev);
+      if (!a || a.status !== "active" || a.sms_opted_out_at) return;
+      // Stripe retries a failed payment several times; one text every few days is enough.
+      if (await hitRateLimit(ctx, `payment_failed:${a.id}`, 1, 3 * 24 * 3600_000)) return;
+      await sendToOwner(ctx, a, {
+        kind: "payment_failed",
+        body: `Profile Pilot: your card payment didn't go through. To keep your review replies and posts going, update your card under Manage billing at ${ctx.config.PUBLIC_BASE_URL}/history`,
+      });
       return;
     }
     case "ignored":
@@ -74,6 +117,7 @@ export async function handleBillingEvent(ctx: AppContext, ev: BillingEvent): Pro
 /** Day-12 text: what we did during the trial (Stripe fires trial_will_end three days before the end). */
 export async function sendTrialEndingText(ctx: AppContext, accountId: string, trialEnd: Date | null): Promise<void> {
   const a = await requireAccount(ctx, accountId);
+  if (a.status !== "active" || a.sms_opted_out_at) return;
   const replies = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM review_drafts WHERE account_id = $1 AND status = 'posted'`, [a.id]);
   const photos = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM photos WHERE account_id = $1 AND status = 'posted'`, [a.id]);
   const r = Number(replies.rows[0]?.n ?? 0);

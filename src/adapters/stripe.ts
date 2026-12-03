@@ -14,10 +14,11 @@ export class StripeBilling implements BillingAdapter {
     this.stripe = new Stripe(secretKey);
   }
 
-  async createCheckout(input: { accountId: string; email: string; successUrl: string; cancelUrl: string; trialDays: number }) {
+  async createCheckout(input: { accountId: string; email: string; customerId?: string; successUrl: string; cancelUrl: string; trialDays: number }) {
     const session = await this.stripe.checkout.sessions.create({
       mode: "subscription",
-      customer_email: input.email,
+      // Reuse the customer from an earlier, abandoned checkout so one owner never gets two.
+      ...(input.customerId ? { customer: input.customerId } : { customer_email: input.email }),
       client_reference_id: input.accountId,
       line_items: [{ price: this.priceId, quantity: 1 }],
       payment_method_collection: "always",
@@ -29,7 +30,7 @@ export class StripeBilling implements BillingAdapter {
       metadata: { account_id: input.accountId },
       success_url: input.successUrl,
       cancel_url: input.cancelUrl,
-    });
+    }, { idempotencyKey: `checkout:${input.accountId}:${Math.floor(Date.now() / 600_000)}` }); // a double click within 10 minutes gets the same session
     if (!session.url) throw new Error("Stripe returned no checkout URL");
     return { url: session.url };
   }
@@ -56,6 +57,11 @@ export class StripeBilling implements BillingAdapter {
       throw new WebhookAuthError(`Stripe signature check failed: ${(e as Error).message}`);
     }
     const id = (x: string | { id: string } | null | undefined) => (typeof x === "string" ? x : (x?.id ?? ""));
+    const meta = { eventId: event.id, created: new Date(event.created * 1000) };
+    return { ...this.toEvent(event, id), ...meta };
+  }
+
+  private toEvent(event: Stripe.Event, id: (x: string | { id: string } | null | undefined) => string): BillingEvent {
     switch (event.type) {
       case "checkout.session.completed": {
         const s = event.data.object;
@@ -73,6 +79,10 @@ export class StripeBilling implements BillingAdapter {
       case "customer.subscription.trial_will_end": {
         const s = event.data.object;
         return { type: "trial_will_end", customerId: id(s.customer), trialEnd: s.trial_end ? new Date(s.trial_end * 1000) : null };
+      }
+      case "invoice.payment_failed": {
+        const inv = event.data.object as Stripe.Invoice & { subscription?: string | { id: string } | null };
+        return { type: "payment_failed", customerId: id(inv.customer), subscriptionId: id(inv.subscription) || undefined };
       }
       default:
         return { type: "ignored", stripeType: event.type };

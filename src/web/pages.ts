@@ -1,13 +1,27 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { AppContext } from "../context.js";
 import { randomToken } from "../lib/crypto.js";
+import { normalizeUsPhone } from "../lib/phone.js";
 import { localParts, shortDate } from "../lib/time.js";
 import { type Account, createAccount, getAccount, ValidationError } from "../services/accounts.js";
+import { hitRateLimit } from "../services/ratelimit.js";
 import { handleBillingEvent, startCheckout } from "../services/billing.js";
 import { maskPhone } from "../services/messaging.js";
 import { requestCancellation } from "../services/offboarding.js";
-import { CONSENT_TEXT, connectGoogle, FREE_NOTICE, giveConsent, listLocationsFor, onboardingStep, selectLocation } from "../services/onboarding.js";
-import { checkCsrf, clearSession, csrfToken, sessionAccountId, setSession } from "./session.js";
+import { CONSENT_TEXT, connectGoogle, FREE_NOTICE, giveConsent, listLocationsFor, onboardingStep, selectLocation, UserFacingError } from "../services/onboarding.js";
+import {
+  checkCsrf,
+  checkFormToken,
+  clearOAuthBinding,
+  clearSession,
+  csrfToken,
+  formToken,
+  oauthBindingMatches,
+  readSession,
+  setSession,
+  startOAuthBinding,
+} from "./session.js";
+import { privacyPage, SIGNUP_SMS_DISCLOSURE, termsPage } from "./legal.js";
 import { errorPage, html, page } from "./views.js";
 
 type Body = Record<string, string | undefined>;
@@ -18,11 +32,13 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
   const billingRequired = true;
 
   async function current(req: FastifyRequest): Promise<Account | null> {
-    const id = sessionAccountId(ctx, req);
-    if (!id) return null;
-    const a = await getAccount(ctx, id);
-    return a && a.status !== "deleted" ? a : null;
+    const s = readSession(ctx, req);
+    if (!s) return null;
+    const a = await getAccount(ctx, s.accountId);
+    return a && a.status !== "deleted" && a.session_version === s.version ? a : null;
   }
+  const csrfFor = (a: Account) => csrfToken(ctx, a.id, a.session_version);
+  const csrfOk = (a: Account, token: unknown) => checkCsrf(ctx, a.id, a.session_version, token);
 
   const send = (reply: FastifyReply, body: string, code = 200) => reply.code(code).type("text/html; charset=utf-8").send(body);
 
@@ -30,21 +46,26 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
 
   app.get("/", async (req, reply) => {
     if (await current(req)) return reply.redirect("/onboarding");
-    return send(reply, signupPage());
+    return send(reply, signupPage(formToken(ctx, req, reply)));
   });
 
-  function signupPage(error?: string, values: Body = {}): string {
+  app.get("/terms", async (_req, reply) => send(reply, termsPage(ctx.config.SUPPORT_EMAIL)));
+  app.get("/privacy", async (_req, reply) => send(reply, privacyPage(ctx.config.SUPPORT_EMAIL, ctx.config.API_CONTENT_RETENTION_DAYS)));
+
+  function signupPage(token: string, error?: string, values: Body = {}): string {
     return page(
       "Profile Pilot",
       html`<h1>Your Google profile, run by text.</h1>
 <p>New review? We text you a reply to approve with YES. Text us a job photo and we post it. Every Monday you get your numbers. $24 a month after a 14-day free trial.</p>
 <form class="card" method="post" action="/signup">
+  <input type="hidden" name="form_token" value="${token}">
   ${error ? html`<p class="error">${error}</p>` : ""}
   <label for="owner_name">Your name</label><input id="owner_name" name="owner_name" type="text" autocomplete="name" required value="${values.owner_name ?? ""}">
   <label for="business_name">Business name</label><input id="business_name" name="business_name" type="text" value="${values.business_name ?? ""}">
   <label for="mobile">Mobile number (we text this number)</label><input id="mobile" name="mobile" type="tel" autocomplete="tel" required value="${values.mobile ?? ""}">
   <label for="email">Email (copies of every text)</label><input id="email" name="email" type="email" autocomplete="email" required value="${values.email ?? ""}">
   <input type="hidden" name="timezone" id="tz">
+  <p class="muted">${SIGNUP_SMS_DISCLOSURE} See our <a href="/terms">Terms</a> and <a href="/privacy">Privacy Policy</a>.</p>
   <button type="submit">Start free trial</button>
   <p class="muted">Card required for the trial. Cancel any time by texting CANCEL.</p>
 </form>
@@ -55,12 +76,17 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
 
   app.post("/signup", async (req, reply) => {
     const b = req.body as Body;
+    const token = formToken(ctx, req, reply);
+    if (!checkFormToken(req, b.form_token)) return send(reply, signupPage(token, "Your session expired. Please try again.", b), 400);
+    if (await hitRateLimit(ctx, `signup:ip:${req.ip}`, 5, 3600_000)) return send(reply, signupPage(token, "Too many sign-ups from this network. Please try again in an hour.", b), 429);
+    const mobile = normalizeUsPhone(b.mobile ?? "");
+    if (mobile && (await hitRateLimit(ctx, `signup:mobile:${mobile}`, 3, 24 * 3600_000))) return send(reply, signupPage(token, "Please try again tomorrow.", b), 429);
     try {
       const a = await createAccount(ctx, { ownerName: b.owner_name ?? "", businessName: b.business_name, mobile: b.mobile ?? "", email: b.email ?? "", timezone: b.timezone });
-      setSession(ctx, reply, a.id);
+      setSession(ctx, reply, a.id, a.session_version);
       return reply.redirect("/onboarding");
     } catch (e) {
-      if (e instanceof ValidationError) return send(reply, signupPage(e.message, b), 400);
+      if (e instanceof ValidationError) return send(reply, signupPage(token, e.message, b), 400);
       throw e;
     }
   });
@@ -115,6 +141,8 @@ ${q.checkout === "cancelled" ? html`<p class="error">Checkout was cancelled. You
   app.get("/onboarding/billing", async (req, reply) => {
     const a = await current(req);
     if (!a) return reply.redirect("/");
+    // One subscription per account: once checkout has completed, card changes go through the billing portal.
+    if (a.billing_status !== "none") return reply.redirect("/onboarding");
     return reply.redirect(await startCheckout(ctx, a));
   });
 
@@ -124,32 +152,45 @@ ${q.checkout === "cancelled" ? html`<p class="error">Checkout was cancelled. You
     const a = await current(req);
     if (!a) return reply.redirect("/");
     const state = randomToken();
-    await ctx.db.query(`INSERT INTO oauth_states (state, account_id, purpose, created_at) VALUES ($1, $2, 'connect', $3)`, [state, a.id, ctx.clock.now()]);
+    const browserHash = startOAuthBinding(ctx, reply);
+    await ctx.db.query(`INSERT INTO oauth_states (state, account_id, purpose, created_at, browser_hash) VALUES ($1, $2, 'connect', $3, $4)`, [state, a.id, ctx.clock.now(), browserHash]);
     return reply.redirect(ctx.adapters.google.authUrl({ state, redirectUri, purpose: "connect" }));
   });
 
-  app.get("/login", async (_req, reply) => {
+  app.get("/login", async (req, reply) => {
+    if (await hitRateLimit(ctx, `login:ip:${req.ip}`, 30, 3600_000)) return send(reply, errorPage("Too many sign-in attempts. Please try again later."), 429);
     const state = randomToken();
-    await ctx.db.query(`INSERT INTO oauth_states (state, purpose, created_at) VALUES ($1, 'login', $2)`, [state, ctx.clock.now()]);
+    const browserHash = startOAuthBinding(ctx, reply);
+    await ctx.db.query(`INSERT INTO oauth_states (state, purpose, created_at, browser_hash) VALUES ($1, 'login', $2, $3)`, [state, ctx.clock.now(), browserHash]);
     return reply.redirect(ctx.adapters.google.authUrl({ state, redirectUri, purpose: "login" }));
   });
 
   app.get("/auth/google/callback", async (req, reply) => {
     const q = req.query as Body;
     if (q.error) return send(reply, errorPage("Google sign-in was cancelled. You can try again."), 400);
-    const st = await ctx.db.query<{ account_id: string | null; purpose: string; created_at: Date }>(`DELETE FROM oauth_states WHERE state = $1 RETURNING account_id, purpose, created_at`, [
-      q.state ?? "",
-    ]);
+    const st = await ctx.db.query<{ account_id: string | null; purpose: string; created_at: Date; browser_hash: string | null }>(
+      `DELETE FROM oauth_states WHERE state = $1 RETURNING account_id, purpose, created_at, browser_hash`,
+      [q.state ?? ""],
+    );
     const row = st.rows[0];
+    clearOAuthBinding(reply);
     if (!row || ctx.clock.now().getTime() - row.created_at.getTime() > 3600_000) return send(reply, errorPage("That sign-in link expired. Please try again."), 400);
-    const tokens = await ctx.adapters.google.exchangeCode(q.code ?? "", redirectUri);
+    // The flow must finish in the same browser that started it.
+    if (!oauthBindingMatches(req, row.browser_hash)) return send(reply, errorPage("Please start sign-in again from this browser."), 400);
+    let tokens;
+    try {
+      tokens = await ctx.adapters.google.exchangeCode(q.code ?? "", redirectUri);
+    } catch (e) {
+      ctx.log.warn("google code exchange failed", { error: (e as Error).message });
+      return send(reply, errorPage("Google sign-in didn't complete. Please try again."), 400);
+    }
 
     if (row.purpose === "login") {
       const sub = tokens.idToken?.sub;
       const r = sub ? await ctx.db.query<{ id: string }>(`SELECT id FROM accounts WHERE google_sub = $1 AND status <> 'deleted'`, [sub]) : { rows: [] };
-      const found = r.rows[0];
+      const found = r.rows[0] ? await getAccount(ctx, r.rows[0].id) : null;
       if (!found) return send(reply, errorPage("We couldn't find a Profile Pilot account for that Google account. Sign up first."), 404);
-      setSession(ctx, reply, found.id);
+      setSession(ctx, reply, found.id, found.session_version);
       return reply.redirect("/history");
     }
 
@@ -160,7 +201,9 @@ ${q.checkout === "cancelled" ? html`<p class="error">Checkout was cancelled. You
       const locations = await connectGoogle(ctx, a.id, tokens);
       if (locations.length === 0) return send(reply, errorPage("That Google account doesn't manage any business profiles. Sign in with the account that owns your profile."), 400);
     } catch (e) {
-      return send(reply, errorPage((e as Error).message), 400);
+      if (e instanceof UserFacingError) return send(reply, errorPage(e.message), 400);
+      ctx.log.error("google connect failed", { error: (e as Error).message });
+      return send(reply, errorPage("We couldn't connect your Google profile. Please try again in a minute."), 400);
     }
     return reply.redirect("/onboarding");
   });
@@ -177,7 +220,7 @@ ${q.checkout === "cancelled" ? html`<p class="error">Checkout was cancelled. You
         "Pick your profile",
         html`<h1>Which business profile?</h1>
 <form class="card" method="post" action="/onboarding/location">
-<input type="hidden" name="csrf" value="${csrfToken(ctx, a.id)}">
+<input type="hidden" name="csrf" value="${csrfFor(a)}">
 <p class="muted">Profile Pilot runs one profile per account.</p>
 ${locations.map(
   (l, i) =>
@@ -191,7 +234,7 @@ ${locations.map(
   app.post("/onboarding/location", async (req, reply) => {
     const a = await current(req);
     const b = req.body as Body;
-    if (!a || !checkCsrf(ctx, a.id, b.csrf)) return reply.redirect("/");
+    if (!a || !csrfOk(a, b.csrf)) return reply.redirect("/");
     const [accountName, locationId] = (b.location ?? "").split("|");
     const loc = (await listLocationsFor(ctx, a)).find((l) => l.accountName === accountName && l.locationId === locationId);
     if (!loc) return send(reply, errorPage("Please pick one of your profiles."), 400);
@@ -210,7 +253,7 @@ ${locations.map(
       "Your permission",
       html`<h1>Your permission</h1>
 <form class="card" method="post" action="/onboarding/consent">
-<input type="hidden" name="csrf" value="${csrfToken(ctx, a.id)}">
+<input type="hidden" name="csrf" value="${csrfFor(a)}">
 ${error ? html`<p class="error">${error}</p>` : ""}
 <p>Profile: <strong>${a.google_location_title ?? ""}</strong></p>
 <label class="check"><input type="checkbox" name="consent" value="yes" required> <span>${CONSENT_TEXT}</span></label>
@@ -223,7 +266,7 @@ ${error ? html`<p class="error">${error}</p>` : ""}
   app.post("/onboarding/consent", async (req, reply) => {
     const a = await current(req);
     const b = req.body as Body;
-    if (!a || !checkCsrf(ctx, a.id, b.csrf)) return reply.redirect("/");
+    if (!a || !csrfOk(a, b.csrf)) return reply.redirect("/");
     if (b.consent !== "yes") return send(reply, consentPage(a, "Please tick the box to continue."), 400);
     await giveConsent(ctx, a.id, `ip:${req.ip}`);
     return reply.redirect("/onboarding");
@@ -249,7 +292,7 @@ ${error ? html`<p class="error">${error}</p>` : ""}
       return `${shortDate(p)}, ${String(p.hour).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
     };
     const trial = a.billing_status === "trialing" && a.trial_ends_at ? html` · trial ends ${shortDate(localParts(a.trial_ends_at, a.timezone))}` : "";
-    const csrf = csrfToken(ctx, a.id);
+    const csrf = csrfFor(a);
     return send(
       reply,
       page(
@@ -263,7 +306,7 @@ ${photos.rows.length ? html`<h2>Photos posted</h2><div class="card"><ul class="l
 <h2>Account</h2><div class="card">
 <form method="post" action="/billing/portal"><input type="hidden" name="csrf" value="${csrf}"><button class="btn-quiet btn" type="submit">Manage billing</button></form>
 <form method="post" action="/account/cancel" onsubmit="return confirm('Cancel Profile Pilot? We will remove our Google access and delete your data.')"><input type="hidden" name="csrf" value="${csrf}"><button class="btn-quiet btn danger" type="submit">Cancel account</button></form>
-<form method="post" action="/logout"><button class="btn-quiet btn" type="submit">Sign out</button></form>
+<form method="post" action="/logout"><input type="hidden" name="csrf" value="${csrf}"><button class="btn-quiet btn" type="submit">Sign out everywhere</button></form>
 </div>`,
       ),
     );
@@ -272,7 +315,7 @@ ${photos.rows.length ? html`<h2>Photos posted</h2><div class="card"><ul class="l
   app.post("/billing/portal", async (req, reply) => {
     const a = await current(req);
     const b = req.body as Body;
-    if (!a || !checkCsrf(ctx, a.id, b.csrf)) return reply.redirect("/login");
+    if (!a || !csrfOk(a, b.csrf)) return reply.redirect("/login");
     if (!a.stripe_customer_id) return reply.redirect("/onboarding/billing");
     const { url } = await ctx.adapters.billing.createPortal({ customerId: a.stripe_customer_id, returnUrl: `${base}/history` });
     return reply.redirect(url);
@@ -281,25 +324,31 @@ ${photos.rows.length ? html`<h2>Photos posted</h2><div class="card"><ul class="l
   app.post("/account/cancel", async (req, reply) => {
     const a = await current(req);
     const b = req.body as Body;
-    if (!a || !checkCsrf(ctx, a.id, b.csrf)) return reply.redirect("/login");
+    if (!a || !csrfOk(a, b.csrf)) return reply.redirect("/login");
     await requestCancellation(ctx, a.id, "cancelled on the web");
+    await ctx.db.query(`UPDATE accounts SET session_version = session_version + 1 WHERE id = $1`, [a.id]);
     clearSession(reply);
     return send(reply, page("Cancelled", html`<h1>You're cancelled</h1><div class="card"><p>We're removing our access to your Google profile and deleting your data now. Thanks for trying Profile Pilot.</p></div>`));
   });
 
-  app.post("/logout", async (_req, reply) => {
+  // Signing out ends every session for the account (on every device), so a lost phone can be signed out from a laptop.
+  app.post("/logout", async (req, reply) => {
+    const a = await current(req);
+    const b = req.body as Body;
+    if (a && csrfOk(a, b.csrf)) await ctx.db.query(`UPDATE accounts SET session_version = session_version + 1 WHERE id = $1`, [a.id]);
     clearSession(reply);
     return reply.redirect("/");
   });
 
   // ---------- Local development only ----------
 
-  if (ctx.config.modes.billing === "mock" && ctx.config.NODE_ENV !== "production") {
-    /** Stands in for Stripe Checkout: marks the trial as started, like the real webhooks would. */
+  if (ctx.config.modes.billing === "mock" && (ctx.config.NODE_ENV === "development" || ctx.config.NODE_ENV === "test")) {
+    /** Stands in for Stripe Checkout: marks the trial as started, like the real webhooks would. Only for the signed-in account. */
     app.get("/dev/mock-checkout", async (req, reply) => {
       const accountId = (req.query as Body).account ?? "";
-      const a = await getAccount(ctx, accountId);
-      if (!a) return reply.code(404).send("unknown account");
+      const a = await current(req);
+      if (!a || a.id !== accountId) return reply.code(404).send("unknown account");
+      if (a.billing_status !== "none") return reply.redirect("/onboarding");
       const trialEnd = new Date(ctx.clock.now().getTime() + ctx.config.TRIAL_DAYS * 86400_000);
       await handleBillingEvent(ctx, { type: "checkout_completed", accountId, customerId: `cus_mock_${a.id.slice(0, 8)}`, subscriptionId: `sub_mock_${a.id.slice(0, 8)}` });
       await handleBillingEvent(ctx, { type: "subscription_updated", accountId, customerId: `cus_mock_${a.id.slice(0, 8)}`, subscriptionId: `sub_mock_${a.id.slice(0, 8)}`, status: "trialing", trialEnd });

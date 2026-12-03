@@ -1,8 +1,8 @@
 import type { GoogleLocation, GoogleTokens } from "../adapters/types.js";
 import type { AppContext } from "../context.js";
-import { HOUR } from "../lib/time.js";
+import { DAY, HOUR } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
-import { type Account, firstName, googleAccessToken, recordConsent, requireAccount } from "./accounts.js";
+import { type Account, firstName, googleAccessToken, isServiceable, recordConsent, requireAccount } from "./accounts.js";
 import { sendToOwner } from "./messaging.js";
 import { draftForReview } from "./reviews.js";
 
@@ -18,7 +18,13 @@ export const CONSENT_TEXT =
 
 export const FREE_NOTICE = "Google Business Profile is a free service from Google. Profile Pilot is an independent service and is not affiliated with or endorsed by Google.";
 
-export const OPT_IN_TEXT = "Profile Pilot: Reply YES to get your Monday report and review drafts here. Msg & data rates may apply. Reply HELP for help, STOP to cancel.";
+export const OPT_IN_TEXT =
+  "Profile Pilot: Reply YES to get review drafts, photo confirmations and your Monday report here. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to cancel.";
+
+/** An error whose message is written for the owner and safe to show on a page. */
+export class UserFacingError extends Error {}
+
+const SCOPE_MANAGE = "https://www.googleapis.com/auth/business.manage";
 
 export type OnboardingStep = "billing" | "google" | "location" | "consent" | "texting" | "done";
 
@@ -33,11 +39,15 @@ export function onboardingStep(a: Account, billingRequired: boolean): Onboarding
 
 /** Store tokens from the Google connect flow and return the profiles the owner manages. */
 export async function connectGoogle(ctx: AppContext, accountId: string, tokens: GoogleTokens): Promise<GoogleLocation[]> {
-  if (!tokens.refreshToken) throw new Error("Google did not return a refresh token. Please try connecting again.");
+  if (!tokens.refreshToken) throw new UserFacingError("Google did not return a refresh token. Please try connecting again.");
+  // Google's consent screen lets the owner untick a scope. Without business.manage nothing works.
+  if (tokens.scope !== undefined && !tokens.scope.split(" ").includes(SCOPE_MANAGE)) {
+    throw new UserFacingError("Profile Pilot needs permission to manage your business profile. Please connect again and leave that box ticked.");
+  }
   const sub = tokens.idToken?.sub ?? null;
   if (sub) {
     const clash = await ctx.db.query(`SELECT 1 FROM accounts WHERE google_sub = $1 AND id <> $2 AND status <> 'deleted'`, [sub, accountId]);
-    if (clash.rowCount) throw new Error("That Google account is already connected to another Profile Pilot account.");
+    if (clash.rowCount) throw new UserFacingError("That Google account is already connected to another Profile Pilot account.");
   }
   await ctx.db.query(
     `UPDATE accounts SET google_sub = $2, google_email = $3, google_refresh_token_enc = $4, google_access_token_enc = $5, google_token_expires_at = $6,
@@ -93,6 +103,7 @@ export async function handleOptIn(ctx: AppContext, account: Account, inboundMess
   await recordConsent(ctx, account.id, "sms_opt_in", true, OPT_IN_TEXT, inboundMessageId ? `message:${inboundMessageId}` : "sms");
   await ctx.db.query(`UPDATE accounts SET sms_opt_in_at = $2, status = CASE WHEN status = 'pending' THEN 'active' ELSE status END WHERE id = $1`, [account.id, now]);
   await enqueue(ctx, "onboarding.after_opt_in", { accountId: account.id }, { dedupeKey: `after_opt_in:${account.id}` });
+  await enqueue(ctx, "onboarding.day3", { accountId: account.id }, { dedupeKey: `day3:${account.id}`, runAt: new Date(now.getTime() + 3 * DAY) });
 }
 
 /** Welcome text, then a sample draft for the newest unanswered review (the tone check), then the first-win nudge. */
@@ -101,7 +112,7 @@ export async function afterOptIn(ctx: AppContext, accountId: string): Promise<vo
   const name = firstName(account.owner_name);
   await sendToOwner(ctx, account, {
     kind: "welcome",
-    body: `You're all set, ${name}. When a new review comes in I'll text you a reply to approve, and every Monday you'll get your Google numbers.\n\nFirst win: text me a photo from a recent job and I'll post it to your profile.`,
+    body: `Profile Pilot: you're all set, ${name}. When a new review comes in I'll text you a reply to approve, and every Monday you'll get your Google numbers.\n\nFirst win: text me a photo from a recent job and I'll post it to your profile.\n\nReply HELP for help, STOP to cancel.`,
   });
   const token = await googleAccessToken(ctx, account);
   const { reviews } = await ctx.adapters.google.listReviews(token, account.google_account_name!, account.google_location_id!, 50);
@@ -110,4 +121,41 @@ export async function afterOptIn(ctx: AppContext, accountId: string): Promise<vo
     const draft = await draftForReview(ctx, account, newestUnanswered, token);
     if (draft) await enqueue(ctx, "review.prompt_next", { accountId });
   }
+}
+
+/**
+ * Day 3 (spec): review drafts already went out as reviews arrived, so the check-in is only
+ * for an owner who hasn't seen anything yet: no review drafts and no photo. Then a photo nudge.
+ */
+export async function dayThreeCheckIn(ctx: AppContext, accountId: string): Promise<void> {
+  const account = await requireAccount(ctx, accountId);
+  if (!isServiceable(account)) return;
+  const drafts = await ctx.db.query(`SELECT 1 FROM review_drafts WHERE account_id = $1 LIMIT 1`, [accountId]);
+  const photos = await ctx.db.query(`SELECT 1 FROM photos WHERE account_id = $1 AND status = 'posted' LIMIT 1`, [accountId]);
+  if (drafts.rowCount || photos.rowCount) return;
+  await sendToOwner(ctx, account, {
+    kind: "nudge",
+    body: "No new reviews yet, so here's an easy win: text me a photo from today's job with a few words about it, and I'll post it to your Google profile.",
+  });
+}
+
+export const NO_POST_DAYS = 30;
+
+/** Monthly nudge (spec) when 30 days pass without a photo post from us. Checked again at send time. */
+export async function sendNoPostNudge(ctx: AppContext, accountId: string): Promise<void> {
+  const account = await requireAccount(ctx, accountId);
+  if (!isServiceable(account) || !(await dueForNoPostNudge(ctx, account))) return;
+  await sendToOwner(ctx, account, {
+    kind: "nudge",
+    body: `It's been ${NO_POST_DAYS} days since your last photo post. Text me a picture from a recent job and I'll put it on your Google profile.`,
+  });
+}
+
+export async function dueForNoPostNudge(ctx: AppContext, account: Account): Promise<boolean> {
+  const cutoff = new Date(ctx.clock.now().getTime() - NO_POST_DAYS * DAY);
+  if (!account.sms_opt_in_at || account.sms_opt_in_at > cutoff) return false;
+  const recentPost = await ctx.db.query(`SELECT 1 FROM photos WHERE account_id = $1 AND status = 'posted' AND posted_at > $2 LIMIT 1`, [account.id, cutoff]);
+  if (recentPost.rowCount) return false;
+  const recentNudge = await ctx.db.query(`SELECT 1 FROM messages WHERE account_id = $1 AND kind = 'nudge' AND created_at > $2 LIMIT 1`, [account.id, cutoff]);
+  return recentNudge.rowCount === 0;
 }

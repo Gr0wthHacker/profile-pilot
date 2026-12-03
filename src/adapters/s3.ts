@@ -22,6 +22,12 @@ export class S3Storage implements StorageAdapter {
     await this.client.send(new PutObjectCommand({ Bucket: this.bucket, Key: key, Body: data, ContentType: contentType }));
   }
 
+  async get(key: string) {
+    const r = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
+    if (!r.Body) throw new Error(`Empty object ${key}`);
+    return Buffer.from(await r.Body.transformToByteArray());
+  }
+
   async signedUrl(key: string, ttlSeconds: number) {
     return getSignedUrl(this.client, new GetObjectCommand({ Bucket: this.bucket, Key: key }), { expiresIn: ttlSeconds });
   }
