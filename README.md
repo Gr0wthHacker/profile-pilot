@@ -1,0 +1,74 @@
+# Profile Pilot
+
+Profile Pilot looks after a local business's Google Business Profile by text. This repo is the MVP of the **Pilot tier ($24 a month)**:
+
+- **Review replies by text.** A new review triggers a Google Pub/Sub notification; an LLM drafts a reply and texts it to the owner. `YES` posts the draft, `SKIP` drops it, any other text is posted as written. No answer in 48 hours quietly drops it. One draft waits on the owner at a time; the rest queue.
+- **Job photos.** A photo texted to the line is checked against Google's limits, stored, added to the profile's gallery and posted as a local post with a short caption. The owner gets the caption and a link back.
+- **Monday summary** by text and email, from the Business Profile Performance API (call taps, website clicks, direction requests, new reviews).
+- **One shared texting line** for all customers. Texts are matched to an account by the owner's mobile; texts from anyone else get no reply.
+- **Email copies** of every text sent to the owner.
+- **Stripe trial and billing** (14 days, then $24 a month; Checkout and the customer portal).
+- **A basic history page** of what was texted and posted.
+
+Out of scope for now: missed-call texts, auto-replies, multiple profiles, review-request texts, a dashboard.
+
+## Running it locally
+
+Needs Node 22.
+
+```sh
+npm install
+npm test            # full suite on in-process Postgres, all services mocked
+npm run simulate    # prints a walk-through of the texts an owner would get
+npm run dev         # web app on http://localhost:3000 with mocks
+```
+
+With `ADAPTER_MODE=mock` (the default) nothing leaves your machine: Google, Telnyx, Postmark, S3, Anthropic and Stripe are all in-memory mocks, and with no `DATABASE_URL` the app uses PGlite. In dev, Stripe Checkout is replaced by `/dev/mock-checkout` and Google sign-in redirects straight back.
+
+## How it's built
+
+- One TypeScript service (Fastify) that serves the web pages and webhooks and runs the job worker. Set `RUN_WORKER=false` to run web-only instances.
+- Postgres for everything, including the job queue (`jobs` table, `FOR UPDATE SKIP LOCKED`, retries with backoff, dedupe keys). Migrations run on start, or with `npm run migrate`.
+- Each outside service sits behind an interface in `src/adapters/types.ts`, with a mock and a live version. Switch them one at a time with `GOOGLE_MODE`, `SMS_MODE`, `EMAIL_MODE`, `STORAGE_MODE`, `LLM_MODE` and `BILLING_MODE`. A live mode refuses to start without its keys.
+
+```
+src/adapters   mock and live clients for each service
+src/services   reviews, photos, summary, onboarding, billing, inbound texts, offboarding
+src/queue      job queue and worker (scheduler tick every 5 minutes)
+src/web        pages, webhooks, sessions
+test           vitest suites
+scripts        simulate.ts
+```
+
+## Data rules
+
+- Google refresh and access tokens are encrypted with AES-256-GCM (`TOKEN_ENCRYPTION_KEY`).
+- Content from Google's APIs (review text, reviewer names, metrics) is kept no longer than 30 days: the `api_content` table is purged daily, texts that quoted it are redacted, and stored photos are deleted. Performance numbers are fetched when the summary is sent and not stored.
+- Texting `STOP` or `CANCEL`, cancelling on the web, or the Stripe subscription ending all offboard the account: Stripe is cancelled, the Google token is revoked, stored data is deleted, and one confirmation text is sent.
+
+## Accounts and keys you need to create
+
+None of these exist yet. Each one unlocks one `*_MODE=live`.
+
+1. **Google Cloud project** (one project for all customers)
+   - OAuth consent screen and a Web OAuth client. Scopes: `openid email profile` and `https://www.googleapis.com/auth/business.manage`. Redirect URI: `{PUBLIC_BASE_URL}/auth/google/callback`. → `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
+   - Apply for **Business Profile API access** (Basic API Access form). Until it's approved, quota is 0 and every call fails.
+   - Enable: My Business Account Management, Business Information, Notifications, Business Profile Performance, and the v4 My Business API (reviews, media, local posts).
+   - A Pub/Sub topic. Grant `mybusiness-api-pubsub@system.gserviceaccount.com` the Publisher role on it. → `GOOGLE_PUBSUB_TOPIC`
+   - A push subscription to `{PUBLIC_BASE_URL}/webhooks/google-pubsub` with authentication on, using a service account you create. → `GOOGLE_PUBSUB_SERVICE_ACCOUNT`, and the audience you set → `GOOGLE_PUBSUB_AUDIENCE`
+2. **Telnyx**: an account, 10DLC brand and a campaign (Mixed use case, with the opt-in flow from the onboarding page), a number on that campaign, a messaging profile with its webhook at `{PUBLIC_BASE_URL}/webhooks/telnyx`. → `TELNYX_API_KEY`, `TELNYX_PUBLIC_KEY`, `TELNYX_MESSAGING_PROFILE_ID`, `TELNYX_FROM_NUMBERS`
+3. **Postmark**: a server and a verified sending domain. → `POSTMARK_SERVER_TOKEN`, `EMAIL_FROM`
+4. **Object storage**: an S3-compatible bucket (Cloudflare R2 works) and a key that can read and write it. Photos are shared with Google through short-lived signed links. → `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`
+5. **Anthropic**: an API key. → `ANTHROPIC_API_KEY`. The spec's per-customer budget assumes a small model, so set `LLM_MODEL=claude-haiku-5-5` (the code defaults to `claude-opus-5-5`).
+6. **Stripe**: a product with a $24 monthly price, the customer portal turned on, and a webhook to `{PUBLIC_BASE_URL}/webhooks/stripe` sending `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `customer.subscription.trial_will_end`. → `STRIPE_SECRET_KEY`, `STRIPE_PRICE_PILOT_MONTHLY`, `STRIPE_WEBHOOK_SECRET`
+7. **A host and Postgres** (any Node host plus managed Postgres). → `DATABASE_URL`, `PUBLIC_BASE_URL`, and generate `TOKEN_ENCRYPTION_KEY` and `SESSION_SECRET` with `openssl rand -base64 32`.
+
+## Environment variables
+
+See `.env.example` for the full list with comments. Defaults: `APPROVAL_WINDOW_HOURS=48`, `API_CONTENT_RETENTION_DAYS=30`, `SUMMARY_LOCAL_HOUR=8`, `TRIAL_DAYS=14`.
+
+## To check once live access is granted
+
+- Fields marked `VERIFY` in `src/adapters/google-live.ts`, notably the 2026 review-reply moderation state, should be checked against a real response.
+- The Pub/Sub handler reads `type` and `review` (or `reviewName`) from the notification payload. Confirm the key names against a real notification.
+- Performance numbers lag a few days, so the Monday summary covers the 7 days ending 5 days earlier.

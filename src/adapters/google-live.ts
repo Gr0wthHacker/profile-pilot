@@ -1,0 +1,271 @@
+import { createRemoteJWKSet, decodeJwt, jwtVerify } from "jose";
+import type {
+  DailyMetric,
+  GoogleBusinessAdapter,
+  GoogleLocation,
+  GoogleReview,
+  GoogleTokens,
+  MetricSeries,
+  PubSubVerifier,
+  ReplyState,
+  StarRating,
+} from "./types.js";
+
+/**
+ * Live Google Business Profile adapter. Every Google call in the app goes through
+ * this one module (the spec's mitigation for v4 endpoint changes).
+ *
+ * Endpoints (Dec 2026):
+ * - OAuth 2.0 with business.manage + offline access
+ * - Account Management v1 (accounts), Business Information v1 (locations)
+ * - Notifications v1 (Pub/Sub settings)
+ * - My Business v4 (reviews, reply, media, localPosts)
+ * - Business Profile Performance v1 (daily metrics)
+ *
+ * Fields marked VERIFY are ones to confirm against a live response once API access is granted.
+ */
+const SCOPE_MANAGE = "https://www.googleapis.com/auth/business.manage";
+const V4 = "https://mybusiness.googleapis.com/v4";
+
+export class GoogleApiError extends Error {
+  constructor(
+    public status: number,
+    public body: string,
+    where: string,
+  ) {
+    super(`Google API ${where} failed with ${status}: ${body.slice(0, 500)}`);
+  }
+}
+
+export class LiveGoogle implements GoogleBusinessAdapter {
+  constructor(
+    private clientId: string,
+    private clientSecret: string,
+    private pubsubTopic: string,
+    private fetchImpl: typeof fetch = fetch,
+  ) {}
+
+  authUrl({ state, redirectUri, purpose }: { state: string; redirectUri: string; purpose: "connect" | "login" }): string {
+    const params = new URLSearchParams({
+      client_id: this.clientId,
+      redirect_uri: redirectUri,
+      response_type: "code",
+      state,
+      include_granted_scopes: "true",
+    });
+    if (purpose === "connect") {
+      params.set("scope", `openid email ${SCOPE_MANAGE}`);
+      params.set("access_type", "offline");
+      params.set("prompt", "consent select_account");
+    } else {
+      params.set("scope", "openid email");
+      params.set("prompt", "select_account");
+    }
+    return `https://accounts.google.com/o/oauth2/v2/auth?${params}`;
+  }
+
+  async exchangeCode(code: string, redirectUri: string): Promise<GoogleTokens> {
+    return this.tokenRequest({ grant_type: "authorization_code", code, redirect_uri: redirectUri });
+  }
+
+  async refresh(refreshToken: string): Promise<GoogleTokens> {
+    return this.tokenRequest({ grant_type: "refresh_token", refresh_token: refreshToken });
+  }
+
+  async revoke(token: string): Promise<void> {
+    const res = await this.fetchImpl("https://oauth2.googleapis.com/revoke", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ token }),
+    });
+    // 400 means the token was already invalid, which is the outcome we want.
+    if (!res.ok && res.status !== 400) throw new GoogleApiError(res.status, await res.text(), "revoke");
+  }
+
+  private async tokenRequest(fields: Record<string, string>): Promise<GoogleTokens> {
+    const res = await this.fetchImpl("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ ...fields, client_id: this.clientId, client_secret: this.clientSecret }),
+    });
+    if (!res.ok) throw new GoogleApiError(res.status, await res.text(), "token");
+    const j = (await res.json()) as { access_token: string; refresh_token?: string; expires_in: number; id_token?: string };
+    let idToken: GoogleTokens["idToken"];
+    if (j.id_token) {
+      // The id_token came straight from Google's token endpoint over TLS, so decoding without verifying is acceptable here.
+      const claims = decodeJwt(j.id_token);
+      idToken = { sub: String(claims.sub), email: typeof claims.email === "string" ? claims.email : undefined };
+    }
+    return { accessToken: j.access_token, refreshToken: j.refresh_token, expiresAt: new Date(Date.now() + (j.expires_in - 60) * 1000), idToken };
+  }
+
+  private async call<T>(token: string, method: string, url: string, body?: unknown): Promise<T> {
+    const res = await this.fetchImpl(url, {
+      method,
+      headers: { authorization: `Bearer ${token}`, ...(body ? { "content-type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    if (!res.ok) throw new GoogleApiError(res.status, text, `${method} ${new URL(url).pathname}`);
+    return (text ? JSON.parse(text) : {}) as T;
+  }
+
+  async listLocations(token: string): Promise<GoogleLocation[]> {
+    const out: GoogleLocation[] = [];
+    const accounts = await this.call<{ accounts?: Array<{ name: string }> }>(token, "GET", "https://mybusinessaccountmanagement.googleapis.com/v1/accounts");
+    for (const acct of accounts.accounts ?? []) {
+      let pageToken: string | undefined;
+      do {
+        const qs = new URLSearchParams({ readMask: "name,title,websiteUri", pageSize: "100" });
+        if (pageToken) qs.set("pageToken", pageToken);
+        const page = await this.call<{ locations?: Array<{ name: string; title: string; websiteUri?: string }>; nextPageToken?: string }>(
+          token,
+          "GET",
+          `https://mybusinessbusinessinformation.googleapis.com/v1/${acct.name}/locations?${qs}`,
+        );
+        for (const loc of page.locations ?? []) {
+          out.push({ accountName: acct.name, locationId: loc.name.replace(/^locations\//, ""), title: loc.title, websiteUri: loc.websiteUri });
+        }
+        pageToken = page.nextPageToken;
+      } while (pageToken);
+    }
+    return out;
+  }
+
+  async enableNotifications(token: string, accountName: string): Promise<void> {
+    const qs = new URLSearchParams({ updateMask: "pubsubTopic,notificationTypes" });
+    await this.call(token, "PATCH", `https://mybusinessnotifications.googleapis.com/v1/${accountName}/notificationSetting?${qs}`, {
+      name: `${accountName}/notificationSetting`,
+      pubsubTopic: this.pubsubTopic,
+      notificationTypes: ["NEW_REVIEW", "UPDATED_REVIEW"],
+    });
+  }
+
+  async getReview(token: string, reviewName: string): Promise<GoogleReview> {
+    return toReview(await this.call<RawReview>(token, "GET", `${V4}/${reviewName}`));
+  }
+
+  async listReviews(token: string, accountName: string, locationId: string, pageSize = 50) {
+    const qs = new URLSearchParams({ pageSize: String(pageSize), orderBy: "updateTime desc" });
+    const j = await this.call<{ reviews?: RawReview[]; averageRating?: number; totalReviewCount?: number }>(
+      token,
+      "GET",
+      `${V4}/${accountName}/locations/${locationId}/reviews?${qs}`,
+    );
+    return { reviews: (j.reviews ?? []).map(toReview), averageRating: j.averageRating, totalReviewCount: j.totalReviewCount };
+  }
+
+  async updateReply(token: string, reviewName: string, comment: string) {
+    const j = await this.call<{ comment?: string; state?: string }>(token, "PUT", `${V4}/${reviewName}/reply`, { comment });
+    return { state: toReplyState(j.state) };
+  }
+
+  async createMedia(token: string, accountName: string, locationId: string, sourceUrl: string) {
+    return this.call<{ name: string }>(token, "POST", `${V4}/${accountName}/locations/${locationId}/media`, {
+      mediaFormat: "PHOTO",
+      locationAssociation: { category: "AT_WORK" },
+      sourceUrl,
+    });
+  }
+
+  async createLocalPost(token: string, accountName: string, locationId: string, input: { summary: string; photoUrl: string }) {
+    return this.call<{ name: string; searchUrl?: string }>(token, "POST", `${V4}/${accountName}/locations/${locationId}/localPosts`, {
+      languageCode: "en-US",
+      topicType: "STANDARD",
+      summary: input.summary,
+      callToAction: { actionType: "CALL" },
+      media: [{ mediaFormat: "PHOTO", sourceUrl: input.photoUrl }],
+    });
+  }
+
+  async fetchDailyMetrics(token: string, locationId: string, start: string, end: string): Promise<MetricSeries> {
+    const metrics: DailyMetric[] = ["CALL_CLICKS", "WEBSITE_CLICKS", "BUSINESS_DIRECTION_REQUESTS"];
+    const [sy, sm, sd] = start.split("-");
+    const [ey, em, ed] = end.split("-");
+    const qs = new URLSearchParams();
+    for (const m of metrics) qs.append("dailyMetrics", m);
+    qs.set("dailyRange.start_date.year", String(Number(sy)));
+    qs.set("dailyRange.start_date.month", String(Number(sm)));
+    qs.set("dailyRange.start_date.day", String(Number(sd)));
+    qs.set("dailyRange.end_date.year", String(Number(ey)));
+    qs.set("dailyRange.end_date.month", String(Number(em)));
+    qs.set("dailyRange.end_date.day", String(Number(ed)));
+    type Raw = {
+      multiDailyMetricTimeSeries?: Array<{
+        dailyMetricTimeSeries?: Array<{ dailyMetric: DailyMetric; timeSeries?: { datedValues?: Array<{ date: { year: number; month: number; day: number }; value?: string }> } }>;
+      }>;
+    };
+    const j = await this.call<Raw>(token, "GET", `https://businessprofileperformance.googleapis.com/v1/locations/${locationId}:fetchMultiDailyMetricsTimeSeries?${qs}`);
+    const out: MetricSeries = { CALL_CLICKS: [], WEBSITE_CLICKS: [], BUSINESS_DIRECTION_REQUESTS: [] };
+    for (const group of j.multiDailyMetricTimeSeries ?? []) {
+      for (const series of group.dailyMetricTimeSeries ?? []) {
+        if (!(series.dailyMetric in out)) continue;
+        for (const dv of series.timeSeries?.datedValues ?? []) {
+          const date = `${dv.date.year}-${String(dv.date.month).padStart(2, "0")}-${String(dv.date.day).padStart(2, "0")}`;
+          out[series.dailyMetric].push({ date, value: Number(dv.value ?? 0) }); // missing value means 0
+        }
+      }
+    }
+    return out;
+  }
+}
+
+type RawReview = {
+  name: string;
+  reviewer?: { displayName?: string; isAnonymous?: boolean };
+  starRating?: "ONE" | "TWO" | "THREE" | "FOUR" | "FIVE" | "STAR_RATING_UNSPECIFIED";
+  comment?: string;
+  createTime?: string;
+  // VERIFY: the 2026 reply moderation fields. We accept either a top-level `state` or a nested policy object.
+  reviewReply?: { comment: string; updateTime?: string; state?: string; policyViolation?: { reason?: string }; rejectionReason?: string };
+};
+
+const STARS: Record<string, StarRating> = { ONE: 1, TWO: 2, THREE: 3, FOUR: 4, FIVE: 5 };
+
+function toReplyState(s: string | undefined): ReplyState | undefined {
+  return s === "PENDING" || s === "APPROVED" || s === "REJECTED" ? s : undefined;
+}
+
+function toReview(r: RawReview): GoogleReview {
+  return {
+    name: r.name,
+    reviewerName: r.reviewer?.isAnonymous ? "A customer" : (r.reviewer?.displayName ?? "A customer"),
+    starRating: STARS[r.starRating ?? ""] ?? 3,
+    comment: r.comment ?? "",
+    createTime: r.createTime ? new Date(r.createTime) : new Date(0),
+    reply: r.reviewReply
+      ? {
+          comment: r.reviewReply.comment,
+          updateTime: r.reviewReply.updateTime ? new Date(r.reviewReply.updateTime) : undefined,
+          state: toReplyState(r.reviewReply.state),
+          policyReason: r.reviewReply.policyViolation?.reason ?? r.reviewReply.rejectionReason,
+        }
+      : undefined,
+  };
+}
+
+/**
+ * Verifies the OIDC token Pub/Sub attaches to authenticated push requests:
+ * signed by Google, issued for our audience, by our push service account.
+ */
+export class LivePubSubVerifier implements PubSubVerifier {
+  private jwks = createRemoteJWKSet(new URL("https://www.googleapis.com/oauth2/v3/certs"));
+  constructor(
+    private audience: string,
+    private serviceAccountEmail: string,
+  ) {}
+
+  async verify(header: string | undefined): Promise<boolean> {
+    const token = header?.startsWith("Bearer ") ? header.slice(7) : undefined;
+    if (!token) return false;
+    try {
+      const { payload } = await jwtVerify(token, this.jwks, {
+        issuer: ["https://accounts.google.com", "accounts.google.com"],
+        audience: this.audience,
+      });
+      return payload.email === this.serviceAccountEmail && payload.email_verified === true;
+    } catch {
+      return false;
+    }
+  }
+}

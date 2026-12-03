@@ -1,0 +1,81 @@
+import Stripe from "stripe";
+import type { BillingAdapter, BillingEvent } from "./types.js";
+import { WebhookAuthError } from "./types.js";
+
+/** Stripe Checkout with a 14-day trial and a card on file, plus the billing portal. */
+export class StripeBilling implements BillingAdapter {
+  private stripe: Stripe;
+
+  constructor(
+    secretKey: string,
+    private webhookSecret: string,
+    private priceId: string,
+  ) {
+    this.stripe = new Stripe(secretKey);
+  }
+
+  async createCheckout(input: { accountId: string; email: string; successUrl: string; cancelUrl: string; trialDays: number }) {
+    const session = await this.stripe.checkout.sessions.create({
+      mode: "subscription",
+      customer_email: input.email,
+      client_reference_id: input.accountId,
+      line_items: [{ price: this.priceId, quantity: 1 }],
+      payment_method_collection: "always",
+      subscription_data: {
+        trial_period_days: input.trialDays,
+        metadata: { account_id: input.accountId },
+        trial_settings: { end_behavior: { missing_payment_method: "cancel" } },
+      },
+      metadata: { account_id: input.accountId },
+      success_url: input.successUrl,
+      cancel_url: input.cancelUrl,
+    });
+    if (!session.url) throw new Error("Stripe returned no checkout URL");
+    return { url: session.url };
+  }
+
+  async createPortal({ customerId, returnUrl }: { customerId: string; returnUrl: string }) {
+    const s = await this.stripe.billingPortal.sessions.create({ customer: customerId, return_url: returnUrl });
+    return { url: s.url };
+  }
+
+  async cancelSubscription(subscriptionId: string) {
+    try {
+      await this.stripe.subscriptions.cancel(subscriptionId);
+    } catch (e) {
+      // Already cancelled is fine.
+      if ((e as { code?: string }).code !== "resource_missing") throw e;
+    }
+  }
+
+  parseWebhook(rawBody: string, signature: string | undefined): BillingEvent {
+    let event: Stripe.Event;
+    try {
+      event = this.stripe.webhooks.constructEvent(rawBody, signature ?? "", this.webhookSecret);
+    } catch (e) {
+      throw new WebhookAuthError(`Stripe signature check failed: ${(e as Error).message}`);
+    }
+    const id = (x: string | { id: string } | null | undefined) => (typeof x === "string" ? x : (x?.id ?? ""));
+    switch (event.type) {
+      case "checkout.session.completed": {
+        const s = event.data.object;
+        return { type: "checkout_completed", accountId: s.client_reference_id ?? s.metadata?.account_id ?? "", customerId: id(s.customer), subscriptionId: id(s.subscription) };
+      }
+      case "customer.subscription.created":
+      case "customer.subscription.updated": {
+        const s = event.data.object;
+        return { type: "subscription_updated", accountId: s.metadata?.account_id, customerId: id(s.customer), subscriptionId: s.id, status: s.status, trialEnd: s.trial_end ? new Date(s.trial_end * 1000) : null };
+      }
+      case "customer.subscription.deleted": {
+        const s = event.data.object;
+        return { type: "subscription_deleted", customerId: id(s.customer), subscriptionId: s.id };
+      }
+      case "customer.subscription.trial_will_end": {
+        const s = event.data.object;
+        return { type: "trial_will_end", customerId: id(s.customer), trialEnd: s.trial_end ? new Date(s.trial_end * 1000) : null };
+      }
+      default:
+        return { type: "ignored", stripeType: event.type };
+    }
+  }
+}

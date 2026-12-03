@@ -1,0 +1,107 @@
+import type { GoogleLocation, GoogleTokens } from "../adapters/types.js";
+import type { AppContext } from "../context.js";
+import { HOUR } from "../lib/time.js";
+import { enqueue } from "../queue/queue.js";
+import { type Account, firstName, googleAccessToken, recordConsent, requireAccount } from "./accounts.js";
+import { sendToOwner } from "./messaging.js";
+import { draftForReview } from "./reviews.js";
+
+/**
+ * Setup: sign up → card for the trial → connect Google → pick the profile →
+ * consent screen → texting line opt-in (YES) → welcome, sample draft, photo invite.
+ */
+
+/** Wording of the consent checkbox, stored verbatim with each consent record (Google third-party policy). */
+export const CONSENT_TEXT =
+  "I authorize Profile Pilot to post photos and updates to my Google Business Profile and to post review replies on my behalf, " +
+  "only after I approve each reply by text. I can withdraw this at any time by texting STOP or cancelling on the web.";
+
+export const FREE_NOTICE = "Google Business Profile is a free service from Google. Profile Pilot is an independent service and is not affiliated with or endorsed by Google.";
+
+export const OPT_IN_TEXT = "Profile Pilot: Reply YES to get your Monday report and review drafts here. Msg & data rates may apply. Reply HELP for help, STOP to cancel.";
+
+export type OnboardingStep = "billing" | "google" | "location" | "consent" | "texting" | "done";
+
+export function onboardingStep(a: Account, billingRequired: boolean): OnboardingStep {
+  if (billingRequired && a.billing_status === "none") return "billing";
+  if (!a.google_refresh_token_enc) return "google";
+  if (!a.google_location_id) return "location";
+  if (!a.consent_at) return "consent";
+  if (!a.sms_opt_in_at) return "texting";
+  return "done";
+}
+
+/** Store tokens from the Google connect flow and return the profiles the owner manages. */
+export async function connectGoogle(ctx: AppContext, accountId: string, tokens: GoogleTokens): Promise<GoogleLocation[]> {
+  if (!tokens.refreshToken) throw new Error("Google did not return a refresh token. Please try connecting again.");
+  const sub = tokens.idToken?.sub ?? null;
+  if (sub) {
+    const clash = await ctx.db.query(`SELECT 1 FROM accounts WHERE google_sub = $1 AND id <> $2 AND status <> 'deleted'`, [sub, accountId]);
+    if (clash.rowCount) throw new Error("That Google account is already connected to another Profile Pilot account.");
+  }
+  await ctx.db.query(
+    `UPDATE accounts SET google_sub = $2, google_email = $3, google_refresh_token_enc = $4, google_access_token_enc = $5, google_token_expires_at = $6
+     WHERE id = $1`,
+    [accountId, sub, tokens.idToken?.email ?? null, ctx.cipher.encrypt(tokens.refreshToken), ctx.cipher.encrypt(tokens.accessToken), tokens.expiresAt],
+  );
+  const locations = await ctx.adapters.google.listLocations(tokens.accessToken);
+  if (locations.length === 1) await selectLocation(ctx, accountId, locations[0]!);
+  return locations;
+}
+
+export async function listLocationsFor(ctx: AppContext, account: Account): Promise<GoogleLocation[]> {
+  return ctx.adapters.google.listLocations(await googleAccessToken(ctx, account));
+}
+
+export async function selectLocation(ctx: AppContext, accountId: string, loc: GoogleLocation): Promise<void> {
+  await ctx.db.query(`UPDATE accounts SET google_account_name = $2, google_location_id = $3, google_location_title = $4 WHERE id = $1`, [
+    accountId,
+    loc.accountName,
+    loc.locationId,
+    loc.title,
+  ]);
+}
+
+/** The owner ticked the consent box: record it, turn on review notifications, and send the opt-in text. */
+export async function giveConsent(ctx: AppContext, accountId: string, source: string): Promise<void> {
+  const account = await requireAccount(ctx, accountId);
+  if (!account.google_account_name) throw new Error("Connect a Google profile first.");
+  const now = ctx.clock.now();
+  await recordConsent(ctx, accountId, "post_and_reply", true, `${CONSENT_TEXT}\n\n${FREE_NOTICE}`, source);
+  await ctx.db.query(`UPDATE accounts SET consent_at = $2 WHERE id = $1`, [accountId, now]);
+  await ctx.adapters.google.enableNotifications(await googleAccessToken(ctx, account), account.google_account_name);
+  await sendOptInPrompt(ctx, { ...account, consent_at: now });
+}
+
+export async function sendOptInPrompt(ctx: AppContext, account: Account): Promise<void> {
+  const now = ctx.clock.now();
+  // At most one opt-in prompt a day, so a confused owner isn't spammed.
+  if (account.opt_in_prompted_at && now.getTime() - account.opt_in_prompted_at.getTime() < 24 * HOUR) return;
+  await ctx.db.query(`UPDATE accounts SET opt_in_prompted_at = $2 WHERE id = $1`, [account.id, now]);
+  await sendToOwner(ctx, account, { kind: "opt_in_prompt", body: OPT_IN_TEXT });
+}
+
+/** The owner texted YES to the opt-in prompt. That reply is the campaign's opt-in record. */
+export async function handleOptIn(ctx: AppContext, account: Account, inboundMessageId: string | null): Promise<void> {
+  const now = ctx.clock.now();
+  await recordConsent(ctx, account.id, "sms_opt_in", true, OPT_IN_TEXT, inboundMessageId ? `message:${inboundMessageId}` : "sms");
+  await ctx.db.query(`UPDATE accounts SET sms_opt_in_at = $2, status = CASE WHEN status = 'pending' THEN 'active' ELSE status END WHERE id = $1`, [account.id, now]);
+  await enqueue(ctx, "onboarding.after_opt_in", { accountId: account.id }, { dedupeKey: `after_opt_in:${account.id}` });
+}
+
+/** Welcome text, then a sample draft for the newest unanswered review (the tone check), then the first-win nudge. */
+export async function afterOptIn(ctx: AppContext, accountId: string): Promise<void> {
+  const account = await requireAccount(ctx, accountId);
+  const name = firstName(account.owner_name);
+  await sendToOwner(ctx, account, {
+    kind: "welcome",
+    body: `You're all set, ${name}. When a new review comes in I'll text you a reply to approve, and every Monday you'll get your Google numbers.\n\nFirst win: text me a photo from a recent job and I'll post it to your profile.`,
+  });
+  const token = await googleAccessToken(ctx, account);
+  const { reviews } = await ctx.adapters.google.listReviews(token, account.google_account_name!, account.google_location_id!, 50);
+  const newestUnanswered = reviews.filter((r) => !r.reply).sort((a, b) => b.createTime.getTime() - a.createTime.getTime())[0];
+  if (newestUnanswered) {
+    const draft = await draftForReview(ctx, account, newestUnanswered, token);
+    if (draft) await enqueue(ctx, "review.prompt_next", { accountId });
+  }
+}

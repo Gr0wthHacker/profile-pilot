@@ -1,0 +1,141 @@
+import type { DailyMetric, MetricSeries } from "../adapters/types.js";
+import type { AppContext } from "../context.js";
+import { addDays, compareDate, isoDate, isoWeekKey, type LocalDate, localParts, shortDate } from "../lib/time.js";
+import { enqueue } from "../queue/queue.js";
+import { type Account, getAccount, googleAccessToken, isServiceable } from "./accounts.js";
+import { sendToOwner } from "./messaging.js";
+
+/**
+ * Monday summary. Metrics are pulled live from the Performance API every time and
+ * compared in memory; Google's policy caps cached data at 30 days and bars
+ * aggregating it, so we never store the numbers themselves.
+ *
+ * Google's daily metrics lag a few days, so the "week" is the 7 days ending
+ * DATA_LAG_DAYS before today (the previous Wednesday when sent on a Monday).
+ */
+export const DATA_LAG_DAYS = 5;
+
+export type WeekNumbers = {
+  range: { start: LocalDate; end: LocalDate };
+  current: Record<DailyMetric, number>;
+  previous: Record<DailyMetric, number>;
+  newReviews: number;
+  averageRating?: number;
+  totalReviews?: number;
+  repliesPosted: number;
+  photosPosted: number;
+};
+
+export function summaryWindow(today: LocalDate) {
+  const end = addDays(today, -DATA_LAG_DAYS);
+  return { current: { start: addDays(end, -6), end }, previous: { start: addDays(end, -13), end: addDays(end, -7) } };
+}
+
+export function sumRange(series: MetricSeries, start: LocalDate, end: LocalDate): Record<DailyMetric, number> {
+  const s = isoDate(start);
+  const e = isoDate(end);
+  const out = { CALL_CLICKS: 0, WEBSITE_CLICKS: 0, BUSINESS_DIRECTION_REQUESTS: 0 } as Record<DailyMetric, number>;
+  for (const k of Object.keys(out) as DailyMetric[]) {
+    for (const p of series[k] ?? []) if (p.date >= s && p.date <= e) out[k] += p.value;
+  }
+  return out;
+}
+
+export async function computeWeek(ctx: AppContext, account: Account, token: string): Promise<WeekNumbers> {
+  const now = ctx.clock.now();
+  const lp = localParts(now, account.timezone);
+  const today = { year: lp.year, month: lp.month, day: lp.day };
+  const w = summaryWindow(today);
+  const series = await ctx.adapters.google.fetchDailyMetrics(token, account.google_location_id!, isoDate(w.previous.start), isoDate(w.current.end));
+  const { reviews, averageRating, totalReviewCount } = await ctx.adapters.google.listReviews(token, account.google_account_name!, account.google_location_id!, 50);
+  const newReviews = reviews.filter((r) => {
+    const p = localParts(r.createTime, account.timezone);
+    const d = { year: p.year, month: p.month, day: p.day };
+    return compareDate(d, w.current.start) >= 0 && compareDate(d, w.current.end) <= 0;
+  }).length;
+
+  // Our own activity over the last 7 days (our records, not Google content).
+  const since = new Date(now.getTime() - 7 * 24 * 3600_000);
+  const replies = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM review_drafts WHERE account_id = $1 AND posted_at >= $2`, [account.id, since]);
+  const photos = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM photos WHERE account_id = $1 AND posted_at >= $2`, [account.id, since]);
+
+  return {
+    range: w.current,
+    current: sumRange(series, w.current.start, w.current.end),
+    previous: sumRange(series, w.previous.start, w.previous.end),
+    newReviews,
+    averageRating,
+    totalReviews: totalReviewCount,
+    repliesPosted: Number(replies.rows[0]?.n ?? 0),
+    photosPosted: Number(photos.rows[0]?.n ?? 0),
+  };
+}
+
+function change(cur: number, prev: number): string {
+  if (cur === prev) return "same as the week before";
+  return cur > prev ? `up ${cur - prev}` : `down ${prev - cur}`;
+}
+
+function plural(n: number, one: string, many = `${one}s`): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+export function formatSummary(w: WeekNumbers): { text: string; email: string } {
+  const c = w.current;
+  const p = w.previous;
+  const rating = w.averageRating !== undefined ? `, rated ${w.averageRating.toFixed(1)}★${w.totalReviews !== undefined ? ` from ${w.totalReviews}` : ""}` : "";
+  const ours =
+    w.repliesPosted || w.photosPosted
+      ? `This week we posted ${plural(w.repliesPosted, "reply", "replies")} and ${plural(w.photosPosted, "photo")}.`
+      : "Text a job photo any time and I'll post it.";
+  const lines = [
+    `Your Google week, ${shortDate(w.range.start)} to ${shortDate(w.range.end)}:`,
+    `Call taps: ${c.CALL_CLICKS} (${change(c.CALL_CLICKS, p.CALL_CLICKS)})`,
+    `Website clicks: ${c.WEBSITE_CLICKS} (${change(c.WEBSITE_CLICKS, p.WEBSITE_CLICKS)})`,
+    `Directions: ${c.BUSINESS_DIRECTION_REQUESTS} (${change(c.BUSINESS_DIRECTION_REQUESTS, p.BUSINESS_DIRECTION_REQUESTS)})`,
+    `New reviews: ${w.newReviews}${rating}`,
+    "",
+    ours,
+  ];
+  const text = lines.join("\n");
+  const email = `${text}
+
+Notes:
+- Call taps are how many people tapped Call on your Google listing. Google doesn't report whether the call connected.
+- Google's numbers run a few days behind, so this covers the week ending ${shortDate(w.range.end)}.
+
+--
+To answer, reply to the text, not this email.`;
+  return { text, email };
+}
+
+export async function sendWeeklySummary(ctx: AppContext, accountId: string, weekKey: string): Promise<void> {
+  const account = await getAccount(ctx, accountId);
+  if (!account || !isServiceable(account)) return;
+  const already = await ctx.db.query(`SELECT 1 FROM weekly_summaries WHERE account_id = $1 AND week_key = $2`, [accountId, weekKey]);
+  if (already.rowCount) return;
+  const token = await googleAccessToken(ctx, account);
+  const week = await computeWeek(ctx, account, token);
+  const { text, email } = formatSummary(week);
+  await ctx.db.tx(async (t) => {
+    const ins = await t.query(`INSERT INTO weekly_summaries (account_id, week_key, sent_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [accountId, weekKey, ctx.clock.now()]);
+    if (!ins.rowCount) return;
+    await sendToOwner(ctx, account, { kind: "summary", body: text, emailText: email, containsApiContent: true, db: t });
+  });
+}
+
+/** Called by the scheduler: queue a summary for every account whose local time is Monday after the send hour. */
+export async function queueDueSummaries(ctx: AppContext): Promise<number> {
+  const now = ctx.clock.now();
+  const r = await ctx.db.query<Account>(`SELECT * FROM accounts WHERE status = 'active'`);
+  let queued = 0;
+  for (const a of r.rows) {
+    if (!isServiceable(a)) continue;
+    const lp = localParts(now, a.timezone);
+    if (lp.weekday !== 1 || lp.hour < ctx.config.SUMMARY_LOCAL_HOUR) continue;
+    const weekKey = isoWeekKey({ year: lp.year, month: lp.month, day: lp.day });
+    const id = await enqueue(ctx, "summary.send", { accountId: a.id, weekKey }, { dedupeKey: `summary:${a.id}:${weekKey}` });
+    if (id) queued++;
+  }
+  return queued;
+}
