@@ -27,8 +27,8 @@ With `ADAPTER_MODE=mock` (the default) nothing leaves your machine: Google, Teln
 
 ## How it's built
 
-- One TypeScript service (Fastify) that serves the web pages and webhooks and runs the job worker. Set `RUN_WORKER=false` to run web-only instances.
-- Postgres for everything, including the job queue (`jobs` table, `FOR UPDATE SKIP LOCKED`, retries with backoff, dedupe keys). Migrations run on start, or with `npm run migrate`.
+- One TypeScript service (Fastify) that serves the web pages and webhooks and runs the job worker. Set `RUN_WORKER=false` to run web-only instances, and start with `--worker-only` to run just the worker.
+- Postgres for everything, including the job queue (`jobs` table, `FOR UPDATE SKIP LOCKED`, lock tokens and heartbeats, retries with backoff up to an hour, dedupe keys). Migrations run on start under an advisory lock, in one transaction, or with `npm run migrate`.
 - Each outside service sits behind an interface in `src/adapters/types.ts`, with a mock and a live version. Switch them one at a time with `GOOGLE_MODE`, `SMS_MODE`, `EMAIL_MODE`, `STORAGE_MODE`, `LLM_MODE` and `BILLING_MODE`. A live mode refuses to start without its keys.
 
 ```
@@ -40,11 +40,20 @@ test           vitest suites
 scripts        simulate.ts
 ```
 
+## Operations
+
+- `/healthz` says the process is up. `/readyz` is the health check for the host: it fails when the database is unreachable or a due job has waited more than 15 minutes (worker down or far behind).
+- Logs are one JSON object per line. Request logs leave out query strings, and texts are logged with masked phone numbers.
+- Alerts go to `ALERT_WEBHOOK_URL` (any Slack-style incoming webhook) when a job that matters gives up (offboarding, posting a reply or photo, delivering a text, the daily purge), an account hits the daily text cap (40), or a duplicate Stripe subscription is cancelled. With no URL they are logged.
+- The app refuses to start in production with any mock adapter, a non-https `PUBLIC_BASE_URL`, or a weak encryption key or session secret.
+- `render.yaml` and the `Dockerfile` describe a web service and a worker sharing one Postgres. Nothing has been deployed.
+
 ## Data rules
 
 - Google refresh and access tokens are encrypted with AES-256-GCM (`TOKEN_ENCRYPTION_KEY`).
 - Content from Google's APIs (review text, reviewer names, metrics) is kept no longer than 30 days: the `api_content` table is purged daily, texts that quoted it are redacted, and stored photos are deleted. Performance numbers are fetched when the summary is sent and not stored.
-- Texting `STOP` or `CANCEL`, cancelling on the web, or the Stripe subscription ending all offboard the account: Stripe is cancelled, the Google token is revoked, stored data is deleted, and one confirmation text is sent.
+- Texting `STOP` or `CANCEL` stops all texts at once and closes the account 3 days later (`STOP_GRACE_DAYS`); texting `START` before then undoes it. Cancelling on the web, or the Stripe subscription ending, closes it straight away. Closing turns off Google notifications, revokes the Google token, cancels Stripe, and deletes stored photos, review text and drafts.
+- Sign-ups that never start a trial are deleted after 7 days. Finished jobs are kept 30 days, failed ones 90.
 
 ## Accounts and keys you need to create
 
@@ -59,9 +68,11 @@ None of these exist yet. Each one unlocks one `*_MODE=live`.
 2. **Telnyx**: an account, 10DLC brand and a campaign (Mixed use case, with the opt-in flow from the onboarding page), a number on that campaign, a messaging profile with its webhook at `{PUBLIC_BASE_URL}/webhooks/telnyx`. → `TELNYX_API_KEY`, `TELNYX_PUBLIC_KEY`, `TELNYX_MESSAGING_PROFILE_ID`, `TELNYX_FROM_NUMBERS`
 3. **Postmark**: a server and a verified sending domain. → `POSTMARK_SERVER_TOKEN`, `EMAIL_FROM`
 4. **Object storage**: an S3-compatible bucket (Cloudflare R2 works) and a key that can read and write it. Photos are shared with Google through short-lived signed links. → `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`
-5. **Anthropic**: an API key. → `ANTHROPIC_API_KEY`. The spec's per-customer budget assumes a small model, so set `LLM_MODEL=claude-haiku-5-5` (the code defaults to `claude-opus-5-5`).
-6. **Stripe**: a product with a $24 monthly price, the customer portal turned on, and a webhook to `{PUBLIC_BASE_URL}/webhooks/stripe` sending `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `customer.subscription.trial_will_end`. → `STRIPE_SECRET_KEY`, `STRIPE_PRICE_PILOT_MONTHLY`, `STRIPE_WEBHOOK_SECRET`
-7. **A host and Postgres** (any Node host plus managed Postgres). → `DATABASE_URL`, `PUBLIC_BASE_URL`, and generate `TOKEN_ENCRYPTION_KEY` and `SESSION_SECRET` with `openssl rand -base64 32`.
+5. **Anthropic**: an API key. → `ANTHROPIC_API_KEY`. The code defaults to `LLM_MODEL=claude-haiku-5-5`, which fits the spec's per-customer budget.
+6. **Stripe**: a product with a $24 monthly price, the customer portal turned on, and a webhook to `{PUBLIC_BASE_URL}/webhooks/stripe` sending `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `customer.subscription.trial_will_end`, `invoice.payment_failed`. → `STRIPE_SECRET_KEY`, `STRIPE_PRICE_PILOT_MONTHLY`, `STRIPE_WEBHOOK_SECRET`
+7. **Alerts (optional)**: a Slack incoming webhook or similar. → `ALERT_WEBHOOK_URL`
+8. **A lawyer's read of the terms and privacy pages** (`src/web/legal.ts`). The wording is a starting draft, and the 10DLC campaign reviewers will look at both pages and the sign-up disclosure.
+9. **A host and Postgres** (any Node host plus managed Postgres). → `DATABASE_URL`, `PUBLIC_BASE_URL`, and generate `TOKEN_ENCRYPTION_KEY` and `SESSION_SECRET` with `openssl rand -base64 32`.
 
 ## Environment variables
 
@@ -71,4 +82,6 @@ See `.env.example` for the full list with comments. Defaults: `APPROVAL_WINDOW_H
 
 - Fields marked `VERIFY` in `src/adapters/google-live.ts`, notably the 2026 review-reply moderation state, should be checked against a real response.
 - The Pub/Sub handler reads `type` and `review` (or `reviewName`) from the notification payload. Confirm the key names against a real notification.
-- Performance numbers lag a few days, so the Monday summary covers the 7 days ending 5 days earlier.
+- Performance numbers lag a few days, so the Monday summary covers the 7 days ending 5 days earlier. A metric with a missing day reads "Google is still counting" instead of a wrong comparison.
+- `TELNYX_MEDIA_HOSTS`: confirm the hosts Telnyx serves texted photos from.
+- Turning off notifications when an account closes (`disableNotifications`) is marked `VERIFY`.

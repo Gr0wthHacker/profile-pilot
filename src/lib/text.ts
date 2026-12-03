@@ -6,7 +6,6 @@
  * the cost. We swap the common ones for plain equivalents.
  */
 const REPLACEMENTS: Array<[RegExp, string]> = [
-  [/★/g, " stars"],
   [/[‘’‚′]/g, "'"],
   [/[“”„″]/g, '"'],
   [/[–—−]/g, "-"],
@@ -21,9 +20,10 @@ const GSM7 = new Set(
 );
 
 export function toSmsText(text: string): string {
-  let out = text;
+  // "4★" reads "4 stars", and a row of stars is counted: "★★★★★" reads "5 stars".
+  let out = text.replace(/(?:(\d+(?:\.\d+)?)\s?)?(★+)/g, (_m, n: string | undefined, stars: string) => `${n ? `${n} ` : ""}${n ? "stars" : `${stars.length} stars`}`);
   for (const [re, rep] of REPLACEMENTS) out = out.replace(re, rep);
-  return out.replace(/ +stars/g, " stars");
+  return out;
 }
 
 export function isGsm7(text: string): boolean {

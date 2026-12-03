@@ -12,6 +12,9 @@ declare module "fastify" {
   }
 }
 
+/** Due jobs waiting longer than this mean the worker is down or far behind. */
+export const READY_MAX_QUEUE_LAG_S = 15 * 60;
+
 export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
   // Trust only as many proxies as actually sit in front of us, so a client can't spoof its IP (used for rate limits and consent records).
   const app = Fastify({ logger: false, trustProxy: (_addr: string, hop: number) => hop < ctx.config.TRUST_PROXY_HOPS, bodyLimit: 1024 * 1024 });
@@ -46,9 +49,21 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
     return reply.code(err.statusCode ?? 500).type("text/html; charset=utf-8").send(errorPage("Please try again in a minute."));
   });
 
-  app.get("/healthz", async () => {
-    await ctx.db.query("SELECT 1");
-    return { ok: true };
+  // Liveness: the process answers. Readiness (the host's health check): the database answers
+  // and the worker is keeping up, measured by how long the oldest due job has been waiting.
+  app.get("/healthz", async () => ({ ok: true }));
+  app.get("/readyz", async (_req, reply) => {
+    try {
+      const r = await ctx.db.query<{ lag: number | null }>(
+        `SELECT EXTRACT(EPOCH FROM ($1::timestamptz - min(run_at)))::int AS lag FROM jobs WHERE status = 'queued' AND run_at <= $1`,
+        [ctx.clock.now()],
+      );
+      const lag = Math.max(0, Number(r.rows[0]?.lag ?? 0));
+      const ok = lag < READY_MAX_QUEUE_LAG_S;
+      return reply.code(ok ? 200 : 503).send({ ok, queueLagSeconds: lag });
+    } catch {
+      return reply.code(503).send({ ok: false, db: "unreachable" });
+    }
   });
 
   registerWebhooks(app, ctx);

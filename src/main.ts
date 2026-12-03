@@ -1,5 +1,5 @@
 import { buildAdapters } from "./adapters/index.js";
-import { loadConfig } from "./config.js";
+import { loadConfig, mockModes } from "./config.js";
 import { createContext } from "./context.js";
 import { createPgDb, createPgliteDb } from "./db/db.js";
 import { migrate } from "./db/migrate.js";
@@ -13,16 +13,29 @@ const db = config.DATABASE_URL ? createPgDb(config.DATABASE_URL) : await createP
 await migrate(db);
 const ctx = createContext({ config, db, adapters: buildAdapters(config), clock: systemClock });
 
-const app = await buildServer(ctx);
-await app.listen({ port: config.PORT, host: "0.0.0.0" });
-ctx.log.info("web listening", { port: config.PORT, modes: config.modes });
+const mocked = mockModes(config);
+if (mocked.length) ctx.log.warn("running with mock adapters: nothing real is sent or posted for these", { mocked });
 
-const worker = config.RUN_WORKER ? startWorker(ctx) : null;
+// `--worker-only` runs the job worker without the web server (the worker service in render.yaml).
+const workerOnly = process.argv.includes("--worker-only");
+const app = workerOnly ? null : await buildServer(ctx);
+if (app) {
+  await app.listen({ port: config.PORT, host: "0.0.0.0" });
+  ctx.log.info("web listening", { port: config.PORT, modes: config.modes });
+}
+
+const worker = workerOnly || config.RUN_WORKER ? startWorker(ctx) : null;
+if (worker) ctx.log.info("worker started");
+
+process.on("unhandledRejection", (e) => {
+  ctx.log.error("unhandled rejection", { error: e instanceof Error ? e.message : String(e) });
+  void ctx.adapters.alerts.send({ title: "unhandled rejection", detail: { error: e instanceof Error ? e.message : String(e) } }).catch(() => {});
+});
 
 for (const sig of ["SIGINT", "SIGTERM"] as const) {
   process.on(sig, async () => {
     ctx.log.info("shutting down");
-    await app.close();
+    await app?.close();
     await worker?.stop();
     await db.close();
     process.exit(0);
