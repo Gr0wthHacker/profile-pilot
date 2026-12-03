@@ -89,6 +89,10 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
         [a.id, ev.customerId, ev.subscriptionId, ev.status, ev.trialEnd, ev.created ?? null],
       );
       if (ev.plan) await applyPlan(ctx, a, ev.plan);
+      // Back in good standing after a failed payment: drafts that queued meanwhile go out.
+      if (["past_due", "unpaid", "incomplete"].includes(a.billing_status) && ["active", "trialing"].includes(ev.status) && a.sms_opt_in_at) {
+        await enqueue(ctx, "review.prompt_next", { accountId: a.id });
+      }
       return;
     }
     case "subscription_deleted": {

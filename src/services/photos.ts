@@ -116,8 +116,8 @@ export async function processPhoto(ctx: AppContext, photoId: string, job: Job): 
     await ctx.db.query(`UPDATE photos SET status = 'failed', error = $2 WHERE id = $1`, [photoId, (e as Error).message.slice(0, 500)]);
     // Google policy: tell the owner about every change we made, including a half-done one.
     const body = mediaAdded
-      ? "Your photo was added to the photos on your Google profile, but the post with it didn't go up because Google kept returning an error. Try sending it again later."
-      : "I couldn't post that photo because Google kept returning an error. Try sending it again later.";
+      ? "Your photo was added to the photos on your Google profile, but the post with it didn't go up. Try sending it again later."
+      : "I couldn't post that photo just now. Try sending it again later.";
     await sendToOwner(ctx, account, { kind: "photo_problem", body });
   }
 }

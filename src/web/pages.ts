@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { AppContext } from "../context.js";
-import { randomToken } from "../lib/crypto.js";
+import { hmac, randomToken, safeEqual } from "../lib/crypto.js";
 import { formatUsPhone, normalizeUsPhone } from "../lib/phone.js";
 import { localParts, localTime, shortDate } from "../lib/time.js";
 import { type Account, createAccount, findByMobile, getAccount, ValidationError } from "../services/accounts.js";
@@ -86,9 +86,40 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
       setSession(ctx, reply, a.id, a.session_version);
       return reply.redirect("/onboarding");
     } catch (e) {
-      if (e instanceof ValidationError) return send(reply, signupPage(token, e.message, b), 400);
+      if (e instanceof ValidationError) {
+        // Lost their browser after adding a card but before connecting Google: Google sign-in can't find
+        // them yet, so email a link that picks setup up again (to the address already on the account).
+        const mobile = normalizeUsPhone(b.mobile ?? "");
+        const existing = mobile ? await findByMobile(ctx, mobile) : null;
+        if (existing && existing.status === "pending" && !existing.google_sub) {
+          if (!(await hitRateLimit(ctx, `resume_email:${existing.id}`, 3, 24 * 3600_000))) {
+            await ctx.adapters.email.send({
+              to: existing.email,
+              subject: "Profile Pilot: continue setting up",
+              text: `Tap this link to pick up your Profile Pilot setup where you left off. It works for one hour.\n\n${base}/resume?t=${encodeURIComponent(resumeToken(existing))}\n\nIf you didn't ask for this, you can ignore this email.`,
+            });
+          }
+          return send(reply, page("Check your email", html`<h1>Check your email</h1><div class="card"><p>That mobile number already has a Profile Pilot account that isn't finished. We've emailed a link to the address on that account. Tap it to pick up where you left off.</p></div>`));
+        }
+        return send(reply, signupPage(token, e.message, b), 400);
+      }
       throw e;
     }
+  });
+
+  function resumeToken(a: Account): string {
+    const value = `${a.id}.${a.session_version}.${Math.floor(ctx.clock.now().getTime() / 1000) + 3600}`;
+    return `${value}.${hmac(ctx.sessionSecret, `resume:${value}`)}`;
+  }
+
+  app.get("/resume", async (req, reply) => {
+    const t = String((req.query as Body).t ?? "");
+    const [id, ver, exp, sig] = t.split(".");
+    const ok = id && ver && exp && sig && /^[0-9a-f-]{36}$/i.test(id) && safeEqual(sig, hmac(ctx.sessionSecret, `resume:${id}.${ver}.${exp}`)) && Number(exp) * 1000 > ctx.clock.now().getTime();
+    const a = ok ? await getAccount(ctx, id!) : null;
+    if (!a || a.session_version !== Number(ver) || a.status === "deleted") return send(reply, errorPage("That link has expired. Sign up again with the same mobile number to get a new one."), 400);
+    setSession(ctx, reply, a.id, a.session_version);
+    return reply.redirect("/onboarding");
   });
 
   // ---------- Onboarding state machine ----------
