@@ -133,7 +133,7 @@ export async function applyPlan(ctx: AppContext, a: Account, plan: Plan): Promis
   if (plan === "calls" && effective !== "calls") ctx.log.warn("calls plan while CALLS_TIER_ENABLED is off", { accountId: a.id });
   if (effective === a.plan) return;
   await ctx.db.query(`UPDATE accounts SET plan = $2 WHERE id = $1`, [a.id, effective]);
-  if (effective === "calls" && a.status === "active") await enqueue(ctx, "calls.provision", { accountId: a.id }, { dedupeKey: `calls_provision:${a.id}` });
+  if (effective === "calls" && a.status === "active") await enqueue(ctx, "calls.provision", { accountId: a.id });
   if (effective === "pilot" && a.voice_number) await enqueue(ctx, "calls.release", { accountId: a.id });
 }
 

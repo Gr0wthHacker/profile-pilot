@@ -3,7 +3,7 @@ import { DAY } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
 import { type Account, businessName, firstName, getAccount, isServiceable, requireAccount } from "../services/accounts.js";
 import { sendToOwner } from "../services/messaging.js";
-import { carrierGroup, forwardingFix } from "./forwarding.js";
+import { carrierGroup, forwardingFix, forwardingOff } from "./forwarding.js";
 import type { CallState, VoiceEvent, VoicemailStep } from "./types.js";
 
 /**
@@ -28,13 +28,35 @@ export function callsEnabled(ctx: AppContext): boolean {
   return ctx.config.CALLS_TIER_ENABLED;
 }
 
+/**
+ * Whether we take calls for this account. Deliberately looser than isServiceable: the owner's
+ * phone forwards to us, so hanging up because Google disconnected or they texted STOP would
+ * leave callers with nothing, not even the carrier's voicemail. The alert still goes by email.
+ */
 export function callsServiceable(a: Account): boolean {
-  return a.plan === "calls" && a.voice_number !== null && isServiceable(a);
+  return a.status === "active" && a.plan === "calls" && a.voice_number !== null && ["trialing", "active", "past_due"].includes(a.billing_status);
+}
+
+/** A US number we can show and call back, or null for a withheld or odd caller id. */
+export function callbackNumber(raw: string | null | undefined): string | null {
+  const m = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(raw ?? "");
+  return m ? `(${m[1]}) ${m[2]}-${m[3]}` : null;
 }
 
 export function displayPhone(e164: string): string {
-  const m = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(e164);
-  return m ? `(${m[1]}) ${m[2]}-${m[3]}` : e164 || "an unknown number";
+  return callbackNumber(e164) ?? "a private number";
+}
+
+/** Caller-controlled words (via transcription and the LLM) go into a text from us: no links or numbers. */
+function plainCallerText(s: string | null | undefined, max = 300): string | null {
+  if (!s) return null;
+  const out = s
+    .replace(/\b(?:https?:\/\/|www\.)\S+/gi, "[link removed]")
+    .replace(/\b[a-z0-9-]+\.(?:com|net|org|io|co|info|biz|xyz|ly|me|app)(?:\/\S*)?/gi, "[link removed]")
+    .replace(/\+?\d[\d\s().-]{8,}\d/g, "[number removed]")
+    .replace(/\s+/g, " ")
+    .trim();
+  return out ? out.slice(0, max) : null;
 }
 
 // ---------- Provisioning ----------
@@ -47,9 +69,12 @@ export async function provisionNumber(ctx: AppContext, accountId: string): Promi
   const areaCode = /^\+1(\d{3})/.exec(a.mobile)?.[1] ?? null;
   const { phoneNumber } = await ctx.adapters.voice.orderNumber(areaCode);
   const carrier = await ctx.adapters.voice.lookupCarrier(a.mobile);
-  const r = await ctx.db.query(`UPDATE accounts SET voice_number = $2, carrier = $3 WHERE id = $1 AND voice_number IS NULL`, [a.id, phoneNumber, carrier]);
+  const r = await ctx.db.query(
+    `UPDATE accounts SET voice_number = $2, carrier = $3 WHERE id = $1 AND voice_number IS NULL AND status = 'active' AND plan = 'calls'`,
+    [a.id, phoneNumber, carrier],
+  );
   if (r.rowCount === 0) {
-    // Another run got there first: give this number back rather than pay for two.
+    // Another run got there first, or the account closed or moved back to Pilot meanwhile: don't pay for it.
     await ctx.adapters.voice.releaseNumber(phoneNumber);
     return;
   }
@@ -61,12 +86,22 @@ export async function provisionNumber(ctx: AppContext, accountId: string): Promi
   }
 }
 
-/** Give the voice number back (downgrade or account closed). */
+/** Give the voice number back after a move to Pilot. Offboarding releases its own. */
 export async function releaseNumber(ctx: AppContext, accountId: string): Promise<void> {
   const a = await requireAccount(ctx, accountId);
   if (!a.voice_number) return;
-  await ctx.adapters.voice.releaseNumber(a.voice_number);
+  // Moved back to Calls before this ran: keep the number their phone already forwards to.
+  if (a.plan === "calls" && a.status === "active") return;
+  const number = a.voice_number;
+  await ctx.adapters.voice.releaseNumber(number);
   await ctx.db.query(`UPDATE accounts SET voice_number = NULL, forwarding_verified_at = NULL WHERE id = $1`, [a.id]);
+  // Their phone still forwards missed calls to a number we no longer have. Tell them how to undo it.
+  if (a.status === "active") {
+    await sendToOwner(ctx, a, {
+      kind: "calls_released",
+      body: `Your Profile Pilot call line ${displayPhone(number)} is now off. So missed calls go back to your own voicemail, ${forwardingOff(carrierGroup(a.carrier))} on your phone.`,
+    });
+  }
 }
 
 // ---------- Live call handling ----------
@@ -75,7 +110,16 @@ export async function releaseNumber(ctx: AppContext, accountId: string): Promise
 export async function handleVoiceEvent(ctx: AppContext, ev: VoiceEvent): Promise<void> {
   const fresh = await ctx.db.query(`INSERT INTO voice_events (event_id, received_at) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING event_id`, [ev.eventId, ctx.clock.now()]);
   if (fresh.rowCount === 0) return;
+  try {
+    await handleFreshVoiceEvent(ctx, ev);
+  } catch (e) {
+    // Let Telnyx's retry through: otherwise one failed step leaves the caller in silence.
+    await ctx.db.query(`DELETE FROM voice_events WHERE event_id = $1`, [ev.eventId]);
+    throw e;
+  }
+}
 
+async function handleFreshVoiceEvent(ctx: AppContext, ev: VoiceEvent): Promise<void> {
   const st = ev.clientState;
   if (st?.kind === "test") return handleTestLeg(ctx, ev, st.testId);
 
@@ -146,11 +190,17 @@ async function promptText(ctx: AppContext, callId: string, step: VoicemailStep):
 }
 
 async function onRecording(ctx: AppContext, ev: VoiceEvent, callId: string, step: VoicemailStep): Promise<void> {
-  if (step === "end" || !ev.recordingUrl) return;
-  await ctx.db.query(
-    `INSERT INTO call_recordings (call_id, prompt, provider_url, created_at) VALUES ($1, $2, $3, $4) ON CONFLICT (call_id, prompt) DO NOTHING`,
-    [callId, step, ev.recordingUrl, ctx.clock.now()],
-  );
+  if (step === "end") return;
+  if (ev.recordingUrl) {
+    await ctx.db.query(
+      `INSERT INTO call_recordings (call_id, prompt, provider_url, created_at) VALUES ($1, $2, $3, $4) ON CONFLICT (call_id, prompt) DO NOTHING`,
+      [callId, step, ev.recordingUrl, ctx.clock.now()],
+    );
+  } else {
+    // Nothing to keep, but the caller is still on the line: count it as heard and ask the next question.
+    ctx.log.warn("recording_saved without a url", { callId, step });
+    await ctx.db.query(`UPDATE calls SET recordings_started = GREATEST(recordings_started - 1, 0) WHERE id = $1`, [callId]);
+  }
   const c = await ctx.db.query<{ status: string }>(`SELECT status FROM calls WHERE id = $1`, [callId]);
   if (c.rows[0]?.status !== "in_progress") return; // caller already hung up; processing picks this recording up
   const next = NEXT[step];
@@ -163,7 +213,21 @@ async function onHangup(ctx: AppContext, ev: VoiceEvent): Promise<void> {
     `UPDATE calls SET status = 'ended', ended_at = $2 WHERE call_control_id = $1 AND status = 'in_progress' RETURNING id`,
     [ev.callControlId, ctx.clock.now()],
   );
-  const id = r.rows[0]?.id;
+  let id = r.rows[0]?.id;
+  if (!id && ev.direction === "incoming" && ev.to) {
+    // The hangup beat "initiated" here (webhooks can arrive out of order). Record the call as ended so a
+    // late "initiated" doesn't answer a call that's gone, and still tell the owner someone rang.
+    const acct = await ctx.db.query<Account>(`SELECT * FROM accounts WHERE voice_number = $1 AND status <> 'deleted'`, [ev.to]);
+    const a = acct.rows[0];
+    if (a && callsEnabled(ctx) && callsServiceable(a) && ev.from !== ctx.config.CALLS_TEST_FROM_NUMBER) {
+      const ins = await ctx.db.query<{ id: string }>(
+        `INSERT INTO calls (account_id, call_control_id, caller, status, step, started_at, ended_at) VALUES ($1, $2, $3, 'ended', 'name', $4, $4)
+         ON CONFLICT (call_control_id) DO NOTHING RETURNING id`,
+        [a.id, ev.callControlId, ev.from, ctx.clock.now()],
+      );
+      id = ins.rows[0]?.id;
+    }
+  }
   if (!id) return;
   // The last recording is often saved a moment after hangup; give it a few seconds.
   await enqueue(ctx, "call.process", { callId: id, wait: 0 }, { dedupeKey: `call:${id}:process`, runAt: new Date(ctx.clock.now().getTime() + 5_000) });
@@ -194,37 +258,65 @@ export async function processCall(ctx: AppContext, callId: string, wait: number)
   }
 
   const a = await getAccount(ctx, c.account_id);
-  if (!a) return;
+  if (!a || a.status === "deleted" || a.offboard_at) {
+    await ctx.db.query(`UPDATE calls SET status = 'processed', processed_at = $2 WHERE id = $1`, [c.id, ctx.clock.now()]);
+    return;
+  }
 
   // Keep a copy (Telnyx links expire), then transcribe. Each step is saved so a retry skips it.
+  // A Telnyx, storage or transcription outage costs us the words, never the alert.
+  let unheard = 0;
   for (const r of recs) {
     if (!r.storage_key && r.provider_url) {
-      const audio = await ctx.adapters.voice.downloadRecording(r.provider_url);
-      const key = `calls/${a.id}/${c.id}/${r.prompt}.mp3`;
-      await ctx.adapters.storage.put(key, audio.data, audio.contentType);
-      r.storage_key = key;
-      const transcript = await ctx.adapters.transcriber.transcribe(audio.data, audio.contentType);
-      r.transcript = transcript;
-      await ctx.db.query(`UPDATE call_recordings SET storage_key = $2, transcript = $3, provider_url = NULL WHERE id = $1`, [r.id, key, transcript]);
+      try {
+        const audio = await ctx.adapters.voice.downloadRecording(r.provider_url);
+        const key = `calls/${a.id}/${c.id}/${r.prompt}.mp3`;
+        await ctx.adapters.storage.put(key, audio.data, audio.contentType);
+        const transcript = await ctx.adapters.transcriber.transcribe(audio.data, audio.contentType);
+        const saved = await ctx.db.query(`UPDATE call_recordings SET storage_key = $2, transcript = $3, provider_url = NULL WHERE id = $1 AND deleted_at IS NULL`, [r.id, key, transcript]);
+        if (saved.rowCount === 0) {
+          await ctx.adapters.storage.delete(key); // purged while we worked
+          continue;
+        }
+        r.storage_key = key;
+        r.transcript = transcript;
+      } catch (e) {
+        unheard++;
+        ctx.log.warn("call recording failed", { callId: c.id, prompt: r.prompt, error: (e as Error).message });
+      }
     }
   }
 
   const answers: Record<string, string> = {};
   for (const r of recs) if (r.transcript) answers[r.prompt] = r.transcript;
-  const caller = displayPhone(c.caller);
+  const number = callbackNumber(c.caller);
+  const caller = number ?? "a private number";
+  const callBack = number ? `\n\nCall back: ${number}` : "";
 
   let body: string;
   let emailText: string;
   let summaryFields: { callerName: string | null; job: string | null; urgency: string; summary: string | null } = { callerName: null, job: null, urgency: "unknown", summary: null };
-  if (Object.keys(answers).length === 0) {
-    body = `Missed call from ${caller}. They hung up without leaving a message.\n\nCall back: ${caller}`;
+  let s: Awaited<ReturnType<typeof ctx.adapters.llm.summarizeVoicemail>> | null = null;
+  if (Object.keys(answers).length > 0) {
+    try {
+      s = await ctx.adapters.llm.summarizeVoicemail({ businessName: businessName(a), answers });
+    } catch (e) {
+      ctx.log.warn("voicemail summary failed", { callId: c.id, error: (e as Error).message });
+    }
+  }
+  if (Object.keys(answers).length === 0 && unheard === 0) {
+    body = `Missed call from ${caller}. They hung up without leaving a message.${callBack}`;
     emailText = body;
+  } else if (!s) {
+    body = `Missed call from ${caller}. They left a message, but we couldn't turn it into text this time.${callBack}`;
+    emailText = [body, "", ...Object.entries(answers).map(([k, v]) => `${k}: ${v}`)].join("\n");
   } else {
-    const s = await ctx.adapters.llm.summarizeVoicemail({ businessName: businessName(a), answers });
-    summaryFields = s;
-    const who = s.callerName ? `${s.callerName}, ${caller}` : caller;
+    const callerName = plainCallerText(s.callerName, 60);
+    const summary = plainCallerText(s.summary) ?? "they left a message.";
+    summaryFields = { callerName, job: plainCallerText(s.job), urgency: s.urgency, summary };
+    const who = callerName ? `${callerName}, ${caller}` : caller;
     const urgent = s.urgency === "urgent" ? "URGENT. " : "";
-    body = `${urgent}Missed call from ${who}: ${s.summary}\n\nCall back: ${caller}`;
+    body = `${urgent}Missed call from ${who}: ${summary}${callBack}`;
     emailText = [
       body,
       "",
@@ -245,7 +337,7 @@ export async function processCall(ctx: AppContext, callId: string, wait: number)
       [c.id, ctx.clock.now(), summaryFields.callerName, summaryFields.job, summaryFields.urgency, summaryFields.summary],
     );
     if (done.rowCount === 0) return;
-    if (isServiceable(a)) await sendToOwner(ctx, a, { kind: "missed_call", body, emailText, db: t });
+    if (callsServiceable(a)) await sendToOwner(ctx, a, { kind: "missed_call", body, emailText, db: t });
   });
 }
 
@@ -263,17 +355,36 @@ export async function startForwardingTest(ctx: AppContext, a: Account): Promise<
   if (recent.rows[0]) return recent.rows[0].id;
   const ins = await ctx.db.query<{ id: string }>(`INSERT INTO forwarding_tests (account_id, status, started_at) VALUES ($1, 'calling', $2) RETURNING id`, [a.id, ctx.clock.now()]);
   const testId = ins.rows[0]!.id;
-  const { callControlId } = await ctx.adapters.voice.placeCall({ from, to: a.mobile, state: { kind: "test", testId }, timeoutSeconds: 40 });
+  let callControlId: string;
+  try {
+    ({ callControlId } = await ctx.adapters.voice.placeCall({ from, to: a.mobile, state: { kind: "test", testId }, timeoutSeconds: 40 }));
+  } catch (e) {
+    // Don't leave the page saying "Calling you now" forever.
+    await ctx.db.query(`UPDATE forwarding_tests SET status = 'error', finished_at = $2 WHERE id = $1`, [testId, ctx.clock.now()]);
+    throw e;
+  }
   await ctx.db.query(`UPDATE forwarding_tests SET call_control_id = $2 WHERE id = $1`, [testId, callControlId]);
   await enqueue(ctx, "call.test_timeout", { testId }, { runAt: new Date(ctx.clock.now().getTime() + 90_000) });
   return testId;
 }
 
 async function handleTestLeg(ctx: AppContext, ev: VoiceEvent, testId: string): Promise<void> {
-  // The owner picked up our test call: forwarding can't be tested that way. Hang up and say so on the page.
+  // Someone or something picked up our test call. Usually that's the carrier's voicemail or iPhone Live
+  // Voicemail, which means forwarding isn't on; sometimes the owner answered. Either way, say what to do.
   if (ev.type === "answered") {
-    await ctx.db.query(`UPDATE forwarding_tests SET status = 'answered', finished_at = $2 WHERE id = $1 AND status = 'calling'`, [testId, ctx.clock.now()]);
+    const r = await ctx.db.query<{ account_id: string }>(
+      `UPDATE forwarding_tests SET status = 'answered', finished_at = $2 WHERE id = $1 AND status = 'calling' RETURNING account_id`,
+      [testId, ctx.clock.now()],
+    );
     await ctx.adapters.voice.hangup(ev.callControlId);
+    const accountId = r.rows[0]?.account_id;
+    if (!accountId) return;
+    const a = await requireAccount(ctx, accountId);
+    if (!isServiceable(a)) return;
+    await sendToOwner(ctx, a, {
+      kind: "calls_test_failed",
+      body: `Our test call was picked up by your phone or your voicemail. If you didn't answer it, forwarding isn't on yet. ${forwardingFix(carrierGroup(a.carrier))} Then try the test again at ${ctx.config.PUBLIC_BASE_URL}/calls/setup.`,
+    });
   }
 }
 

@@ -62,7 +62,16 @@ async function queueDailyAccountChecks(ctx: AppContext, day: string): Promise<vo
 }
 
 /** Job types whose final failure leaves a customer worse off than a missed text: page a person. */
-const ALERT_ON_FAILURE: ReadonlySet<JobType> = new Set<JobType>(["account.offboard", "review.post_reply", "photo.process", "retention.purge", "message.deliver"]);
+const ALERT_ON_FAILURE: ReadonlySet<JobType> = new Set<JobType>([
+  "account.offboard",
+  "review.post_reply",
+  "photo.process",
+  "retention.purge",
+  "message.deliver",
+  "call.process",
+  "calls.provision",
+  "calls.release",
+]);
 
 /** Run one job if one is due. Returns false when the queue had nothing runnable. */
 export async function runOnce(ctx: AppContext, opts: { heartbeatMs?: number } = {}): Promise<boolean> {

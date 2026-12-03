@@ -347,7 +347,7 @@ ${error ? html`<p class="error">${error}</p>` : ""}
       case "trialing":
         return a.trial_ends_at ? `Free trial until ${day(a.trial_ends_at)}` : "Free trial";
       case "active":
-        return "Pilot, $24 a month";
+        return a.plan === "calls" ? "Pilot + Calls, $39 a month" : "Pilot, $24 a month";
       case "past_due":
       case "unpaid":
         return "Payment overdue";

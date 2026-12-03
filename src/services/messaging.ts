@@ -35,6 +35,7 @@ export type OutboundKind =
   | "calls_setup"
   | "calls_verified"
   | "calls_test_failed"
+  | "calls_released"
   | "missed_call";
 
 const SUBJECTS: Record<OutboundKind, string> = {
@@ -58,6 +59,7 @@ const SUBJECTS: Record<OutboundKind, string> = {
   calls_setup: "Your call line is ready",
   calls_verified: "Call forwarding works",
   calls_test_failed: "Call forwarding isn't on yet",
+  calls_released: "Turn off call forwarding",
   missed_call: "Missed call",
 };
 
@@ -103,6 +105,11 @@ export async function deliverMessage(ctx: AppContext, messageId: string): Promis
 
   if (m.status === "queued") {
     // After STOP the only text allowed is the one confirmation (and HELP, which carriers require us to answer).
+    if (m.sms_opted_out_at && m.kind === "missed_call") {
+      await ctx.db.query(`UPDATE messages SET status = 'failed', error = 'owner opted out of texts; emailed' WHERE id = $1`, [m.id]);
+      if (m.email_copy_status === "queued") await enqueue(ctx, "message.email_copy", { messageId: m.id }, { dedupeKey: `email:${m.id}`, maxAttempts: 5 });
+      return;
+    }
     if (m.sms_opted_out_at && !["stop_confirm", "help"].includes(m.kind)) {
       await ctx.db.query(`UPDATE messages SET status = 'failed', error = 'owner opted out', email_copy_status = 'skipped' WHERE id = $1`, [m.id]);
       return;

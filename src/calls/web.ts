@@ -47,7 +47,7 @@ export function registerCallsRoutes(app: FastifyInstance, ctx: AppContext): void
         : test?.status === "calling"
           ? html`<p><strong>Calling you now.</strong> Don't answer. Let it ring until it stops, then reload this page.</p>`
           : test?.status === "answered"
-            ? html`<p class="error">You answered the test call, so we couldn't check forwarding. Try again and let it ring.</p>`
+            ? html`<p class="error">Your phone or voicemail picked up the test call. If you didn't answer it, forwarding isn't on yet: we've texted you what to try. If you did, try again and let it ring.</p>`
             : test?.status === "failed"
               ? html`<p class="error">The test call didn't reach us. We texted you what to try.</p>`
               : html`<p>Once you've dialed the code, place a test call. Don't answer it.</p>`;

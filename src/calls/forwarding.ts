@@ -73,6 +73,18 @@ export function forwardingSteps(carrierName: string | null, voiceNumber: string)
   };
 }
 
+/** The code that turns conditional forwarding off again, so missed calls go back to the carrier's voicemail. */
+export function forwardingOff(group: CarrierGroup): string {
+  switch (group) {
+    case "verizon":
+      return "dial *73";
+    case "gsm":
+      return "dial ##004#";
+    default:
+      return "dial ##004# (or *73 on Verizon)";
+  }
+}
+
 /** What to try when the test call rang through to carrier voicemail instead of us. */
 export function forwardingFix(group: CarrierGroup): string {
   switch (group) {

@@ -80,6 +80,8 @@ export async function offboard(ctx: AppContext, accountId: string): Promise<void
     await ctx.db.query(`UPDATE accounts SET voice_number = NULL, forwarding_verified_at = NULL WHERE id = $1`, [a.id]);
   }
   await purgeRecordings(ctx, true, accountId);
+  // Callers' numbers, names and addresses go with the account.
+  await ctx.db.query(`UPDATE calls SET caller = '', caller_name = NULL, job = NULL, summary = NULL WHERE account_id = $1`, [accountId]);
 
   const photos = await ctx.db.query<{ id: string; storage_key: string }>(
     `SELECT id, storage_key FROM photos WHERE account_id = $1 AND storage_key IS NOT NULL AND storage_deleted_at IS NULL`,
