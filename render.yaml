@@ -1,0 +1,64 @@
+# Render blueprint, kept here for when hosting is chosen. Nothing has been deployed.
+# One web service (pages + webhooks) and one background worker, sharing a Postgres database.
+# Secrets are marked sync: false so they are entered in the dashboard, never committed.
+# Check the env group syntax (sync: false inside groups) against Render's blueprint docs before the first deploy.
+databases:
+  - name: profile-pilot-db
+    plan: basic-256mb
+    postgresMajorVersion: "17"
+
+envVarGroups:
+  - name: profile-pilot-shared
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - { key: PUBLIC_BASE_URL, sync: false }
+      - { key: TOKEN_ENCRYPTION_KEY, sync: false }
+      - { key: SESSION_SECRET, sync: false }
+      - { key: ADAPTER_MODE, value: live }
+      - { key: GOOGLE_CLIENT_ID, sync: false }
+      - { key: GOOGLE_CLIENT_SECRET, sync: false }
+      - { key: GOOGLE_PUBSUB_TOPIC, sync: false }
+      - { key: GOOGLE_PUBSUB_AUDIENCE, sync: false }
+      - { key: GOOGLE_PUBSUB_SERVICE_ACCOUNT, sync: false }
+      - { key: TELNYX_API_KEY, sync: false }
+      - { key: TELNYX_PUBLIC_KEY, sync: false }
+      - { key: TELNYX_MESSAGING_PROFILE_ID, sync: false }
+      - { key: TELNYX_FROM_NUMBERS, sync: false }
+      - { key: POSTMARK_SERVER_TOKEN, sync: false }
+      - { key: EMAIL_FROM, sync: false }
+      - { key: S3_BUCKET, sync: false }
+      - { key: S3_REGION, sync: false }
+      - { key: S3_ENDPOINT, sync: false }
+      - { key: S3_ACCESS_KEY_ID, sync: false }
+      - { key: S3_SECRET_ACCESS_KEY, sync: false }
+      - { key: ANTHROPIC_API_KEY, sync: false }
+      - { key: LLM_MODEL, value: claude-haiku-5-5 }
+      - { key: STRIPE_SECRET_KEY, sync: false }
+      - { key: STRIPE_WEBHOOK_SECRET, sync: false }
+      - { key: STRIPE_PRICE_PILOT_MONTHLY, sync: false }
+      - { key: ALERT_WEBHOOK_URL, sync: false }
+
+services:
+  - type: web
+    name: profile-pilot-web
+    runtime: docker
+    plan: starter
+    healthCheckPath: /readyz
+    envVars:
+      - fromGroup: profile-pilot-shared
+      - key: RUN_WORKER
+        value: "false"
+      - key: DATABASE_URL
+        fromDatabase: { name: profile-pilot-db, property: connectionString }
+  - type: worker
+    name: profile-pilot-worker
+    runtime: docker
+    plan: starter
+    dockerCommand: node dist/src/main.js --worker-only
+    envVars:
+      - fromGroup: profile-pilot-shared
+      - key: RUN_WORKER
+        value: "true"
+      - key: DATABASE_URL
+        fromDatabase: { name: profile-pilot-db, property: connectionString }

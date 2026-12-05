@@ -1,0 +1,93 @@
+import { MockAlerts, MockBilling, MockEmail, MockGoogle, MockLlm, MockPubSubVerifier, MockSms, MockStorage } from "../src/adapters/mocks.js";
+import type { InboundSms } from "../src/adapters/types.js";
+import { loadConfig } from "../src/config.js";
+import { type AppContext, createContext, silentLogger } from "../src/context.js";
+import { createPgliteDb } from "../src/db/db.js";
+import { migrate } from "../src/db/migrate.js";
+import { ManualClock } from "../src/lib/time.js";
+import { drain } from "../src/queue/worker.js";
+import { type Account, createAccount, requireAccount } from "../src/services/accounts.js";
+import { handleInboundSms } from "../src/services/inbound.js";
+
+export type Mocks = {
+  alerts: MockAlerts;
+  google: MockGoogle;
+  sms: MockSms;
+  email: MockEmail;
+  storage: MockStorage;
+  llm: MockLlm;
+  billing: MockBilling;
+};
+
+export type TestEnv = { ctx: AppContext; clock: ManualClock; mocks: Mocks };
+
+/** Wednesday Dec 2 2026, 10:00 in New York. */
+export const T0 = new Date("2026-12-02T15:00:00Z");
+
+export async function createTestEnv(env: Record<string, string> = {}): Promise<TestEnv> {
+  const config = loadConfig({ NODE_ENV: "test", ADAPTER_MODE: "mock", PUBLIC_BASE_URL: "https://pilot.test", TELNYX_FROM_NUMBERS: "+15555550100", ...env });
+  const db = await createPgliteDb();
+  await migrate(db);
+  const clock = new ManualClock(T0);
+  const mocks: Mocks = {
+    alerts: new MockAlerts(),
+    google: new MockGoogle(),
+    sms: new MockSms(),
+    email: new MockEmail(),
+    storage: new MockStorage(),
+    llm: new MockLlm(),
+    billing: new MockBilling(config.PUBLIC_BASE_URL),
+  };
+  mocks.google.now = () => clock.now().getTime();
+  const ctx = createContext({ config, db, clock, log: silentLogger, adapters: { ...mocks, pubsub: new MockPubSubVerifier(config.PUBSUB_MOCK_TOKEN) } });
+  return { ctx, clock, mocks };
+}
+
+export const OWNER_MOBILE = "+15125550142";
+
+/** An account that has finished setup: trial started, Google connected, consent given, texting opted in. */
+export async function createActiveAccount(t: TestEnv, overrides: Partial<{ mobile: string; name: string; locationId: string }> = {}): Promise<Account> {
+  const a = await createAccount(t.ctx, { ownerName: overrides.name ?? "Maria Rivera", businessName: "Rivera Plumbing", mobile: overrides.mobile ?? OWNER_MOBILE, email: "maria@example.com" });
+  const now = t.clock.now();
+  const loc = t.mocks.google.locations[0]!;
+  await t.ctx.db.query(
+    `UPDATE accounts SET status = 'active', sms_opt_in_at = $2, consent_at = $2, google_sub = $3,
+       google_account_name = $4, google_location_id = $5, google_location_title = $6,
+       google_refresh_token_enc = $7, google_access_token_enc = $8, google_token_expires_at = $9,
+       stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', billing_status = 'trialing'
+     WHERE id = $1`,
+    [a.id, now, `sub-${a.id}`, loc.accountName, overrides.locationId ?? loc.locationId, loc.title, t.ctx.cipher.encrypt("refresh-1", `${a.id}:refresh`), t.ctx.cipher.encrypt("access-1", `${a.id}:access`), new Date(now.getTime() + 3600_000)],
+  );
+  return requireAccount(t.ctx, a.id);
+}
+
+let inboundSeq = 0;
+/** The owner texts the shared line, then all resulting jobs run. */
+export async function ownerTexts(t: TestEnv, text: string, opts: { from?: string; media?: InboundSms["media"] } = {}) {
+  inboundSeq++;
+  const outcome = await handleInboundSms(t.ctx, { providerId: `in-${inboundSeq}`, from: opts.from ?? OWNER_MOBILE, to: "+15555550100", text, media: opts.media ?? [] });
+  await drain(t.ctx);
+  return outcome;
+}
+
+/** Texts the owner received, in order. */
+export function textsTo(t: TestEnv, mobile = OWNER_MOBILE): string[] {
+  return t.mocks.sms.sent.filter((m) => m.to === mobile).map((m) => m.text);
+}
+
+export function lastText(t: TestEnv, mobile = OWNER_MOBILE): string {
+  const all = textsTo(t, mobile);
+  return all[all.length - 1] ?? "";
+}
+
+/** A minimal valid JPEG header (SOF0 with the given size) padded to `bytes`. */
+export function fakeJpeg(width: number, height: number, bytes = 50_000): Buffer {
+  const head = Buffer.from([
+    0xff, 0xd8, // SOI
+    0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, // APP0
+    0xff, 0xc0, 0x00, 0x11, 0x08, (height >> 8) & 0xff, height & 0xff, (width >> 8) & 0xff, width & 0xff, 0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, // SOF0
+  ]);
+  return Buffer.concat([head, Buffer.alloc(Math.max(0, bytes - head.length - 2)), Buffer.from([0xff, 0xd9])]);
+}
+
+export { drain };

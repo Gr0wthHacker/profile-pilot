@@ -1,0 +1,207 @@
+/**
+ * Schema migrations, applied in order. Kept in TypeScript so they ship inside the build.
+ *
+ * Data rules from the spec:
+ * - Google tokens are stored encrypted (accounts.google_*_token_enc).
+ * - Review text, reviewer names, metrics and other Google API content live only in
+ *   `api_content` (or in message bodies flagged `contains_api_content`) and are purged
+ *   or redacted after 30 days.
+ * - Consent records, message logs and our own drafts are kept for the life of the account.
+ */
+export const migrations: Array<{ id: string; sql: string }> = [
+  {
+    id: "001_init",
+    sql: `
+CREATE TABLE accounts (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  owner_name text NOT NULL,
+  business_name text,
+  mobile text NOT NULL,
+  email text NOT NULL,
+  timezone text NOT NULL DEFAULT 'America/New_York',
+  status text NOT NULL DEFAULT 'pending', -- pending | active | cancelled | deleted
+  texting_line text NOT NULL,
+  sms_opt_in_at timestamptz,
+  sms_opted_out_at timestamptz,
+  opt_in_prompted_at timestamptz,
+  consent_at timestamptz,
+  google_sub text,
+  google_email text,
+  google_account_name text,   -- accounts/123
+  google_location_id text,    -- 456 (from locations/456)
+  google_location_title text,
+  google_refresh_token_enc text,
+  google_access_token_enc text,
+  google_token_expires_at timestamptz,
+  stripe_customer_id text,
+  stripe_subscription_id text,
+  billing_status text NOT NULL DEFAULT 'none', -- none | trialing | active | past_due | canceled | unpaid | incomplete
+  trial_ends_at timestamptz,
+  deletion_requested_at timestamptz,
+  deleted_at timestamptz
+);
+CREATE UNIQUE INDEX accounts_mobile_live ON accounts (mobile) WHERE status <> 'deleted';
+CREATE UNIQUE INDEX accounts_google_sub_live ON accounts (google_sub) WHERE status <> 'deleted' AND google_sub IS NOT NULL;
+CREATE INDEX accounts_location ON accounts (google_location_id);
+CREATE INDEX accounts_stripe_customer ON accounts (stripe_customer_id);
+
+CREATE TABLE consent_records (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  account_id uuid NOT NULL REFERENCES accounts(id),
+  kind text NOT NULL,       -- post_and_reply | sms_opt_in | sms_opt_out
+  granted boolean NOT NULL,
+  text_shown text NOT NULL, -- exact wording the owner agreed to
+  source text,              -- ip address or inbound message id
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE messages (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  account_id uuid NOT NULL REFERENCES accounts(id),
+  direction text NOT NULL,  -- in | out
+  kind text NOT NULL,       -- e.g. review_prompt, reply_posted, summary, owner_text, photo_in
+  body text NOT NULL,
+  media_count int NOT NULL DEFAULT 0,
+  contains_api_content boolean NOT NULL DEFAULT false,
+  status text NOT NULL DEFAULT 'logged', -- out: queued, sent or failed. in: logged
+  provider_id text,
+  email_copy_status text,   -- out only: queued | sent | failed | skipped
+  email_text text,          -- out only: a longer email body when it differs from the text
+  error text,
+  created_at timestamptz NOT NULL,
+  sent_at timestamptz,
+  redacted_at timestamptz
+);
+CREATE UNIQUE INDEX messages_provider_in ON messages (provider_id) WHERE direction = 'in' AND provider_id IS NOT NULL;
+CREATE INDEX messages_account_time ON messages (account_id, created_at DESC);
+
+CREATE TABLE api_content (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  account_id uuid NOT NULL REFERENCES accounts(id),
+  kind text NOT NULL,       -- review
+  ref text NOT NULL,        -- review resource name
+  data jsonb NOT NULL,
+  fetched_at timestamptz NOT NULL,
+  UNIQUE (account_id, kind, ref)
+);
+
+CREATE TABLE review_drafts (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  account_id uuid NOT NULL REFERENCES accounts(id),
+  review_name text NOT NULL,       -- accounts/a/locations/l/reviews/r
+  star_rating int NOT NULL,
+  draft_text text NOT NULL,
+  final_text text,
+  status text NOT NULL,            -- queued | awaiting | approved | posted | skipped | expired | failed | rejected
+  decision text,                   -- yes | edit | skip | timeout
+  reply_state text,                -- PENDING | APPROVED | REJECTED (from Google)
+  reply_state_reason text,
+  error text,
+  created_at timestamptz NOT NULL,
+  prompted_at timestamptz,
+  expires_at timestamptz,
+  decided_at timestamptz,
+  posted_at timestamptz,
+  UNIQUE (account_id, review_name)
+);
+CREATE INDEX review_drafts_status ON review_drafts (account_id, status);
+
+CREATE TABLE photos (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  account_id uuid NOT NULL REFERENCES accounts(id),
+  inbound_message_id uuid REFERENCES messages(id),
+  source_url text,
+  storage_key text,
+  content_type text,
+  bytes int,
+  width int,
+  height int,
+  owner_text text,
+  caption text,
+  media_name text,
+  post_name text,
+  post_url text,
+  status text NOT NULL,            -- received | posted | failed | rejected
+  error text,
+  created_at timestamptz NOT NULL,
+  posted_at timestamptz,
+  storage_deleted_at timestamptz
+);
+
+CREATE TABLE weekly_summaries (
+  account_id uuid NOT NULL REFERENCES accounts(id),
+  week_key text NOT NULL,          -- ISO week of the Monday it was sent, e.g. 2026-W49
+  sent_at timestamptz NOT NULL,
+  PRIMARY KEY (account_id, week_key)
+);
+
+CREATE TABLE oauth_states (
+  state text PRIMARY KEY,
+  account_id uuid REFERENCES accounts(id),
+  purpose text NOT NULL,           -- connect | login
+  created_at timestamptz NOT NULL
+);
+
+CREATE TABLE jobs (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  seq bigserial,
+  type text NOT NULL,
+  payload jsonb NOT NULL,
+  status text NOT NULL DEFAULT 'queued', -- queued | running | done | failed
+  run_at timestamptz NOT NULL,
+  attempts int NOT NULL DEFAULT 0,
+  max_attempts int NOT NULL DEFAULT 5,
+  dedupe_key text,
+  last_error text,
+  locked_at timestamptz,
+  created_at timestamptz NOT NULL,
+  finished_at timestamptz
+);
+CREATE UNIQUE INDEX jobs_dedupe ON jobs (dedupe_key) WHERE dedupe_key IS NOT NULL;
+CREATE INDEX jobs_runnable ON jobs (status, run_at, seq);
+`,
+  },
+  {
+    id: "002_hardening",
+    sql: `
+ALTER TABLE jobs ADD COLUMN lock_token text;
+ALTER TABLE accounts ADD COLUMN session_version int NOT NULL DEFAULT 0;
+ALTER TABLE accounts ADD COLUMN billing_event_at timestamptz;      -- created time of the newest Stripe event applied
+ALTER TABLE accounts ADD COLUMN google_disconnected_at timestamptz; -- refresh token stopped working
+ALTER TABLE accounts ADD COLUMN offboard_at timestamptz;           -- STOP grace period ends; START before then keeps the account
+ALTER TABLE accounts ADD COLUMN last_info_reply_at timestamptz;     -- rate limit for automatic "got it" replies
+ALTER TABLE accounts ADD COLUMN google_reconnect_texted_at timestamptz;
+ALTER TABLE review_drafts ADD COLUMN pending_edit text;            -- an edit the owner texted, waiting for YES
+ALTER TABLE review_drafts ADD COLUMN yes_confirm_asked_at timestamptz; -- a YES arrived seconds after this draft was sent; we asked again
+ALTER TABLE review_drafts ALTER COLUMN star_rating DROP NOT NULL;  -- Google data: cleared after 30 days
+ALTER TABLE oauth_states ADD COLUMN browser_hash text;             -- hash of a nonce cookie set on the browser that started the flow
+
+CREATE TABLE stripe_events (
+  id text PRIMARY KEY,
+  type text NOT NULL,
+  received_at timestamptz NOT NULL
+);
+
+CREATE TABLE rate_events (
+  bucket text NOT NULL,     -- e.g. signup:ip:1.2.3.4, outbound:<account id>
+  at timestamptz NOT NULL
+);
+CREATE INDEX rate_events_bucket ON rate_events (bucket, at);
+`,
+  },
+  {
+    id: "004_round4",
+    sql: `
+ALTER TABLE photos ADD COLUMN post_started_at timestamptz;          -- set just before createLocalPost; a retry looks for that post first
+ALTER TABLE accounts ADD COLUMN auto_reply_at timestamptz;          -- opted in to auto-replies for 4 and 5 star reviews with no text
+ALTER TABLE accounts ADD COLUMN billing_interval text NOT NULL DEFAULT 'month'; -- 'month' or 'year'
+ALTER TABLE accounts ADD COLUMN checkout_reminder_at timestamptz;   -- emailed once after an abandoned Stripe Checkout
+ALTER TABLE accounts ADD COLUMN resume_nonce text;                  -- one-time setup link from the sign-up page; cleared when used
+-- Keyed hashes of the mobile, email, Google account and profile of every account that had a trial: one trial each.
+CREATE TABLE trials_used (hash text PRIMARY KEY, account_id uuid NOT NULL, used_at timestamptz NOT NULL);
+-- One live account per Google profile, enforced by the database and not only by a check before the update.
+CREATE UNIQUE INDEX accounts_one_live_per_profile ON accounts (google_location_id) WHERE google_location_id IS NOT NULL AND status <> 'deleted';
+`,
+  },
+];
