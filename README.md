@@ -79,7 +79,15 @@ None of these exist yet. Each one unlocks one `*_MODE=live`.
 
 Off unless `CALLS_TIER_ENABLED=true`. With it off, the sign-up page offers only Pilot, the call pages and voice webhook return 404, and a Calls price arriving from Stripe is kept as Pilot so nothing is bought.
 
-With it on, sign-up offers Pilot ($24) and Pilot + Calls ($39). Once a Calls owner finishes setup we buy a local voice number in their area code and text them the setup page, which shows the forwarding code for their carrier and places a test call to check it. A forwarded missed call hears a greeting and three short prompts (name, job and address, how urgent); we transcribe the answers, summarise them and text plus email the owner. We never text or call the caller. Recordings and transcripts are deleted after 30 days. Switching plans in Stripe's portal buys or releases the number, and closing the account releases it.
+With it on, sign-up offers Pilot ($24) and Pilot + Calls ($39). Once a Calls owner finishes setup we buy a local voice number in their area code and text them the setup page, which shows the forwarding code for their carrier and places a test call to check it. A forwarded missed call hears a greeting and three short prompts (name, job and address, how urgent); we transcribe the answers, summarise them and text plus email the owner. We never text or call the caller. The greeting says the call is recorded.
+
+How calls are handled:
+
+- **Repeat callers and robodialers:** a hang-up from a number we alerted about in the last 15 minutes folds into that alert, a later one says how many times that number called today, and hang-up alerts stop at 15 an hour (they still count in the Monday summary). A caller who leaves a message always gets through. Missed-call alerts have their own daily budget (60), separate from the 40-a-day cap on other texts.
+- **Lost webhooks:** if the hangup webhook never arrives, a watchdog ends the call 10 minutes after we answered and the owner is still alerted. A failed recording (`call.recording.error`) moves the caller on to the next question.
+- **Numbers are never lost or reused:** every number is written to `voice_numbers` the moment it's bought, so a crash before it's saved reuses it instead of buying another. After a move to Pilot the number is held for 30 days, after a close for 60, because the owner's phone may still forward to it: callers hear a short notice, the owner gets the turn-off code for their carrier (and a reminder, at most weekly, if a call still arrives), and a switch back to Calls reattaches the same number. The daily purge gives numbers back once the hold ends. A number we once had is never given to another customer, even if the carrier offers it again.
+- **Retention:** after 30 days we delete recordings (ours and Telnyx's copy, which goes as soon as ours is saved), transcripts, the caller's name, job and summary, and the alert text and email that quoted them. What stays is that a call came in, from which number, and when. Deepgram is asked not to keep audio for model training (`mip_opt_out`).
+- **Switching the flag off** stops the tier, but a Calls subscriber is never moved to Pilot by it, so no number is given away.
 
 Accounts it needs on top of the Pilot list: a Telnyx Call Control application (`TELNYX_CONNECTION_ID`, webhook at `{PUBLIC_BASE_URL}/webhooks/telnyx-voice`) and a Telnyx number for test calls (`CALLS_TEST_FROM_NUMBER`), a Deepgram key (`DEEPGRAM_API_KEY`), a $39 monthly Stripe price (`STRIPE_PRICE_CALLS_MONTHLY`), and optionally a $390 yearly price (`STRIPE_PRICE_CALLS_ANNUAL`; without it Pilot + Calls is offered monthly only). Yearly is ten times monthly for both plans. Turn on the portal's plan switching between the two prices if owners should be able to change plans themselves.
 
@@ -88,6 +96,9 @@ Accounts it needs on top of the Pilot list: a Telnyx Call Control application (`
 See `.env.example` for the full list with comments. Defaults: `APPROVAL_WINDOW_HOURS=48`, `API_CONTENT_RETENTION_DAYS=30`, `SUMMARY_LOCAL_HOUR=8`, `TRIAL_DAYS=14`.
 
 ## To check once live access is granted
+
+Calls tier (marked VERIFY in `src/calls/telnyx-voice.ts`): the `call.recording.error` event name, `recording_id` on `call.recording.saved`, `DELETE /v2/recordings/{id}`, number order statuses (`pending`, `success`, `failure`), that `command_id` makes a repeated command a no-op, and Deepgram's `mip_opt_out` flag. Subscribe the Call Control application to `call.recording.error` as well as the other call events.
+
 
 - Fields marked `VERIFY` in `src/adapters/google-live.ts`, notably the 2026 review-reply moderation state, should be checked against a real response.
 - The Pub/Sub handler reads `type` and `review` (or `reviewName`) from the notification payload. Confirm the key names against a real notification.
