@@ -1,4 +1,4 @@
-import type { BillingEvent } from "../adapters/types.js";
+import type { BillingEvent, BillingInterval } from "../adapters/types.js";
 import type { AppContext } from "../context.js";
 import { isoDate, localParts, shortDate } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
@@ -12,12 +12,23 @@ const LIVE = new Set(["trialing", "active", "past_due", "unpaid", "incomplete"])
 
 /** Stripe: 14-day trial with a card on file, $24/mo Pilot plan. */
 
-export async function startCheckout(ctx: AppContext, account: Account): Promise<string> {
+/** The price in words, for texts and pages. */
+export function priceLabel(interval: string): string {
+  return interval === "year" ? "$240 a year" : "$24 a month";
+}
+
+/** Yearly billing needs its own Stripe price; mock billing always offers it. */
+export function annualOffered(ctx: AppContext): boolean {
+  return ctx.config.modes.billing === "mock" || Boolean(ctx.config.STRIPE_PRICE_PILOT_ANNUAL);
+}
+
+export async function startCheckout(ctx: AppContext, account: Account, interval: BillingInterval = "month"): Promise<string> {
   const base = ctx.config.PUBLIC_BASE_URL;
   const { url } = await ctx.adapters.billing.createCheckout({
     accountId: account.id,
     email: account.email,
     customerId: account.stripe_customer_id ?? undefined,
+    interval: interval === "year" && annualOffered(ctx) ? "year" : "month",
     successUrl: `${base}/onboarding?checkout=done`,
     cancelUrl: `${base}/onboarding?checkout=cancelled`,
     trialDays: ctx.config.TRIAL_DAYS,
@@ -77,8 +88,9 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
       if (a.stripe_subscription_id && a.stripe_subscription_id !== ev.subscriptionId && LIVE.has(a.billing_status)) return;
       if (ev.created && a.billing_event_at && ev.created.getTime() < a.billing_event_at.getTime()) return; // stale
       await ctx.db.query(
-        `UPDATE accounts SET stripe_customer_id = $2, stripe_subscription_id = $3, billing_status = $4, trial_ends_at = $5, billing_event_at = COALESCE($6, billing_event_at) WHERE id = $1`,
-        [a.id, ev.customerId, ev.subscriptionId, ev.status, ev.trialEnd, ev.created ?? null],
+        `UPDATE accounts SET stripe_customer_id = $2, stripe_subscription_id = $3, billing_status = $4, trial_ends_at = $5, billing_event_at = COALESCE($6, billing_event_at),
+           billing_interval = COALESCE($7, billing_interval) WHERE id = $1`,
+        [a.id, ev.customerId, ev.subscriptionId, ev.status, ev.trialEnd, ev.created ?? null, ev.interval ?? null],
       );
       // Back in good standing after a failed payment: drafts that queued meanwhile go out.
       if (["past_due", "unpaid", "incomplete"].includes(a.billing_status) && ["active", "trialing"].includes(ev.status) && a.sms_opt_in_at) {
@@ -113,9 +125,31 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
       });
       return;
     }
+    case "checkout_expired": {
+      // Stripe closes an unfinished Checkout after 24 hours. If the owner never came back, email once.
+      const a = await findAccount(ctx, { accountId: ev.accountId });
+      if (!a || a.status !== "pending" || a.billing_status !== "none" || a.checkout_reminder_at) return;
+      await enqueue(ctx, "billing.checkout_reminder", { accountId: a.id }, { dedupeKey: `checkout_reminder:${a.id}` });
+      return;
+    }
     case "ignored":
       return;
   }
+}
+
+/** One email after an abandoned checkout. No text: they haven't opted in to texts yet. */
+export async function sendCheckoutReminder(ctx: AppContext, accountId: string): Promise<void> {
+  const a = await getAccount(ctx, accountId);
+  if (!a || a.status !== "pending" || a.billing_status !== "none" || a.checkout_reminder_at) return;
+  await ctx.db.query(`UPDATE accounts SET checkout_reminder_at = $2 WHERE id = $1`, [a.id, ctx.clock.now()]);
+  await ctx.adapters.email.send({
+    to: a.email,
+    subject: "Profile Pilot: your setup isn't finished",
+    text:
+      `Hi ${a.owner_name.split(/\s+/)[0]},\n\nYou started setting up Profile Pilot but didn't add a card, so your 14-day free trial hasn't started and nothing has been charged.\n\n` +
+      `To pick up where you left off, sign up again at ${ctx.config.PUBLIC_BASE_URL} with the same mobile number and we'll email you a link straight back in.\n\n` +
+      `If you've changed your mind, there's nothing to do: unfinished sign-ups are deleted after 7 days.\n\nProfile Pilot`,
+  });
 }
 
 /** Day-12 text: what we did during the trial (Stripe fires trial_will_end three days before the end). */
@@ -130,6 +164,6 @@ export async function sendTrialEndingText(ctx: AppContext, accountId: string, tr
   const did = r || p ? `So far we've posted ${r} ${r === 1 ? "reply" : "replies"} and ${p} ${p === 1 ? "photo" : "photos"} for you.` : "Text a job photo any time and I'll post it.";
   await sendToOwner(ctx, a, {
     kind: "trial_ending",
-    body: `Your Profile Pilot trial ends${when}, then it's $24 a month. ${did} To cancel, reply CANCEL.`,
+    body: `Your Profile Pilot trial ends${when}, then it's ${priceLabel(a.billing_interval)}. ${did} To cancel, reply CANCEL.`,
   });
 }

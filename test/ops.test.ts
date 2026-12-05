@@ -247,7 +247,7 @@ describe("nudges", () => {
     await sendNoPostNudge(t.ctx, a.id);
     await sendNoPostNudge(t.ctx, a.id);
     await drain(t.ctx);
-    expect(textsTo(t).filter((m) => m.includes("since your last photo post"))).toHaveLength(1);
+    expect(textsTo(t).filter((m) => m.includes("hasn't had a new post"))).toHaveLength(1);
   });
 });
 

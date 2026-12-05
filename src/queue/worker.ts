@@ -1,6 +1,6 @@
 import type { AppContext } from "../context.js";
 import { offboard, purgeExpired } from "../services/offboarding.js";
-import { sendTrialEndingText } from "../services/billing.js";
+import { sendCheckoutReminder, sendTrialEndingText } from "../services/billing.js";
 import { afterOptIn, dayThreeCheckIn, dueForNoPostNudge, enableReviewNotifications, sendNoPostNudge } from "../services/onboarding.js";
 import { deliverMessage, sendEmailCopy } from "../services/messaging.js";
 import { processPhoto } from "../services/photos.js";
@@ -28,6 +28,7 @@ const handlers: { [T in JobType]: Handler<T> } = {
   "onboarding.after_opt_in": (ctx, p) => afterOptIn(ctx, p.accountId),
   "onboarding.day3": (ctx, p) => dayThreeCheckIn(ctx, p.accountId),
   "billing.trial_ending": (ctx, p) => sendTrialEndingText(ctx, p.accountId, p.trialEnd ? new Date(p.trialEnd) : null),
+  "billing.checkout_reminder": (ctx, p) => sendCheckoutReminder(ctx, p.accountId),
   "nudge.no_post": (ctx, p) => sendNoPostNudge(ctx, p.accountId),
   "account.offboard": (ctx, p) => offboard(ctx, p.accountId),
   "retention.purge": async (ctx) => {

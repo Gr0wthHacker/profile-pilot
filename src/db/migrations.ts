@@ -190,4 +190,13 @@ CREATE TABLE rate_events (
 CREATE INDEX rate_events_bucket ON rate_events (bucket, at);
 `,
   },
+  {
+    id: "004_round4",
+    sql: `
+ALTER TABLE photos ADD COLUMN post_started_at timestamptz;          -- set just before createLocalPost; a retry looks for that post first
+ALTER TABLE accounts ADD COLUMN auto_reply_at timestamptz;          -- opted in to auto-replies for 4 and 5 star reviews with no text
+ALTER TABLE accounts ADD COLUMN billing_interval text NOT NULL DEFAULT 'month'; -- 'month' or 'year'
+ALTER TABLE accounts ADD COLUMN checkout_reminder_at timestamptz;   -- emailed once after an abandoned Stripe Checkout
+`,
+  },
 ];

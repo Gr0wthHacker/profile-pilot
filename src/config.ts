@@ -60,6 +60,7 @@ const schema = z.object({
   STRIPE_SECRET_KEY: z.string().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().optional(),
   STRIPE_PRICE_PILOT_MONTHLY: z.string().optional(),
+  STRIPE_PRICE_PILOT_ANNUAL: z.string().optional(), // $240 a year; the yearly choice is offered only when this is set (always in mock mode)
   TRIAL_DAYS: z.coerce.number().int().default(14),
 
   // Behaviour

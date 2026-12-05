@@ -21,6 +21,7 @@ export type JobPayloads = {
   "onboarding.after_opt_in": { accountId: string };
   "onboarding.day3": { accountId: string };
   "billing.trial_ending": { accountId: string; trialEnd: string | null };
+  "billing.checkout_reminder": { accountId: string };
   "nudge.no_post": { accountId: string };
   "account.offboard": { accountId: string; reason: string };
   "retention.purge": Record<string, never>;

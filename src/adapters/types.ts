@@ -30,8 +30,12 @@ export type GoogleReview = {
   starRating: StarRating;
   comment: string;
   createTime: Date;
+  /** Last change by the reviewer or a reply; Google lists reviews by this, newest first. */
+  updateTime?: Date;
   reply?: { comment: string; updateTime?: Date; state?: ReplyState; policyReason?: string };
 };
+
+export type GoogleLocalPost = { name: string; summary: string; createTime: Date; searchUrl?: string };
 
 export type ReplyState = "PENDING" | "APPROVED" | "REJECTED";
 
@@ -51,13 +55,23 @@ export interface GoogleBusinessAdapter {
 
   disableNotifications(accessToken: string, accountName: string): Promise<void>;
   getReview(accessToken: string, reviewName: string): Promise<GoogleReview>;
-  listReviews(accessToken: string, accountName: string, locationId: string, pageSize?: number): Promise<{ reviews: GoogleReview[]; averageRating?: number; totalReviewCount?: number }>;
+  /** One page of reviews, newest-updated first (Google caps a page at 50). Pass nextPageToken back for the next page. */
+  listReviews(
+    accessToken: string,
+    accountName: string,
+    locationId: string,
+    pageSize?: number,
+    pageToken?: string,
+  ): Promise<{ reviews: GoogleReview[]; averageRating?: number; totalReviewCount?: number; nextPageToken?: string }>;
   updateReply(accessToken: string, reviewName: string, comment: string): Promise<{ state?: ReplyState }>;
 
   /** Add a photo to the gallery (category AT_WORK). */
   createMedia(accessToken: string, accountName: string, locationId: string, sourceUrl: string): Promise<{ name: string }>;
   /** Publish a STANDARD local post with a CALL button. */
   createLocalPost(accessToken: string, accountName: string, locationId: string, input: { summary: string; photoUrl: string }): Promise<{ name: string; searchUrl?: string }>;
+
+  /** The location's newest local posts (anyone's, not just ours), newest first. */
+  listLocalPosts(accessToken: string, accountName: string, locationId: string, pageSize?: number): Promise<GoogleLocalPost[]>;
 
   /** Daily metrics for an inclusive date range (YYYY-MM-DD). Fetched live; never stored. */
   fetchDailyMetrics(accessToken: string, locationId: string, start: string, end: string): Promise<MetricSeries>;
@@ -129,10 +143,11 @@ export interface LlmAdapter {
 
 export type BillingEvent = (
   | { type: "checkout_completed"; accountId: string; customerId: string; subscriptionId: string }
-  | { type: "subscription_updated"; accountId?: string; customerId: string; subscriptionId: string; status: string; trialEnd: Date | null }
+  | { type: "subscription_updated"; accountId?: string; customerId: string; subscriptionId: string; status: string; trialEnd: Date | null; interval?: BillingInterval }
   | { type: "subscription_deleted"; customerId: string; subscriptionId: string }
   | { type: "trial_will_end"; customerId: string; trialEnd: Date | null }
   | { type: "payment_failed"; customerId: string; subscriptionId?: string }
+  | { type: "checkout_expired"; accountId: string; customerId?: string }
   | { type: "ignored"; stripeType: string }
 ) & {
   /** Stripe's event id, for de-duplicating redeliveries. */
@@ -141,8 +156,11 @@ export type BillingEvent = (
   created?: Date;
 };
 
+/** Monthly ($24) or yearly ($240, two months free). */
+export type BillingInterval = "month" | "year";
+
 export interface BillingAdapter {
-  createCheckout(input: { accountId: string; email: string; customerId?: string; successUrl: string; cancelUrl: string; trialDays: number }): Promise<{ url: string }>;
+  createCheckout(input: { accountId: string; email: string; customerId?: string; interval: BillingInterval; successUrl: string; cancelUrl: string; trialDays: number }): Promise<{ url: string }>;
   createPortal(input: { customerId: string; returnUrl: string }): Promise<{ url: string }>;
   cancelSubscription(subscriptionId: string): Promise<void>;
   parseWebhook(rawBody: string, signature: string | undefined): BillingEvent;

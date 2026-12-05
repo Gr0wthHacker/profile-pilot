@@ -2,6 +2,7 @@ import { createRemoteJWKSet, decodeJwt, jwtVerify } from "jose";
 import type {
   DailyMetric,
   GoogleBusinessAdapter,
+  GoogleLocalPost,
   GoogleLocation,
   GoogleReview,
   GoogleTokens,
@@ -168,14 +169,27 @@ export class LiveGoogle implements GoogleBusinessAdapter {
     return toReview(await this.call<RawReview>(token, "GET", `${V4}/${reviewName}`));
   }
 
-  async listReviews(token: string, accountName: string, locationId: string, pageSize = 50) {
-    const qs = new URLSearchParams({ pageSize: String(pageSize), orderBy: "updateTime desc" });
-    const j = await this.call<{ reviews?: RawReview[]; averageRating?: number; totalReviewCount?: number }>(
+  async listReviews(token: string, accountName: string, locationId: string, pageSize = 50, pageToken?: string) {
+    const qs = new URLSearchParams({ pageSize: String(Math.min(pageSize, 50)), orderBy: "updateTime desc" });
+    if (pageToken) qs.set("pageToken", pageToken);
+    const j = await this.call<{ reviews?: RawReview[]; averageRating?: number; totalReviewCount?: number; nextPageToken?: string }>(
       token,
       "GET",
       `${V4}/${accountName}/locations/${locationId}/reviews?${qs}`,
     );
-    return { reviews: (j.reviews ?? []).map(toReview), averageRating: j.averageRating, totalReviewCount: j.totalReviewCount };
+    return { reviews: (j.reviews ?? []).map(toReview), averageRating: j.averageRating, totalReviewCount: j.totalReviewCount, nextPageToken: j.nextPageToken || undefined };
+  }
+
+  async listLocalPosts(token: string, accountName: string, locationId: string, pageSize = 10) {
+    const qs = new URLSearchParams({ pageSize: String(Math.min(pageSize, 100)) });
+    const j = await this.call<{ localPosts?: Array<{ name: string; summary?: string; createTime?: string; searchUrl?: string }> }>(
+      token,
+      "GET",
+      `${V4}/${accountName}/locations/${locationId}/localPosts?${qs}`,
+    );
+    return (j.localPosts ?? [])
+      .map((p) => ({ name: p.name, summary: p.summary ?? "", createTime: p.createTime ? new Date(p.createTime) : new Date(0), searchUrl: p.searchUrl }))
+      .sort((a, b) => b.createTime.getTime() - a.createTime.getTime());
   }
 
   async updateReply(token: string, reviewName: string, comment: string) {
@@ -239,6 +253,7 @@ type RawReview = {
   starRating?: "ONE" | "TWO" | "THREE" | "FOUR" | "FIVE" | "STAR_RATING_UNSPECIFIED";
   comment?: string;
   createTime?: string;
+  updateTime?: string;
   // VERIFY: the 2026 reply moderation fields. We accept either a top-level `state` or a nested policy object.
   reviewReply?: { comment: string; updateTime?: string; state?: string; policyViolation?: { reason?: string }; rejectionReason?: string };
 };
@@ -256,6 +271,7 @@ function toReview(r: RawReview): GoogleReview {
     starRating: STARS[r.starRating ?? ""] ?? 3,
     comment: r.comment ?? "",
     createTime: r.createTime ? new Date(r.createTime) : new Date(0),
+    updateTime: r.updateTime ? new Date(r.updateTime) : undefined,
     reply: r.reviewReply
       ? {
           comment: r.reviewReply.comment,

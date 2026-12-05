@@ -38,6 +38,7 @@ export async function createTestEnv(env: Record<string, string> = {}): Promise<T
     llm: new MockLlm(),
     billing: new MockBilling(config.PUBLIC_BASE_URL),
   };
+  mocks.google.now = () => clock.now().getTime();
   const ctx = createContext({ config, db, clock, log: silentLogger, adapters: { ...mocks, pubsub: new MockPubSubVerifier(config.PUBSUB_MOCK_TOKEN) } });
   return { ctx, clock, mocks };
 }

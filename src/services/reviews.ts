@@ -5,7 +5,7 @@ import { isTapback, isYes } from "../lib/replies.js";
 import { clip, reviewerFirstName, reviewerShortName, stripContactsAndLinks, truncateBytes } from "../lib/text.js";
 import { DAY, HOUR } from "../lib/time.js";
 import { enqueue, type Job } from "../queue/queue.js";
-import { type Account, businessName, firstName, getAccount, googleAccessToken, isServiceable, requireAccount } from "./accounts.js";
+import { type Account, businessName, firstName, getAccount, GoogleDisconnectedError, googleAccessToken, isServiceable, requireAccount, waitingOnGoogle } from "./accounts.js";
 import { sendToOwner } from "./messaging.js";
 
 /**
@@ -60,6 +60,29 @@ async function storeReview(ctx: AppContext, accountId: string, review: GoogleRev
 async function loadStoredReview(ctx: AppContext, accountId: string, reviewName: string, db: Db = ctx.db): Promise<StoredReview | null> {
   const r = await db.query<{ data: StoredReview }>(`SELECT data FROM api_content WHERE account_id = $1 AND kind = 'review' AND ref = $2`, [accountId, reviewName]);
   return r.rows[0]?.data ?? null;
+}
+
+/** Most pages we'll read in one go (50 reviews a page). Enough for any trade business's two weeks. */
+const MAX_REVIEW_PAGES = 10;
+
+/**
+ * Every review changed since `since`, across pages. Google lists by update time, newest first,
+ * so we stop at the first page that reaches back past `since`.
+ */
+export async function reviewsChangedSince(ctx: AppContext, account: Account, token: string, since: Date): Promise<{ reviews: GoogleReview[]; averageRating?: number; totalReviewCount?: number }> {
+  const out: GoogleReview[] = [];
+  let pageToken: string | undefined;
+  let averageRating: number | undefined;
+  let totalReviewCount: number | undefined;
+  for (let page = 0; page < MAX_REVIEW_PAGES; page++) {
+    const r = await ctx.adapters.google.listReviews(token, account.google_account_name!, account.google_location_id!, 50, pageToken);
+    if (page === 0) ({ averageRating, totalReviewCount } = r);
+    out.push(...r.reviews);
+    const last = r.reviews[r.reviews.length - 1];
+    if (!r.nextPageToken || !last || (last.updateTime ?? last.createTime).getTime() < since.getTime()) break;
+    pageToken = r.nextPageToken;
+  }
+  return { reviews: out, averageRating, totalReviewCount };
 }
 
 /** The owner's own last 10 replies, fetched live each time and never stored, to set the voice (the spec's tone check). */
@@ -137,7 +160,27 @@ export async function handleReviewNotification(ctx: AppContext, p: { accountId: 
   if (draft && p.notificationType === "UPDATED_REVIEW") return refreshDraft(ctx, account, draft, review, token);
 
   const created = await draftForReview(ctx, account, review, token);
-  if (created) await enqueue(ctx, "review.prompt_next", { accountId: account.id });
+  if (created) await routeNewDraft(ctx, account, created, review);
+}
+
+/** Only 4 and 5 star reviews with no written comment, and only for owners who ticked the auto-reply box. */
+export function autoReplyEligible(account: Account, review: GoogleReview): boolean {
+  return Boolean(account.auto_reply_at) && review.starRating >= 4 && !review.comment.trim();
+}
+
+/** A new draft either goes in line for the owner or, when they opted in and the review qualifies, is posted straight away. */
+async function routeNewDraft(ctx: AppContext, account: Account, draft: ReviewDraft, review: GoogleReview): Promise<void> {
+  if (autoReplyEligible(account, review) && draft.draft_text) {
+    const upd = await ctx.db.query(
+      `UPDATE review_drafts SET status = 'approved', decision = 'auto', final_text = draft_text, decided_at = $2 WHERE id = $1 AND status = 'queued'`,
+      [draft.id, ctx.clock.now()],
+    );
+    if (upd.rowCount) {
+      await enqueue(ctx, "review.post_reply", { draftId: draft.id });
+      return;
+    }
+  }
+  await enqueue(ctx, "review.prompt_next", { accountId: account.id });
 }
 
 /**
@@ -156,6 +199,12 @@ async function refreshDraft(ctx: AppContext, account: Account, draft: ReviewDraf
   }
   await storeReview(ctx, account.id, review);
   const text = await draftOrEmpty(ctx, account, review, token);
+  if (draft.status === "awaiting" && draft.pending_edit) {
+    // The owner already texted their own wording and we read it back. Keep it: they may still want it,
+    // but the review changed under them, so ask again with the new review in front of them.
+    await keepOwnerWordingAfterUpdate(ctx, account, draft, review, text);
+    return;
+  }
   const upd = await ctx.db.query<ReviewDraft>(
     `UPDATE review_drafts SET draft_text = $2, star_rating = $3, pending_edit = NULL, yes_confirm_asked_at = NULL,
        status = CASE WHEN status = 'awaiting' THEN 'queued' ELSE status END
@@ -164,6 +213,28 @@ async function refreshDraft(ctx: AppContext, account: Account, draft: ReviewDraf
   );
   // Putting an awaiting draft back in line means it is texted again with the new wording.
   if (upd.rows[0]) await enqueue(ctx, "review.prompt_next", { accountId: account.id, updated: true });
+}
+
+async function keepOwnerWordingAfterUpdate(ctx: AppContext, account: Account, draft: ReviewDraft, review: GoogleReview, newDraft: string): Promise<void> {
+  const now = ctx.clock.now();
+  const expiresAt = new Date(now.getTime() + ctx.config.APPROVAL_WINDOW_HOURS * HOUR);
+  await ctx.db.tx(async (t) => {
+    const upd = await t.query(
+      `UPDATE review_drafts SET draft_text = $2, star_rating = $3, yes_confirm_asked_at = NULL, prompted_at = $4, expires_at = $5
+       WHERE id = $1 AND status = 'awaiting' AND pending_edit IS NOT NULL RETURNING id`,
+      [draft.id, newDraft, review.starRating, now, expiresAt],
+    );
+    if (!upd.rowCount) return;
+    const who = reviewerShortName(review.reviewerName);
+    const excerpt = review.comment ? `: "${clip(stripContactsAndLinks(review.comment), 160)}"` : " (no comment, stars only)";
+    await sendToOwner(ctx, account, {
+      kind: "review_prompt",
+      body: `${capitalize(who)} updated their review, now ${review.starRating} stars${excerpt}\n\nYour reply hasn't been posted yet: "${draft.pending_edit}"\n\nReply YES to post it as is, or text a different reply.`,
+      containsApiContent: true,
+      db: t,
+    });
+    await enqueue(ctx, "review.expire", { draftId: draft.id }, { runAt: expiresAt, db: t });
+  });
 }
 
 /** If nothing is waiting on the owner, text them the oldest queued draft. The pick, the text and its expiry commit together. */
@@ -236,7 +307,11 @@ export async function handleOwnerDecision(ctx: AppContext, account: Account, tex
     if (draft.pending_edit) {
       // "No" to the read-back means "not that wording", not "skip the review".
       await ctx.db.query(`UPDATE review_drafts SET pending_edit = NULL WHERE id = $1`, [draft.id]);
-      await sendToOwner(ctx, account, { kind: "info", body: "OK, I won't post that. Reply YES for the original draft, SKIP to skip the review, or text a different reply." });
+      // Spell the draft out: it may have been rewritten since they saw it (the reviewer edited their review).
+      const body = draft.draft_text
+        ? `OK, I won't post that. Reply YES to post this draft instead: "${draft.draft_text}"\n\nOr reply SKIP to skip the review, or text a different reply.`
+        : "OK, I won't post that. Text a different reply, or reply SKIP to skip the review.";
+      await sendToOwner(ctx, account, { kind: "info", body, containsApiContent: Boolean(draft.draft_text) });
       return true;
     }
     await ctx.db.query(`UPDATE review_drafts SET status = 'skipped', decision = 'skip', decided_at = $2 WHERE id = $1 AND status = 'awaiting'`, [draft.id, now]);
@@ -319,6 +394,8 @@ export async function postReply(ctx: AppContext, draftId: string, job: Job): Pro
   // 'posting' means an earlier attempt may have reached Google before the worker died.
   if (!draft || !["approved", "posting"].includes(draft.status) || !draft.final_text) return;
   const account = await requireAccount(ctx, draft.account_id);
+  // Lost Google access after the owner approved: keep the approval and post once they reconnect.
+  if (waitingOnGoogle(account)) throw new GoogleDisconnectedError();
   if (!isServiceable(account)) {
     await ctx.db.query(`UPDATE review_drafts SET status = 'failed', error = 'account not active' WHERE id = $1`, [draftId]);
     return;
@@ -357,14 +434,18 @@ export async function postReply(ctx: AppContext, draftId: string, job: Job): Pro
     );
     if (!upd.rowCount) return; // another attempt already finished it
   } catch (e) {
-    if (job.attempts < job.max_attempts) throw e; // let the queue retry
+    if (job.attempts < job.max_attempts || e instanceof GoogleDisconnectedError) throw e; // retry, or wait for a reconnect
     await ctx.db.query(`UPDATE review_drafts SET status = 'failed', error = $2 WHERE id = $1`, [draftId, (e as Error).message.slice(0, 500)]);
     await sendToOwner(ctx, account, { kind: "reply_failed", body: `I couldn't post your reply to ${who}'s review because Google kept returning an error. You can reply to it in the Google Maps app instead.` });
     await enqueue(ctx, "review.prompt_next", { accountId: account.id });
     return;
   }
   // Google policy: tell the owner about every change we make, in its own notice.
-  await sendToOwner(ctx, account, { kind: "reply_posted", body: `Posted your reply to ${who}'s review on Google.`, containsApiContent: who !== "the customer" });
+  const body =
+    draft.decision === "auto"
+      ? `Auto-reply: posted "${draft.final_text}" on ${who}'s ${draft.star_rating ?? 5}-star review (stars only, no comment). Text AUTO OFF to stop auto-replies.`
+      : `Posted your reply to ${who}'s review on Google.`;
+  await sendToOwner(ctx, account, { kind: "reply_posted", body, containsApiContent: true });
   await enqueue(ctx, "review.check_state", { draftId, attempt: 1 }, { runAt: new Date(ctx.clock.now().getTime() + 15 * 60_000) });
   await enqueue(ctx, "review.prompt_next", { accountId: account.id });
 }
@@ -415,13 +496,15 @@ export async function reconcileReviews(ctx: AppContext, accountId: string): Prom
   const now = ctx.clock.now();
   const since = Math.max(account.consent_at.getTime(), now.getTime() - RECONCILE_LOOKBACK_DAYS * DAY);
   const token = await googleAccessToken(ctx, account);
-  const { reviews } = await ctx.adapters.google.listReviews(token, account.google_account_name!, account.google_location_id!, 50);
+  const { reviews } = await reviewsChangedSince(ctx, account, token, new Date(since));
   let created = 0;
   for (const review of reviews) {
     if (review.reply || review.createTime.getTime() < since) continue;
-    if (await draftForReview(ctx, account, review, token)) created++;
+    const draft = await draftForReview(ctx, account, review, token);
+    if (!draft) continue;
+    created++;
+    await routeNewDraft(ctx, account, draft, review);
   }
-  if (created) await enqueue(ctx, "review.prompt_next", { accountId });
   return created;
 }
 

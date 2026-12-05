@@ -37,6 +37,9 @@ export type Account = {
   google_reconnect_texted_at: Date | null;
   offboard_at: Date | null;
   last_info_reply_at: Date | null;
+  auto_reply_at: Date | null;
+  billing_interval: string;
+  checkout_reminder_at: Date | null;
 };
 
 export class ValidationError extends Error {}
@@ -106,6 +109,11 @@ export function isServiceable(a: Account): boolean {
     a.google_disconnected_at === null &&
     ["trialing", "active", "past_due"].includes(a.billing_status)
   );
+}
+
+/** Everything but the Google connection is in order: work should wait for a reconnect, not be dropped. */
+export function waitingOnGoogle(a: Account): boolean {
+  return !isServiceable(a) && isServiceable({ ...a, google_disconnected_at: null, google_refresh_token_enc: a.google_refresh_token_enc ?? "pending-reconnect" });
 }
 
 /** A fresh Google access token for the account, refreshing (and re-encrypting) when needed. */

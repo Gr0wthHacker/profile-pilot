@@ -23,6 +23,6 @@ export function buildAdapters(c: Config): Adapters {
         ? new S3Storage(c.S3_BUCKET!, { region: c.S3_REGION, endpoint: c.S3_ENDPOINT, accessKeyId: c.S3_ACCESS_KEY_ID!, secretAccessKey: c.S3_SECRET_ACCESS_KEY! })
         : new MockStorage(),
     llm: m.llm === "live" ? new AnthropicLlm(c.ANTHROPIC_API_KEY!, c.LLM_MODEL) : new MockLlm(),
-    billing: m.billing === "live" ? new StripeBilling(c.STRIPE_SECRET_KEY!, c.STRIPE_WEBHOOK_SECRET!, c.STRIPE_PRICE_PILOT_MONTHLY!) : new MockBilling(c.PUBLIC_BASE_URL),
+    billing: m.billing === "live" ? new StripeBilling(c.STRIPE_SECRET_KEY!, c.STRIPE_WEBHOOK_SECRET!, { pilotMonthly: c.STRIPE_PRICE_PILOT_MONTHLY!, pilotAnnual: c.STRIPE_PRICE_PILOT_ANNUAL }) : new MockBilling(c.PUBLIC_BASE_URL),
   };
 }

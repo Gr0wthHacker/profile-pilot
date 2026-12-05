@@ -7,7 +7,7 @@ import { type Account, findByMobile, isServiceable, recordConsent } from "./acco
 import { logInbound, sendToOwner } from "./messaging.js";
 import { hitRateLimit } from "./ratelimit.js";
 import { requestCancellation, scheduleCancellation, undoScheduledCancellation } from "./offboarding.js";
-import { handleOptIn, OPT_IN_TEXT, sendOptInPrompt } from "./onboarding.js";
+import { AUTO_REPLY_TEXT, handleOptIn, OPT_IN_TEXT, sendOptInPrompt } from "./onboarding.js";
 import { receivePhoto } from "./photos.js";
 import { enqueue } from "../queue/queue.js";
 import { handleOwnerDecision, yesAfterExpiry } from "./reviews.js";
@@ -94,6 +94,11 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
     return "awaiting_opt_in";
   }
 
+  if (keyword === "AUTOOFF" || keyword === "AUTOON") {
+    await setAutoReply(ctx, account, keyword === "AUTOON", messageId);
+    return "other";
+  }
+
   if (!isServiceable(account)) {
     if (await mayAutoReply(ctx, account)) {
       const body = account.google_disconnected_at
@@ -120,6 +125,18 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
     });
   }
   return "other";
+}
+
+/** AUTO ON / AUTO OFF: the auto-reply choice from the consent screen, changed by text. */
+async function setAutoReply(ctx: AppContext, account: Account, on: boolean, messageId: string | null): Promise<void> {
+  await recordConsent(ctx, account.id, "auto_reply", on, AUTO_REPLY_TEXT, messageId ? `message:${messageId}` : "sms");
+  await ctx.db.query(`UPDATE accounts SET auto_reply_at = $2 WHERE id = $1`, [account.id, on ? ctx.clock.now() : null]);
+  await sendToOwner(ctx, account, {
+    kind: "info",
+    body: on
+      ? "Auto-replies are on: 4 and 5 star reviews with no written comment get a short thank-you straight away, and I'll text you what was posted. Everything else still waits for your YES. Text AUTO OFF to stop."
+      : "Auto-replies are off. Every review reply will wait for your YES. Text AUTO ON to turn them back on.",
+  });
 }
 
 /** Automatic "got it" style replies go out at most once a day, so a chatty owner (or a loop with another bot) isn't answered every time. */

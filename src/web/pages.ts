@@ -5,10 +5,10 @@ import { formatUsPhone, normalizeUsPhone } from "../lib/phone.js";
 import { localParts, localTime, shortDate } from "../lib/time.js";
 import { type Account, createAccount, findByMobile, getAccount, ValidationError } from "../services/accounts.js";
 import { hitRateLimit } from "../services/ratelimit.js";
-import { handleBillingEvent, startCheckout } from "../services/billing.js";
+import { annualOffered, handleBillingEvent, priceLabel, startCheckout } from "../services/billing.js";
 import { maskPhone } from "../services/messaging.js";
 import { requestCancellation } from "../services/offboarding.js";
-import { CONSENT_TEXT, connectGoogle, FREE_NOTICE, giveConsent, listLocationsFor, onboardingStep, selectLocation, sendOptInPrompt, UserFacingError } from "../services/onboarding.js";
+import { AUTO_REPLY_TEXT, CONSENT_TEXT, connectGoogle, FREE_NOTICE, giveConsent, listLocationsFor, onboardingStep, selectLocation, sendOptInPrompt, UserFacingError } from "../services/onboarding.js";
 import {
   checkCsrf,
   checkFormToken,
@@ -135,9 +135,10 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
           reply,
           page(
             "Start your trial",
-            html`<h1>Start your free trial</h1><div class="card"><p>14 days free, then $24 a month. You won't be charged today.</p>
+            html`<h1>Start your free trial</h1><div class="card"><p>14 days free, then ${annualOffered(ctx) ? "$24 a month, or $240 a year (two months free)" : "$24 a month"}. You won't be charged today, and you can cancel any time by texting CANCEL.</p>
 ${q.checkout === "cancelled" ? html`<p class="error">Checkout was cancelled. You can try again.</p>` : ""}
-<a class="btn" href="/onboarding/billing">Add card and start trial</a></div>`,
+<a class="btn" href="/onboarding/billing">Start trial, then $24 a month</a>
+${annualOffered(ctx) ? html`<p><a class="btn btn-quiet" href="/onboarding/billing?interval=year">Start trial, then $240 a year</a></p>` : ""}</div>`,
           ),
         );
       case "google":
@@ -181,7 +182,8 @@ ${q.error ? html`<p class="error" role="alert">${q.error === "limit" ? "You've a
     if (!a) return reply.redirect("/");
     // One subscription per account: once checkout has completed, card changes go through the billing portal.
     if (a.billing_status !== "none") return reply.redirect("/onboarding");
-    return reply.redirect(await startCheckout(ctx, a));
+    const interval = (req.query as Body).interval === "year" ? "year" : "month";
+    return reply.redirect(await startCheckout(ctx, a, interval));
   });
 
   // ---------- Google OAuth ----------
@@ -315,6 +317,7 @@ ${locations.map(
 ${error ? html`<p class="error">${error}</p>` : ""}
 <p>Profile: <strong>${a.google_location_title ?? ""}</strong></p>
 <label class="check"><input type="checkbox" name="consent" value="yes" required> <span>${CONSENT_TEXT}</span></label>
+<label class="check"><input type="checkbox" name="auto_reply" value="yes"> <span>${AUTO_REPLY_TEXT} <em>(Optional.)</em></span></label>
 <p class="muted">${FREE_NOTICE}</p>
 <p class="muted">After each post or reply we text you to confirm what changed.</p>
 <button type="submit">Agree and continue</button></form>`,
@@ -326,7 +329,7 @@ ${error ? html`<p class="error">${error}</p>` : ""}
     const b = req.body as Body;
     if (!a || !csrfOk(a, b.csrf)) return reply.redirect("/");
     if (b.consent !== "yes") return send(reply, consentPage(a, "Please tick the box to continue."), 400);
-    await giveConsent(ctx, a.id, `ip:${req.ip}`);
+    await giveConsent(ctx, a.id, `ip:${req.ip}`, { autoReply: b.auto_reply === "yes" });
     return reply.redirect("/onboarding");
   });
 
@@ -371,7 +374,7 @@ ${error ? html`<p class="error">${error}</p>` : ""}
       case "trialing":
         return a.trial_ends_at ? `Free trial until ${day(a.trial_ends_at)}` : "Free trial";
       case "active":
-        return "Pilot, $24 a month";
+        return `Pilot, ${priceLabel(a.billing_interval)}`;
       case "past_due":
       case "unpaid":
         return "Payment overdue";
@@ -491,7 +494,7 @@ ${photos.rows.length ? html`<h2>Photos posted</h2><div class="card"><ul class="l
       if (a.billing_status !== "none") return reply.redirect("/onboarding");
       const trialEnd = new Date(ctx.clock.now().getTime() + ctx.config.TRIAL_DAYS * 86400_000);
       await handleBillingEvent(ctx, { type: "checkout_completed", accountId, customerId: `cus_mock_${a.id.slice(0, 8)}`, subscriptionId: `sub_mock_${a.id.slice(0, 8)}` });
-      await handleBillingEvent(ctx, { type: "subscription_updated", accountId, customerId: `cus_mock_${a.id.slice(0, 8)}`, subscriptionId: `sub_mock_${a.id.slice(0, 8)}`, status: "trialing", trialEnd });
+      await handleBillingEvent(ctx, { type: "subscription_updated", accountId, customerId: `cus_mock_${a.id.slice(0, 8)}`, subscriptionId: `sub_mock_${a.id.slice(0, 8)}`, status: "trialing", trialEnd, interval: (req.query as Body).interval === "year" ? "year" : "month" });
       return reply.redirect("/onboarding?checkout=done");
     });
   }
