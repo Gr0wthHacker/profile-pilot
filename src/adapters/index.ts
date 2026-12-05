@@ -28,6 +28,13 @@ export function buildAdapters(c: Config): Adapters {
     llm: m.llm === "live" ? new AnthropicLlm(c.ANTHROPIC_API_KEY!, c.LLM_MODEL) : new MockLlm(),
     voice: c.CALLS_TIER_ENABLED && m.voice === "live" ? new TelnyxVoice(c.TELNYX_API_KEY!, c.TELNYX_PUBLIC_KEY!, c.TELNYX_CONNECTION_ID!) : new MockVoice(),
     transcriber: c.CALLS_TIER_ENABLED && m.transcribe === "live" ? new DeepgramTranscriber(c.DEEPGRAM_API_KEY!) : new MockTranscriber(),
-    billing: m.billing === "live" ? new StripeBilling(c.STRIPE_SECRET_KEY!, c.STRIPE_WEBHOOK_SECRET!, { pilotMonthly: c.STRIPE_PRICE_PILOT_MONTHLY!, pilotAnnual: c.STRIPE_PRICE_PILOT_ANNUAL, callsMonthly: c.CALLS_TIER_ENABLED ? c.STRIPE_PRICE_CALLS_MONTHLY : undefined, callsAnnual: c.CALLS_TIER_ENABLED ? c.STRIPE_PRICE_CALLS_ANNUAL : undefined }) : new MockBilling(c.PUBLIC_BASE_URL),
+    billing: m.billing === "live"
+      ? new StripeBilling(c.STRIPE_SECRET_KEY!, c.STRIPE_WEBHOOK_SECRET!, {
+          pilotMonthly: c.STRIPE_PRICE_PILOT_MONTHLY!,
+          pilotAnnual: c.STRIPE_PRICE_PILOT_ANNUAL,
+          callsMonthly: c.CALLS_TIER_ENABLED ? c.STRIPE_PRICE_CALLS_MONTHLY : undefined,
+          callsAnnual: c.CALLS_TIER_ENABLED ? c.STRIPE_PRICE_CALLS_ANNUAL : undefined,
+        })
+      : new MockBilling(c.PUBLIC_BASE_URL),
   };
 }

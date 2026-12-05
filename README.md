@@ -81,7 +81,7 @@ Off unless `CALLS_TIER_ENABLED=true`. With it off, the sign-up page offers only 
 
 With it on, sign-up offers Pilot ($24) and Pilot + Calls ($39). Once a Calls owner finishes setup we buy a local voice number in their area code and text them the setup page, which shows the forwarding code for their carrier and places a test call to check it. A forwarded missed call hears a greeting and three short prompts (name, job and address, how urgent); we transcribe the answers, summarise them and text plus email the owner. We never text or call the caller. Recordings and transcripts are deleted after 30 days. Switching plans in Stripe's portal buys or releases the number, and closing the account releases it.
 
-Accounts it needs on top of the Pilot list: a Telnyx Call Control application (`TELNYX_CONNECTION_ID`, webhook at `{PUBLIC_BASE_URL}/webhooks/telnyx-voice`) and a Telnyx number for test calls (`CALLS_TEST_FROM_NUMBER`), a Deepgram key (`DEEPGRAM_API_KEY`), and a $39 Stripe price (`STRIPE_PRICE_CALLS_MONTHLY`). Turn on the portal's plan switching between the two prices if owners should be able to change plans themselves.
+Accounts it needs on top of the Pilot list: a Telnyx Call Control application (`TELNYX_CONNECTION_ID`, webhook at `{PUBLIC_BASE_URL}/webhooks/telnyx-voice`) and a Telnyx number for test calls (`CALLS_TEST_FROM_NUMBER`), a Deepgram key (`DEEPGRAM_API_KEY`), a $39 monthly Stripe price (`STRIPE_PRICE_CALLS_MONTHLY`), and optionally a $390 yearly price (`STRIPE_PRICE_CALLS_ANNUAL`; without it Pilot + Calls is offered monthly only). Yearly is ten times monthly for both plans. Turn on the portal's plan switching between the two prices if owners should be able to change plans themselves.
 
 ## Environment variables
 

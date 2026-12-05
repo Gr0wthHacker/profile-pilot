@@ -163,12 +163,12 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
             ctx.config.CALLS_TIER_ENABLED
               ? html`<h1>Start your free trial</h1><div class="card"><p>14 days free on either plan. You won't be charged today, and you can cancel any time by texting CANCEL.</p>
 ${q.checkout === "cancelled" ? html`<p class="error">Checkout was cancelled. You can try again.</p>` : ""}
-<h2>Pilot, $24 a month</h2><p>Review replies you approve by text, photo posts, and a Monday report.</p>
-<a class="btn" href="/onboarding/billing?plan=pilot">Start Pilot trial</a>
-${annualOffered(ctx, "pilot") ? html`<p><a class="btn btn-quiet" href="/onboarding/billing?plan=pilot&amp;interval=year">Or Pilot at $240 a year (two months free)</a></p>` : ""}
-<h2>Pilot + Calls, $39 a month</h2><p>Everything in Pilot, plus missed calls caught by your own Profile Pilot number and texted to you with the caller's name, the job and how urgent it is.</p>
-<a class="btn" href="/onboarding/billing?plan=calls">Start Pilot + Calls trial</a>
-${annualOffered(ctx, "calls") ? html`<p><a class="btn btn-quiet" href="/onboarding/billing?plan=calls&amp;interval=year">Or Pilot + Calls at $390 a year (two months free)</a></p>` : ""}</div>`
+<h2>Pilot, ${annualOffered(ctx) ? "$24 a month or $240 a year" : "$24 a month"}</h2><p>Review replies you approve by text, photo posts, and a Monday report.</p>
+<a class="btn" href="/onboarding/billing?plan=pilot">Start Pilot trial, then $24 a month</a>
+${annualOffered(ctx) ? html`<p><a class="btn btn-quiet" href="/onboarding/billing?plan=pilot&interval=year">Start Pilot trial, then $240 a year</a></p>` : ""}
+<h2>Pilot + Calls, ${annualOffered(ctx, "calls") ? "$39 a month or $390 a year" : "$39 a month"}</h2><p>Everything in Pilot, plus missed calls caught by your own Profile Pilot number and texted to you with the caller's name, the job and how urgent it is.</p>
+<a class="btn" href="/onboarding/billing?plan=calls">Start Pilot + Calls trial, then $39 a month</a>
+${annualOffered(ctx, "calls") ? html`<p><a class="btn btn-quiet" href="/onboarding/billing?plan=calls&interval=year">Start Pilot + Calls trial, then $390 a year</a></p>` : ""}</div>`
               : html`<h1>Start your free trial</h1><div class="card"><p>14 days free, then ${annualOffered(ctx) ? "$24 a month, or $240 a year (two months free)" : "$24 a month"}. You won't be charged today, and you can cancel any time by texting CANCEL.</p>
 ${q.checkout === "cancelled" ? html`<p class="error">Checkout was cancelled. You can try again.</p>` : ""}
 <a class="btn" href="/onboarding/billing">Start trial, then $24 a month</a>

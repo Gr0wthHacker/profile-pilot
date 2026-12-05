@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { handleVoiceEvent, provisionNumber, startForwardingTest } from "../src/calls/service.js";
 import type { VoiceEvent } from "../src/calls/types.js";
-import { handleBillingEvent } from "../src/services/billing.js";
+import { handleBillingEvent, priceLabel, sendTrialEndingText, startCheckout } from "../src/services/billing.js";
 import { requestCancellation } from "../src/services/offboarding.js";
 import { createActiveAccount, createTestEnv, drain, lastText, type TestEnv, textsTo } from "./helpers.js";
 
@@ -229,5 +229,54 @@ describe("Calls tier: audit fixes", () => {
     await enqueue(t.ctx, "calls.provision", { accountId: a.id });
     await runJobs(t, 3600_000, 8);
     expect(t.mocks.alerts.sent.some((s) => s.title.includes("calls.provision"))).toBe(true);
+  });
+});
+
+describe("Calls tier with yearly billing", () => {
+  it("both plans can check out monthly or yearly", async () => {
+    const t = await createTestEnv(env);
+    const a = await createActiveAccount(t);
+    await startCheckout(t.ctx, a, "pilot", "year");
+    await startCheckout(t.ctx, a, "calls", "year");
+    await startCheckout(t.ctx, a, "calls");
+    expect(t.mocks.billing.checkouts.map((c) => `${c.plan}/${c.interval}`)).toEqual(["pilot/year", "calls/year", "calls/month"]);
+  });
+
+  it("with the tier off, a Calls request checks out as Pilot and keeps the yearly choice", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    await startCheckout(t.ctx, a, "calls", "year");
+    expect(t.mocks.billing.checkouts.map((c) => `${c.plan}/${c.interval}`)).toEqual(["pilot/year"]);
+  });
+
+  it("price words: yearly is ten times monthly", () => {
+    expect(priceLabel("year", "calls")).toBe("$390 a year");
+    expect(priceLabel("month", "calls")).toBe("$39 a month");
+    expect(priceLabel("year")).toBe("$240 a year");
+    expect(priceLabel("month")).toBe("$24 a month");
+  });
+
+  it("the trial-ending text quotes the plan's own price", async () => {
+    const t = await createTestEnv(env);
+    const a = await createActiveAccount(t);
+    await t.ctx.db.query(`UPDATE accounts SET plan = 'calls', billing_interval = 'month' WHERE id = $1`, [a.id]);
+    await sendTrialEndingText(t.ctx, a.id, null);
+    await drain(t.ctx);
+    expect(lastText(t)).toContain("$39 a month");
+
+    const t2 = await createTestEnv(env);
+    const b = await createActiveAccount(t2);
+    await t2.ctx.db.query(`UPDATE accounts SET billing_interval = 'year' WHERE id = $1`, [b.id]);
+    await sendTrialEndingText(t2.ctx, b.id, null);
+    await drain(t2.ctx);
+    expect(lastText(t2)).toContain("$240 a year");
+  });
+
+  it("a portal switch to the Calls price sets the plan, and the interval comes from the price", async () => {
+    const t = await createTestEnv(env);
+    const a = await createActiveAccount(t);
+    await handleBillingEvent(t.ctx, { type: "subscription_updated", accountId: a.id, customerId: "cus_1", subscriptionId: "sub_1", status: "active", trialEnd: null, plan: "calls", interval: "month" });
+    const r = await t.ctx.db.query<{ plan: string; billing_interval: string }>(`SELECT plan, billing_interval FROM accounts WHERE id = $1`, [a.id]);
+    expect(r.rows[0]).toEqual({ plan: "calls", billing_interval: "month" });
   });
 });
