@@ -1,6 +1,7 @@
 import type { DailyMetric, MetricSeries } from "../adapters/types.js";
 import { missedCallsBetween } from "../calls/service.js";
 import type { AppContext } from "../context.js";
+import { reviewsChangedSince } from "./reviews.js";
 import { addDays, compareDate, isoDate, isoWeekKey, type LocalDate, localParts, shortDate } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
 import { type Account, getAccount, googleAccessToken, isServiceable } from "./accounts.js";
@@ -64,7 +65,8 @@ export async function computeWeek(ctx: AppContext, account: Account, token: stri
   const today = { year: lp.year, month: lp.month, day: lp.day };
   const w = summaryWindow(today);
   const series = await ctx.adapters.google.fetchDailyMetrics(token, account.google_location_id!, isoDate(w.previous.start), isoDate(w.current.end));
-  const { reviews, averageRating, totalReviewCount } = await ctx.adapters.google.listReviews(token, account.google_account_name!, account.google_location_id!, 50);
+  // A review created in the window was last updated in it or later, so this reaches all of them.
+  const { reviews, averageRating, totalReviewCount } = await reviewsChangedSince(ctx, account, token, new Date(now.getTime() - 10 * 24 * 3600_000));
   const newReviews = reviews.filter((r) => {
     const p = localParts(r.createTime, account.timezone);
     const d = { year: p.year, month: p.month, day: p.day };

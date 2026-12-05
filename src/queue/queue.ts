@@ -21,6 +21,7 @@ export type JobPayloads = {
   "onboarding.after_opt_in": { accountId: string };
   "onboarding.day3": { accountId: string };
   "billing.trial_ending": { accountId: string; trialEnd: string | null };
+  "billing.checkout_reminder": { accountId: string };
   "nudge.no_post": { accountId: string };
   "account.offboard": { accountId: string; reason: string };
   "retention.purge": Record<string, never>;
@@ -43,7 +44,8 @@ export type Job<T extends JobType = JobType> = {
   lock_token: string;
 };
 
-export type EnqueueOptions = { runAt?: Date; dedupeKey?: string; maxAttempts?: number; db?: Db };
+/** reviveFailed: false leaves a failed job with the same key failed (a once-a-day job enqueued every tick must not retry forever). */
+export type EnqueueOptions = { runAt?: Date; dedupeKey?: string; maxAttempts?: number; db?: Db; reviveFailed?: boolean };
 
 /**
  * Enqueue a job. With a dedupe key, a second enqueue of the same key is a no-op while the first
@@ -58,9 +60,9 @@ export async function enqueue<T extends JobType>(ctx: AppContext, type: T, paylo
      VALUES ($1, $2::jsonb, $3, $4, $5, $6)
      ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO UPDATE
        SET status = 'queued', attempts = 0, run_at = EXCLUDED.run_at, payload = EXCLUDED.payload, last_error = NULL, finished_at = NULL, locked_at = NULL, lock_token = NULL
-       WHERE jobs.status = 'failed'
+       WHERE jobs.status = 'failed' AND $7::boolean
      RETURNING id`,
-    [type, JSON.stringify(payload), opts.runAt ?? now, opts.dedupeKey ?? null, opts.maxAttempts ?? 5, now],
+    [type, JSON.stringify(payload), opts.runAt ?? now, opts.dedupeKey ?? null, opts.maxAttempts ?? 5, now, opts.reviveFailed ?? true],
   );
   return r.rows[0]?.id ?? null;
 }

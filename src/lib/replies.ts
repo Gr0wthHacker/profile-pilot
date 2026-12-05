@@ -35,5 +35,21 @@ export function isStopPhrase(text: string): boolean {
   if (!t) return false;
   if (/\bunsubscribe\b|\bstop (?:texting|messaging|sending)\b|\bopt (?:me )?out\b/.test(t)) return true;
   const words = t.split(" ");
-  return words.length <= 4 && (words[0] === "stop" || words[0] === "stopall");
+  if (words.length > 4 || (words[0] !== "stop" && words[0] !== "stopall")) return false;
+  // "Stop please", "stop it now". Not an owner's own reply like "Stop by anytime!".
+  return words.slice(1).every((w) => STOP_FILLER.has(w));
+}
+
+const STOP_FILLER = new Set(["please", "pls", "plz", "now", "it", "all", "this", "that", "these", "texts", "texting", "messages", "me", "thanks", "thank", "you", "already"]);
+
+const norm = (text: string) => text.trim().toLowerCase().replace(EMOJI, " ").replace(/[’]/g, "'").replace(/[.!,]+/g, " ").replace(/\s+/g, " ").trim();
+
+/** Skip the review altogether: "skip", "Skip it", "no thanks", "don't post it", "pass". */
+export function isSkip(text: string): boolean {
+  return /^(?:skip|skip (?:it|this|this one|that one)|pass|no thanks|no thank you|nah skip|no skip|ignore|ignore it|don'?t post|don'?t post it|do not post|do not post it|don'?t reply|no reply)(?: please| pls| thanks)?$/.test(norm(text));
+}
+
+/** A bare no: declines the wording just read back, or skips when nothing was read back. */
+export function isNo(text: string): boolean {
+  return /^(?:no|n|nope|nah|no way)$/.test(norm(text));
 }

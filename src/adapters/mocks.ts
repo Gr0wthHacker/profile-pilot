@@ -5,11 +5,13 @@ import type {
   BillingAdapter,
   Plan,
   BillingEvent,
+  BillingInterval,
   CaptionInput,
   DailyMetric,
   DraftInput,
   EmailAdapter,
   GoogleBusinessAdapter,
+  GoogleLocalPost,
   GoogleLocation,
   GoogleReview,
   GoogleTokens,
@@ -34,7 +36,7 @@ export class MockGoogle implements GoogleBusinessAdapter {
   reviews = new Map<string, GoogleReview>();
   replies: Array<{ reviewName: string; comment: string }> = [];
   media: Array<{ locationId: string; sourceUrl: string }> = [];
-  posts: Array<{ locationId: string; summary: string; photoUrl: string }> = [];
+  posts: Array<{ locationId: string; summary: string; photoUrl: string; createTime: Date }> = [];
   notificationsEnabledFor: string[] = [];
   revoked: string[] = [];
   /** What `getReview` reports as the reply state after a reply is posted. */
@@ -44,6 +46,8 @@ export class MockGoogle implements GoogleBusinessAdapter {
   identity = { sub: "google-sub-1", email: "owner@example.com" };
   failNextReply = false;
   grantedScope = "openid email https://www.googleapis.com/auth/business.manage";
+  /** Clock for timestamps Google would set; tests point it at their ManualClock. */
+  now: () => number = () => Date.now();
 
   authUrl({ state, redirectUri }: { state: string; redirectUri: string }): string {
     return `${redirectUri}?code=mock-code&state=${encodeURIComponent(state)}`;
@@ -81,11 +85,30 @@ export class MockGoogle implements GoogleBusinessAdapter {
     if (!r) throw Object.assign(new Error(`Review not found: ${reviewName}`), { status: 404 });
     return structuredClone(r);
   }
-  async listReviews(_t: string, accountName: string, locationId: string) {
+  /** Like Google, pages of at most 50. The page token is just the offset. */
+  listReviewsCalls = 0;
+  async listReviews(_t: string, accountName: string, locationId: string, pageSize = 50, pageToken?: string) {
+    this.listReviewsCalls++;
     const prefix = `${accountName}/locations/${locationId}/reviews/`;
-    const reviews = [...this.reviews.values()].filter((r) => r.name.startsWith(prefix)).sort((a, b) => b.createTime.getTime() - a.createTime.getTime());
-    const avg = reviews.length ? reviews.reduce((s, r) => s + r.starRating, 0) / reviews.length : undefined;
-    return { reviews: structuredClone(reviews), averageRating: avg, totalReviewCount: reviews.length };
+    const at = (r: GoogleReview) => (r.updateTime ?? r.createTime).getTime();
+    const all = [...this.reviews.values()].filter((r) => r.name.startsWith(prefix)).sort((a, b) => at(b) - at(a));
+    const avg = all.length ? all.reduce((s, r) => s + r.starRating, 0) / all.length : undefined;
+    const start = pageToken ? Number(pageToken) : 0;
+    const size = Math.min(pageSize, 50);
+    const reviews = all.slice(start, start + size);
+    const nextPageToken = start + size < all.length ? String(start + size) : undefined;
+    return { reviews: structuredClone(reviews), averageRating: avg, totalReviewCount: all.length, nextPageToken };
+  }
+  /** Posts the owner made themselves in Google's own app. */
+  externalPosts: GoogleLocalPost[] = [];
+  /** Set to make the next createLocalPost reach Google but lose the response (worker died). */
+  loseNextPostResponse = false;
+  async listLocalPosts(_t: string, _a: string, locationId: string) {
+    const ours = this.posts
+      .map((p, i) => ({ ...p, i }))
+      .filter((p) => p.locationId === locationId)
+      .map((p) => ({ name: `localPosts/${p.i + 1}`, summary: p.summary, createTime: p.createTime, searchUrl: `https://local.google.com/place?post=${p.i + 1}` }));
+    return [...ours, ...this.externalPosts].sort((a, b) => b.createTime.getTime() - a.createTime.getTime());
   }
   async updateReply(_t: string, reviewName: string, comment: string) {
     if (this.failNextReply) {
@@ -103,7 +126,11 @@ export class MockGoogle implements GoogleBusinessAdapter {
     return { name: `media/${this.media.length}` };
   }
   async createLocalPost(_t: string, _a: string, locationId: string, input: { summary: string; photoUrl: string }) {
-    this.posts.push({ locationId, ...input });
+    this.posts.push({ locationId, ...input, createTime: new Date(this.now()) });
+    if (this.loseNextPostResponse) {
+      this.loseNextPostResponse = false;
+      throw new Error("socket hang up");
+    }
     return { name: `localPosts/${this.posts.length}`, searchUrl: `https://local.google.com/place?post=${this.posts.length}` };
   }
   async fetchDailyMetrics(_t: string, _l: string, start: string, end: string): Promise<MetricSeries> {
@@ -201,13 +228,13 @@ export class MockLlm implements LlmAdapter {
 }
 
 export class MockBilling implements BillingAdapter {
-  checkouts: Array<{ accountId: string; email: string; plan: Plan }> = [];
+  checkouts: Array<{ accountId: string; email: string; plan: Plan; interval: BillingInterval }> = [];
   cancelled: string[] = [];
   constructor(private baseUrl: string) {}
-  async createCheckout(input: { accountId: string; email: string; plan: Plan; successUrl: string }) {
-    this.checkouts.push({ accountId: input.accountId, email: input.email, plan: input.plan });
+  async createCheckout(input: { accountId: string; email: string; plan: Plan; interval: BillingInterval; successUrl: string }) {
+    this.checkouts.push({ accountId: input.accountId, email: input.email, plan: input.plan, interval: input.interval });
     // In mock mode the "checkout" goes straight to a dev endpoint that fakes Stripe's webhook.
-    return { url: `${this.baseUrl}/dev/mock-checkout?account=${encodeURIComponent(input.accountId)}&plan=${input.plan}` };
+    return { url: `${this.baseUrl}/dev/mock-checkout?account=${encodeURIComponent(input.accountId)}&plan=${input.plan}&interval=${input.interval}` };
   }
   async createPortal() {
     return { url: `${this.baseUrl}/history?portal=mock` };

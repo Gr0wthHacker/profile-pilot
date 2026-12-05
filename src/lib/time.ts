@@ -77,3 +77,21 @@ export function shortDate(d: LocalDate): string {
 export function localTime(at: Date, timeZone: string): string {
   return new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", minute: "2-digit", hour12: true }).format(at);
 }
+
+/** Texts that can wait (review drafts, nudges) go out between 8 a.m. and 9 p.m. the owner's time. */
+export const QUIET_START_HOUR = 21;
+export const QUIET_END_HOUR = 8;
+
+export function inQuietHours(at: Date, timeZone: string): boolean {
+  const h = localParts(at, timeZone).hour;
+  return h >= QUIET_START_HOUR || h < QUIET_END_HOUR;
+}
+
+/** The next instant at or after `at` that is outside quiet hours (to the quarter hour). */
+export function nextSendableTime(at: Date, timeZone: string): Date {
+  if (!inQuietHours(at, timeZone)) return at;
+  const step = 15 * 60_000;
+  let t = new Date(Math.ceil(at.getTime() / step) * step);
+  for (let i = 0; i < 4 * 24 && inQuietHours(t, timeZone); i++) t = new Date(t.getTime() + step);
+  return t;
+}

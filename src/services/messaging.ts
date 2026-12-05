@@ -150,14 +150,14 @@ export async function sendEmailCopy(ctx: AppContext, messageId: string): Promise
 export async function logInbound(
   ctx: AppContext,
   accountId: string,
-  input: { providerId: string; body: string; mediaCount: number; kind: string },
+  input: { providerId: string; body: string; mediaCount: number; kind: string; containsApiContent?: boolean },
 ): Promise<string | null> {
   const r = await ctx.db.query<{ id: string }>(
-    `INSERT INTO messages (account_id, direction, kind, body, media_count, provider_id, created_at)
-     VALUES ($1, 'in', $2, $3, $4, $5, $6)
+    `INSERT INTO messages (account_id, direction, kind, body, media_count, provider_id, created_at, contains_api_content)
+     VALUES ($1, 'in', $2, $3, $4, $5, $6, $7)
      ON CONFLICT (provider_id) WHERE direction = 'in' AND provider_id IS NOT NULL DO NOTHING
      RETURNING id`,
-    [accountId, input.kind, input.body, input.mediaCount, input.providerId || null, ctx.clock.now()],
+    [accountId, input.kind, input.body, input.mediaCount, input.providerId || null, ctx.clock.now(), input.containsApiContent ?? false],
   );
   return r.rows[0]?.id ?? null;
 }
