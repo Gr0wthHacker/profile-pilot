@@ -2,15 +2,16 @@
 
 Profile Pilot looks after a local business's Google Business Profile by text. This repo is the MVP of the **Pilot tier ($24 a month)**:
 
-- **Review replies by text.** A new review triggers a Google Pub/Sub notification; an LLM drafts a reply and texts it to the owner. `YES` posts the draft, `SKIP` drops it, any other text is posted as written. No answer in 48 hours quietly drops it. One draft waits on the owner at a time; the rest queue.
-- **Job photos.** A photo texted to the line is checked against Google's limits, stored, added to the profile's gallery and posted as a local post with a short caption. The owner gets the caption and a link back.
+- **Review replies by text.** A new review triggers a Google Pub/Sub notification; an LLM drafts a reply and texts it to the owner. `YES` posts the draft, `SKIP` (or "skip it", "no thanks", "don't post it") drops it, and any other text is read back and posted as written on `YES`. No answer in 48 hours quietly drops it. One draft waits on the owner at a time; the rest queue. Drafts are texted between 8 a.m. and 9 p.m. the owner's time; one that arrives at night waits for the morning. Google's review list is paged, so a review is never missed behind recently edited ones, and a reviewer's edit keeps the owner's own wording if they sent one.
+- **Auto-replies (optional).** A box on the consent screen, or `AUTO ON` / `AUTO OFF` by text: 4 and 5 star reviews with no written comment get a short thank-you straight away, and the owner is texted what was posted. Everything else still waits for `YES`.
+- **Job photos.** A photo texted to the line is checked against Google's limits, stored, added to the profile's gallery and posted as a local post with a short caption. The owner gets the caption and a link back. Words texted on their own just after a photo become its caption (the photo waits a minute for them). A post is never made twice, even if Google's response is lost.
 - **Monday summary** by text and email, from the Business Profile Performance API (call taps, website clicks, direction requests, new reviews).
 - **One shared texting line** for all customers. Texts are matched to an account by the owner's mobile; texts from anyone else get no reply.
 - **Email copies** of every text sent to the owner.
-- **Stripe trial and billing** (14 days, then $24 a month; Checkout and the customer portal).
+- **Stripe trial and billing** (14 days, then $24 a month or $240 a year; Checkout and the customer portal). One trial per mobile, email, Google account and profile. An abandoned checkout gets one reminder email.
 - **A basic history page** of what was texted and posted.
 
-Out of scope for now: missed-call texts, auto-replies, multiple profiles, review-request texts, a dashboard.
+Out of scope for now (missed calls are on the `calls-tier` branch): multiple profiles, review-request texts, a dashboard.
 
 ## Running it locally
 
@@ -53,7 +54,7 @@ scripts        simulate.ts
 - Google refresh and access tokens are encrypted with AES-256-GCM (`TOKEN_ENCRYPTION_KEY`).
 - Content from Google's APIs (review text, reviewer names, metrics) is kept no longer than 30 days: the `api_content` table is purged daily, texts that quoted it are redacted, and stored photos are deleted. Performance numbers are fetched when the summary is sent and not stored.
 - Texting `STOP` or `CANCEL` stops all texts at once and closes the account 3 days later (`STOP_GRACE_DAYS`); texting `START` before then undoes it. Cancelling on the web, or the Stripe subscription ending, closes it straight away. Closing turns off Google notifications, revokes the Google token, cancels Stripe, and deletes stored photos, review text and drafts.
-- Sign-ups that never start a trial are deleted after 7 days. Finished jobs are kept 30 days, failed ones 90.
+- Sign-ups that never start a trial are deleted after 7 days. Nothing is texted and Google can't be connected until a card is on file. To allow one trial each, closing keeps keyed hashes (not the values) of the mobile, email, Google account and profile. Finished jobs are kept 30 days, failed ones 90.
 
 ## Accounts and keys you need to create
 
@@ -69,7 +70,7 @@ None of these exist yet. Each one unlocks one `*_MODE=live`.
 3. **Postmark**: a server and a verified sending domain. → `POSTMARK_SERVER_TOKEN`, `EMAIL_FROM`
 4. **Object storage**: an S3-compatible bucket (Cloudflare R2 works) and a key that can read and write it. Photos are shared with Google through short-lived signed links. → `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`
 5. **Anthropic**: an API key. → `ANTHROPIC_API_KEY`. The code defaults to `LLM_MODEL=claude-haiku-5-5`, which fits the spec's per-customer budget.
-6. **Stripe**: a product with a $24 monthly price, the customer portal turned on, and a webhook to `{PUBLIC_BASE_URL}/webhooks/stripe` sending `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `customer.subscription.trial_will_end`, `invoice.payment_failed`. → `STRIPE_SECRET_KEY`, `STRIPE_PRICE_PILOT_MONTHLY`, `STRIPE_WEBHOOK_SECRET`
+6. **Stripe**: a product with a $24 monthly price and a $240 yearly price, the customer portal turned on, and a webhook to `{PUBLIC_BASE_URL}/webhooks/stripe` sending `checkout.session.completed`, `checkout.session.expired`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `customer.subscription.trial_will_end`, `invoice.payment_failed`. Under failed payments, set Stripe to cancel the subscription (or mark it unpaid) after its last retry: the app keeps a past-due account working until Stripe says otherwise. → `STRIPE_SECRET_KEY`, `STRIPE_PRICE_PILOT_MONTHLY`, `STRIPE_PRICE_PILOT_ANNUAL` (optional; without it only monthly is offered), `STRIPE_WEBHOOK_SECRET`
 7. **Alerts (optional)**: a Slack incoming webhook or similar. → `ALERT_WEBHOOK_URL`
 8. **A lawyer's read of the terms and privacy pages** (`src/web/legal.ts`). The wording is a starting draft, and the 10DLC campaign reviewers will look at both pages and the sign-up disclosure.
 9. **A host and Postgres** (any Node host plus managed Postgres). → `DATABASE_URL`, `PUBLIC_BASE_URL`, and generate `TOKEN_ENCRYPTION_KEY` and `SESSION_SECRET` with `openssl rand -base64 32`.
