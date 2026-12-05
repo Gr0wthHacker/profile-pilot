@@ -197,6 +197,11 @@ ALTER TABLE photos ADD COLUMN post_started_at timestamptz;          -- set just 
 ALTER TABLE accounts ADD COLUMN auto_reply_at timestamptz;          -- opted in to auto-replies for 4 and 5 star reviews with no text
 ALTER TABLE accounts ADD COLUMN billing_interval text NOT NULL DEFAULT 'month'; -- 'month' or 'year'
 ALTER TABLE accounts ADD COLUMN checkout_reminder_at timestamptz;   -- emailed once after an abandoned Stripe Checkout
+ALTER TABLE accounts ADD COLUMN resume_nonce text;                  -- one-time setup link from the sign-up page; cleared when used
+-- Keyed hashes of the mobile, email, Google account and profile of every account that had a trial: one trial each.
+CREATE TABLE trials_used (hash text PRIMARY KEY, account_id uuid NOT NULL, used_at timestamptz NOT NULL);
+-- One live account per Google profile, enforced by the database and not only by a check before the update.
+CREATE UNIQUE INDEX accounts_one_live_per_profile ON accounts (google_location_id) WHERE google_location_id IS NOT NULL AND status <> 'deleted';
 `,
   },
 ];

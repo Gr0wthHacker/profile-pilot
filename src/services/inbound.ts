@@ -1,14 +1,14 @@
 import type { InboundSms } from "../adapters/types.js";
 import type { AppContext } from "../context.js";
 import { normalizeUsPhone } from "../lib/phone.js";
-import { isStopPhrase, isTapback, isYes } from "../lib/replies.js";
+import { isNo, isSkip, isStopPhrase, isTapback, isYes } from "../lib/replies.js";
 import { DAY, localParts, shortDate } from "../lib/time.js";
 import { type Account, findByMobile, isServiceable, recordConsent } from "./accounts.js";
 import { logInbound, sendToOwner } from "./messaging.js";
 import { hitRateLimit } from "./ratelimit.js";
-import { requestCancellation, scheduleCancellation, undoScheduledCancellation } from "./offboarding.js";
+import { offboardScheduled, requestCancellation, scheduleCancellation, undoScheduledCancellation } from "./offboarding.js";
 import { AUTO_REPLY_TEXT, handleOptIn, OPT_IN_TEXT, sendOptInPrompt } from "./onboarding.js";
-import { receivePhoto } from "./photos.js";
+import { attachCaptionToRecentPhoto, receivePhoto } from "./photos.js";
 import { enqueue } from "../queue/queue.js";
 import { handleOwnerDecision, yesAfterExpiry } from "./reviews.js";
 
@@ -46,12 +46,14 @@ export async function handleInboundSms(ctx: AppContext, sms: InboundSms): Promis
   const text = sms.text.trim();
   // An MMS can carry a text part (or a contact card) beside the photo; only images go down the photo path.
   const media = sms.media.filter((m) => !m.contentType || m.contentType.startsWith("image/"));
+  const otherMedia = sms.media.length - media.length;
   const kind = media.length ? "photo_in" : "owner_text";
-  const messageId = await logInbound(ctx, account.id, { providerId: sms.providerId, body: text, mediaCount: media.length, kind });
+  // A tapback quotes our text back, review excerpt and reviewer's name included, so it is Google data too.
+  const messageId = await logInbound(ctx, account.id, { providerId: sms.providerId, body: text, mediaCount: media.length, kind, containsApiContent: isTapback(text) });
   if (!messageId && sms.providerId) return "duplicate"; // webhook retry
 
   try {
-    return await routeInbound(ctx, account, { ...sms, media }, text, messageId);
+    return await routeInbound(ctx, account, { ...sms, media }, text, messageId, otherMedia);
   } catch (e) {
     // Let the carrier's retry through, so a STOP or a YES is never lost to a passing error.
     if (messageId) await ctx.db.query(`UPDATE messages SET provider_id = NULL, kind = 'owner_text_failed' WHERE id = $1`, [messageId]);
@@ -59,10 +61,12 @@ export async function handleInboundSms(ctx: AppContext, sms: InboundSms): Promis
   }
 }
 
-async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, text: string, messageId: string | null): Promise<InboundOutcome> {
+async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, text: string, messageId: string | null, otherMedia = 0): Promise<InboundOutcome> {
   const keyword = text.toUpperCase().replace(/[^A-Z]/g, "");
   if (STOP_WORDS.has(keyword) || (!sms.media.length && isStopPhrase(text))) {
     if (!account.sms_opted_out_at) await handleStop(ctx, account, messageId);
+    // Already opted out: a STOP that half-failed earlier, or a second STOP after offboarding failed. Make sure it's scheduled.
+    else await ensureStopScheduled(ctx, account);
     return "stop";
   }
   // Carriers require HELP to be answered even after STOP.
@@ -113,6 +117,12 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
     await receivePhoto(ctx, account, { media: sms.media, text, inboundMessageId: messageId });
     return "photo";
   }
+  if (otherMedia && !text) {
+    await sendToOwner(ctx, account, { kind: "photo_problem", body: "I can only post photos, not videos or other files. Text a photo of the job and I'll put it on Google." });
+    return "photo";
+  }
+  // A phone often sends a photo and its words as two texts. Words right after an uncaptioned photo describe the photo.
+  if (!isYes(text) && !isSkip(text) && !isNo(text) && !isTapback(text) && (await attachCaptionToRecentPhoto(ctx, account, text))) return "photo";
 
   if (await handleOwnerDecision(ctx, account, text)) return "decision";
   if (isTapback(text)) return "other"; // a reaction to one of our texts, with nothing waiting
@@ -121,7 +131,7 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
   if (await mayAutoReply(ctx, account)) {
     await sendToOwner(ctx, account, {
       kind: "info",
-      body: "Got it. Text me a job photo and I'll post it to Google, and new review drafts will come here. Reply HELP for more.",
+      body: "Nothing is waiting on you right now. Text me a job photo and I'll post it to Google, and new review drafts will come here. Reply HELP for more.",
     });
   }
   return "other";
@@ -154,13 +164,28 @@ async function mayAutoReply(ctx: AppContext, account: Account): Promise<boolean>
  * confirmation goes out; the account is closed (Google access revoked, data deleted)
  * after STOP_GRACE_DAYS unless they reply START first.
  */
-async function handleStop(ctx: AppContext, account: Account, messageId: string | null): Promise<void> {
+function stopDeadline(ctx: AppContext, account: Account): Date {
   const now = ctx.clock.now();
   let at = new Date(now.getTime() + ctx.config.STOP_GRACE_DAYS * DAY);
   // The trial-ending text says "reply CANCEL": the grace period must not run past the first charge.
   if (account.billing_status === "trialing" && account.trial_ends_at && account.trial_ends_at.getTime() - 2 * 3600_000 < at.getTime()) {
     at = new Date(Math.max(now.getTime(), account.trial_ends_at.getTime() - 2 * 3600_000));
   }
+  return at;
+}
+
+/** A STOP from someone already opted out: no second confirmation, but the closing must really be on the schedule. */
+async function ensureStopScheduled(ctx: AppContext, account: Account): Promise<void> {
+  if (account.status === "deleted" || (await offboardScheduled(ctx, account.id))) return;
+  if (account.status === "cancelled") return requestCancellation(ctx, account.id, "owner texted STOP again");
+  const now = ctx.clock.now();
+  const at = account.offboard_at ? new Date(Math.max(now.getTime(), account.offboard_at.getTime())) : stopDeadline(ctx, account);
+  await scheduleCancellation(ctx, account.id, "owner texted STOP", at);
+}
+
+async function handleStop(ctx: AppContext, account: Account, messageId: string | null): Promise<void> {
+  const now = ctx.clock.now();
+  const at = stopDeadline(ctx, account);
   await recordConsent(ctx, account.id, "sms_opt_out", false, OPT_IN_TEXT, messageId ? `message:${messageId}` : "sms");
   await ctx.db.query(`UPDATE accounts SET sms_opted_out_at = COALESCE(sms_opted_out_at, $2) WHERE id = $1`, [account.id, now]);
   if (account.status === "cancelled") {

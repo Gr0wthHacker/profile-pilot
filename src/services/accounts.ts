@@ -40,6 +40,7 @@ export type Account = {
   auto_reply_at: Date | null;
   billing_interval: string;
   checkout_reminder_at: Date | null;
+  resume_nonce: string | null;
 };
 
 export class ValidationError extends Error {}
@@ -98,6 +99,11 @@ export function businessName(a: Account): string {
  * Whether we should do work for this account right now: active, texting opted in,
  * a profile connected, consent given and billing in good standing.
  */
+/** A trial or paid subscription is in place: the card step is done. */
+export function billingLive(a: Pick<Account, "billing_status">): boolean {
+  return a.billing_status === "trialing" || a.billing_status === "active" || a.billing_status === "past_due";
+}
+
 export function isServiceable(a: Account): boolean {
   return (
     a.status === "active" &&

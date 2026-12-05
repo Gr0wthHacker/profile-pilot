@@ -1,8 +1,8 @@
 import type { GoogleLocation, GoogleTokens } from "../adapters/types.js";
 import type { AppContext } from "../context.js";
-import { DAY, HOUR } from "../lib/time.js";
+import { DAY, HOUR, nextSendableTime } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
-import { type Account, firstName, googleAccessToken, isServiceable, recordConsent, requireAccount } from "./accounts.js";
+import { type Account, billingLive, firstName, googleAccessToken, isServiceable, recordConsent, requireAccount } from "./accounts.js";
 import { sendToOwner } from "./messaging.js";
 import { draftForReview } from "./reviews.js";
 
@@ -99,11 +99,19 @@ export async function listLocationsFor(ctx: AppContext, account: Account): Promi
 export async function selectLocation(ctx: AppContext, accountId: string, loc: GoogleLocation): Promise<void> {
   // Two accounts on one profile would both draft and post replies to the same reviews.
   const taken = await ctx.db.query(`SELECT 1 FROM accounts WHERE google_location_id = $1 AND id <> $2 AND status <> 'deleted'`, [loc.locationId, accountId]);
-  if (taken.rowCount) throw new UserFacingError("That business profile is already connected to another Profile Pilot account. Sign in to that account, or contact support if it isn't yours.");
-  const r = await ctx.db.query<{ consent_at: Date | null }>(
-    `UPDATE accounts SET google_account_name = $2, google_location_id = $3, google_location_title = $4 WHERE id = $1 RETURNING consent_at`,
-    [accountId, loc.accountName, loc.locationId, loc.title],
-  );
+  const takenMsg = "That business profile is already connected to another Profile Pilot account. Sign in to that account, or contact support if it isn't yours.";
+  if (taken.rowCount) throw new UserFacingError(takenMsg);
+  let r;
+  try {
+    r = await ctx.db.query<{ consent_at: Date | null }>(
+      `UPDATE accounts SET google_account_name = $2, google_location_id = $3, google_location_title = $4 WHERE id = $1 RETURNING consent_at`,
+      [accountId, loc.accountName, loc.locationId, loc.title],
+    );
+  } catch (e) {
+    // Two sign-ups picked the same profile at the same moment: the database lets only one through.
+    if ((e as { code?: string }).code === "23505") throw new UserFacingError(takenMsg);
+    throw e;
+  }
   if (r.rows[0]?.consent_at) await enqueue(ctx, "google.enable_notifications", { accountId });
 }
 
@@ -118,6 +126,8 @@ export async function enableReviewNotifications(ctx: AppContext, accountId: stri
 export async function giveConsent(ctx: AppContext, accountId: string, source: string, opts: { autoReply?: boolean } = {}): Promise<void> {
   const account = await requireAccount(ctx, accountId);
   if (!account.google_account_name) throw new Error("Connect a Google profile first.");
+  // Without a card on file nothing may be texted: otherwise anyone could make us text any number.
+  if (!billingLive(account)) throw new UserFacingError("Start your trial first.");
   const now = ctx.clock.now();
   await recordConsent(ctx, accountId, "post_and_reply", true, `${CONSENT_TEXT}\n\n${FREE_NOTICE}`, source);
   await recordConsent(ctx, accountId, "auto_reply", Boolean(opts.autoReply), AUTO_REPLY_TEXT, source);
@@ -128,6 +138,7 @@ export async function giveConsent(ctx: AppContext, accountId: string, source: st
 }
 
 export async function sendOptInPrompt(ctx: AppContext, account: Account): Promise<void> {
+  if (!billingLive(account)) return;
   const now = ctx.clock.now();
   // At most one opt-in prompt a day, so a confused owner isn't spammed.
   if (account.opt_in_prompted_at && now.getTime() - account.opt_in_prompted_at.getTime() < 24 * HOUR) return;
@@ -141,14 +152,16 @@ export async function handleOptIn(ctx: AppContext, account: Account, inboundMess
   await recordConsent(ctx, account.id, "sms_opt_in", true, OPT_IN_TEXT, inboundMessageId ? `message:${inboundMessageId}` : "sms");
   await ctx.db.query(`UPDATE accounts SET sms_opt_in_at = $2, status = CASE WHEN status = 'pending' THEN 'active' ELSE status END WHERE id = $1`, [account.id, now]);
   await enqueue(ctx, "onboarding.after_opt_in", { accountId: account.id }, { dedupeKey: `after_opt_in:${account.id}` });
-  await enqueue(ctx, "onboarding.day3", { accountId: account.id }, { dedupeKey: `day3:${account.id}`, runAt: new Date(now.getTime() + 3 * DAY) });
+  await enqueue(ctx, "onboarding.day3", { accountId: account.id }, { dedupeKey: `day3:${account.id}`, runAt: nextSendableTime(new Date(now.getTime() + 3 * DAY), account.timezone) });
 }
 
 /** Welcome text, then a sample draft for the newest unanswered review (the tone check), then the first-win nudge. */
 export async function afterOptIn(ctx: AppContext, accountId: string): Promise<void> {
   const account = await requireAccount(ctx, accountId);
   const name = firstName(account.owner_name);
-  await sendToOwner(ctx, account, {
+  // This job retries if Google hiccups below; the welcome goes once.
+  const welcomed = await ctx.db.query(`SELECT 1 FROM messages WHERE account_id = $1 AND kind = 'welcome' LIMIT 1`, [accountId]);
+  if (!welcomed.rowCount) await sendToOwner(ctx, account, {
     kind: "welcome",
     body: `Profile Pilot: you're all set, ${name}. When a new review comes in I'll text you a reply to approve, and every Monday you'll get your Google numbers.\n\nFirst win: text me a photo from a recent job and I'll post it to your profile.\n\nReply HELP for help, STOP to cancel.`,
   });

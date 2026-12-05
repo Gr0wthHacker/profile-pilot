@@ -5,6 +5,7 @@ import { afterOptIn, dayThreeCheckIn, dueForNoPostNudge, enableReviewNotificatio
 import { deliverMessage, sendEmailCopy } from "../services/messaging.js";
 import { processPhoto } from "../services/photos.js";
 import { checkReplyState, expireDraft, expireOverdue, handleReviewNotification, postReply, promptNext, reconcileReviews } from "../services/reviews.js";
+import { nextSendableTime } from "../lib/time.js";
 import { queueDueSummaries, sendWeeklySummary } from "../services/summary.js";
 import { RetryAfterError } from "../lib/http.js";
 import { type Account, GoogleDisconnectedError, isServiceable } from "../services/accounts.js";
@@ -45,7 +46,7 @@ export async function schedulerTick(ctx: AppContext): Promise<void> {
   // Each step on its own, cheapest and most important first, so one failure can't stop the others.
   const steps: Array<[string, () => Promise<unknown>]> = [
     ["expire", () => expireOverdue(ctx)],
-    ["purge", () => enqueue(ctx, "retention.purge", {}, { dedupeKey: `purge:${day}` })],
+    ["purge", () => enqueue(ctx, "retention.purge", {}, { dedupeKey: `purge:${day}`, reviveFailed: false })],
     ["summaries", () => queueDueSummaries(ctx)],
     ["daily checks", () => queueDailyAccountChecks(ctx, day)],
   ];
@@ -65,8 +66,8 @@ async function queueDailyAccountChecks(ctx: AppContext, day: string): Promise<vo
   for (const a of r.rows) {
     if (!isServiceable(a)) continue;
     try {
-      await enqueue(ctx, "review.reconcile", { accountId: a.id }, { dedupeKey: `reconcile:${a.id}:${day}`, maxAttempts: 3 });
-      if (await dueForNoPostNudge(ctx, a)) await enqueue(ctx, "nudge.no_post", { accountId: a.id }, { dedupeKey: `nudge:${a.id}:${day}` });
+      await enqueue(ctx, "review.reconcile", { accountId: a.id }, { dedupeKey: `reconcile:${a.id}:${day}`, maxAttempts: 3, reviveFailed: false });
+      if (await dueForNoPostNudge(ctx, a)) await enqueue(ctx, "nudge.no_post", { accountId: a.id }, { dedupeKey: `nudge:${a.id}:${day}`, reviveFailed: false, runAt: nextSendableTime(ctx.clock.now(), a.timezone) });
     } catch (e) {
       ctx.log.error("daily check failed", { accountId: a.id, error: (e as Error).message });
     }

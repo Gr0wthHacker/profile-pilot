@@ -96,7 +96,7 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
             await ctx.adapters.email.send({
               to: existing.email,
               subject: "Profile Pilot: continue setting up",
-              text: `Tap this link to pick up your Profile Pilot setup where you left off. It works for one hour.\n\n${base}/resume?t=${encodeURIComponent(resumeToken(existing))}\n\nIf you didn't ask for this, you can ignore this email.`,
+              text: `Tap this link to pick up your Profile Pilot setup where you left off. It works once, for one hour.\n\n${base}/resume?t=${encodeURIComponent(await resumeToken(existing))}\n\nIf you didn't ask for this, you can ignore this email.`,
             });
           }
           return send(reply, page("Check your email", html`<h1>Check your email</h1><div class="card"><p>That mobile number already has a Profile Pilot account that isn't finished. We've emailed a link to the address on that account. Tap it to pick up where you left off.</p></div>`));
@@ -107,22 +107,47 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
     }
   });
 
-  function resumeToken(a: Account): string {
-    const value = `${a.id}.${a.session_version}.${Math.floor(ctx.clock.now().getTime() / 1000) + 3600}`;
+  /** A one-time sign-in link: the nonce is stored on the account and cleared when the link is used. */
+  async function resumeToken(a: Account): Promise<string> {
+    const nonce = randomToken();
+    await ctx.db.query(`UPDATE accounts SET resume_nonce = $2 WHERE id = $1`, [a.id, nonce]);
+    const value = `${a.id}.${nonce}.${Math.floor(ctx.clock.now().getTime() / 1000) + 3600}`;
     return `${value}.${hmac(ctx.sessionSecret, `resume:${value}`)}`;
   }
 
+  async function checkResume(t: string): Promise<{ a: Account; nonce: string } | null> {
+    const [id, nonce, exp, sig] = t.split(".");
+    const ok = id && nonce && exp && sig && /^[0-9a-f-]{36}$/i.test(id) && safeEqual(sig, hmac(ctx.sessionSecret, `resume:${id}.${nonce}.${exp}`)) && Number(exp) * 1000 > ctx.clock.now().getTime();
+    const a = ok ? await getAccount(ctx, id!) : null;
+    if (!a || a.status === "deleted" || !a.resume_nonce || !safeEqual(a.resume_nonce, nonce!)) return null;
+    return { a, nonce: nonce! };
+  }
+  const expiredLink = () => errorPage("That link has expired or was already used. Sign up again with the same mobile number to get a new one.");
+
+  // Opening the link only shows a button: mail scanners that fetch links must not use it up or sign in.
   app.get("/resume", async (req, reply) => {
     const t = String((req.query as Body).t ?? "");
-    const [id, ver, exp, sig] = t.split(".");
-    const ok = id && ver && exp && sig && /^[0-9a-f-]{36}$/i.test(id) && safeEqual(sig, hmac(ctx.sessionSecret, `resume:${id}.${ver}.${exp}`)) && Number(exp) * 1000 > ctx.clock.now().getTime();
-    const a = ok ? await getAccount(ctx, id!) : null;
-    if (!a || a.session_version !== Number(ver) || a.status === "deleted") return send(reply, errorPage("That link has expired. Sign up again with the same mobile number to get a new one."), 400);
-    setSession(ctx, reply, a.id, a.session_version);
+    if (!(await checkResume(t))) return send(reply, expiredLink(), 400);
+    return send(
+      reply,
+      page("Continue setup", html`<h1>Continue setting up</h1><form class="card" method="post" action="/resume"><input type="hidden" name="t" value="${t}"><button type="submit">Continue</button></form>`),
+    );
+  });
+
+  app.post("/resume", async (req, reply) => {
+    const t = String((req.body as Body).t ?? "");
+    const found = await checkResume(t);
+    const used = found ? await ctx.db.query(`UPDATE accounts SET resume_nonce = NULL WHERE id = $1 AND resume_nonce = $2`, [found.a.id, found.nonce]) : null;
+    if (!found || !used?.rowCount) return send(reply, expiredLink(), 400);
+    setSession(ctx, reply, found.a.id, found.a.session_version);
     return reply.redirect("/onboarding");
   });
 
   // ---------- Onboarding state machine ----------
+
+  // Each step's page and form is reachable only once the steps before it are done (the card first).
+  const STEPS = ["billing", "google", "location", "consent", "texting", "done"] as const;
+  const notYet = (a: Account, step: (typeof STEPS)[number]) => STEPS.indexOf(onboardingStep(a, billingRequired)) < STEPS.indexOf(step);
 
   app.get("/onboarding", async (req, reply) => {
     const a = await current(req);
@@ -191,6 +216,7 @@ ${q.error ? html`<p class="error" role="alert">${q.error === "limit" ? "You've a
   app.get("/auth/google/start", async (req, reply) => {
     const a = await current(req);
     if (!a) return reply.redirect("/");
+    if (notYet(a, "google")) return reply.redirect("/onboarding");
     const state = randomToken();
     const browserHash = startOAuthBinding(ctx, reply);
     await ctx.db.query(`INSERT INTO oauth_states (state, account_id, purpose, created_at, browser_hash) VALUES ($1, $2, 'connect', $3, $4)`, [state, a.id, ctx.clock.now(), browserHash]);
@@ -237,6 +263,7 @@ ${q.error ? html`<p class="error" role="alert">${q.error === "limit" ? "You've a
     // connect: the state must belong to the signed-in account
     const a = await current(req);
     if (!a || a.id !== row.account_id) return send(reply, errorPage("Please sign in again and reconnect Google."), 400);
+    if (notYet(a, "google")) return reply.redirect("/onboarding");
     try {
       const locations = await connectGoogle(ctx, a.id, tokens);
       if (locations.length === 0) return send(reply, errorPage("That Google account doesn't manage any business profiles. Sign in with the account that owns your profile."), 400);
@@ -253,6 +280,7 @@ ${q.error ? html`<p class="error" role="alert">${q.error === "limit" ? "You've a
   app.get("/onboarding/location", async (req, reply) => {
     const a = await current(req);
     if (!a) return reply.redirect("/");
+    if (notYet(a, "location")) return reply.redirect("/onboarding");
     let locations;
     try {
       locations = await listLocationsFor(ctx, a);
@@ -290,6 +318,7 @@ ${locations.map(
     const a = await current(req);
     const b = req.body as Body;
     if (!a || !csrfOk(a, b.csrf)) return reply.redirect("/");
+    if (notYet(a, "location")) return reply.redirect("/onboarding");
     const [accountName, locationId] = (b.location ?? "").split("|");
     const loc = (await listLocationsFor(ctx, a)).find((l) => l.accountName === accountName && l.locationId === locationId);
     if (!loc) return send(reply, errorPage("Please pick one of your profiles."), 400);
@@ -305,6 +334,7 @@ ${locations.map(
   app.get("/onboarding/consent", async (req, reply) => {
     const a = await current(req);
     if (!a) return reply.redirect("/");
+    if (notYet(a, "consent")) return reply.redirect("/onboarding");
     return send(reply, consentPage(a));
   });
 
@@ -328,6 +358,7 @@ ${error ? html`<p class="error">${error}</p>` : ""}
     const a = await current(req);
     const b = req.body as Body;
     if (!a || !csrfOk(a, b.csrf)) return reply.redirect("/");
+    if (notYet(a, "consent")) return reply.redirect("/onboarding");
     if (b.consent !== "yes") return send(reply, consentPage(a, "Please tick the box to continue."), 400);
     await giveConsent(ctx, a.id, `ip:${req.ip}`, { autoReply: b.auto_reply === "yes" });
     return reply.redirect("/onboarding");

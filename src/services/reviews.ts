@@ -1,9 +1,9 @@
 import type { GoogleReview, StarRating } from "../adapters/types.js";
 import type { AppContext } from "../context.js";
 import type { Db } from "../db/db.js";
-import { isTapback, isYes } from "../lib/replies.js";
+import { isNo, isSkip, isTapback, isYes } from "../lib/replies.js";
 import { clip, reviewerFirstName, reviewerShortName, stripContactsAndLinks, truncateBytes } from "../lib/text.js";
-import { DAY, HOUR } from "../lib/time.js";
+import { DAY, HOUR, inQuietHours, nextSendableTime } from "../lib/time.js";
 import { enqueue, type Job } from "../queue/queue.js";
 import { type Account, businessName, firstName, getAccount, GoogleDisconnectedError, googleAccessToken, isServiceable, requireAccount, waitingOnGoogle } from "./accounts.js";
 import { sendToOwner } from "./messaging.js";
@@ -242,6 +242,12 @@ export async function promptNext(ctx: AppContext, accountId: string, opts: { upd
   const account = await requireAccount(ctx, accountId);
   if (!isServiceable(account)) return;
   const now = ctx.clock.now();
+  if (inQuietHours(now, account.timezone)) {
+    // Nobody wants a review draft at 3 a.m. Ask in the morning; the 48 hours start then.
+    const at = nextSendableTime(now, account.timezone);
+    await enqueue(ctx, "review.prompt_next", { accountId, updated: opts.updated }, { runAt: at, dedupeKey: `prompt_morning:${accountId}:${at.toISOString()}` });
+    return;
+  }
   const expiresAt = new Date(now.getTime() + ctx.config.APPROVAL_WINDOW_HOURS * HOUR);
 
   await ctx.db.tx(async (t) => {
@@ -282,7 +288,6 @@ export async function promptNext(ctx: AppContext, accountId: string, opts: { upd
   });
 }
 
-const SKIP = /^(skip|no|n|nope|nah|pass|don'?t post)[.!]*$/i;
 
 /**
  * Apply an owner's text to the draft waiting on them. Returns false when no draft is
@@ -303,8 +308,9 @@ export async function handleOwnerDecision(ctx: AppContext, account: Account, tex
     return true;
   }
 
-  if (SKIP.test(t)) {
-    if (draft.pending_edit) {
+  const skip = isSkip(t);
+  if (skip || isNo(t)) {
+    if (draft.pending_edit && !skip) {
       // "No" to the read-back means "not that wording", not "skip the review".
       await ctx.db.query(`UPDATE review_drafts SET pending_edit = NULL WHERE id = $1`, [draft.id]);
       // Spell the draft out: it may have been rewritten since they saw it (the reviewer edited their review).
@@ -333,14 +339,16 @@ export async function handleOwnerDecision(ctx: AppContext, account: Account, tex
     const justSent = draft.prompted_at && now.getTime() - draft.prompted_at.getTime() < LATE_YES_WINDOW_MS;
     if (justSent && !draft.pending_edit && !draft.yes_confirm_asked_at && (await decidedRecently(ctx, account.id, now))) {
       await ctx.db.query(`UPDATE review_drafts SET yes_confirm_asked_at = $2 WHERE id = $1`, [draft.id, now]);
-      await sendToOwner(ctx, account, { kind: "info", body: `Just checking: post the new draft reply to ${who}'s review? Reply YES again to post it.` });
+      await sendToOwner(ctx, account, { kind: "info", body: `Just checking: post the new draft reply to ${who}'s review? Reply YES again to post it.`, containsApiContent: true });
       return true;
     }
-    const finalText = draft.pending_edit ?? draft.draft_text;
-    const decision = draft.pending_edit ? "edit" : "yes";
+    // Read the wording from the row as it is now, not as it was when this text arrived: their own
+    // reply may have been read back a moment ago, and that is what YES then means.
     const upd = await ctx.db.query(
-      `UPDATE review_drafts SET status = 'approved', decision = $2, final_text = $3, decided_at = $4, pending_edit = NULL WHERE id = $1 AND status = 'awaiting'`,
-      [draft.id, decision, finalText, now],
+      `UPDATE review_drafts SET status = 'approved', decision = CASE WHEN pending_edit IS NOT NULL THEN 'edit' ELSE 'yes' END,
+         final_text = COALESCE(pending_edit, draft_text), decided_at = $2, pending_edit = NULL
+       WHERE id = $1 AND status = 'awaiting' AND COALESCE(pending_edit, draft_text) IS NOT NULL`,
+      [draft.id, now],
     );
     if (upd.rowCount) await enqueue(ctx, "review.post_reply", { draftId: draft.id });
     return true;
@@ -355,7 +363,12 @@ export async function handleOwnerDecision(ctx: AppContext, account: Account, tex
     return true;
   }
   // Their own wording: read it back and wait for YES. It is posted exactly as written.
-  await ctx.db.query(`UPDATE review_drafts SET pending_edit = $2 WHERE id = $1 AND status = 'awaiting'`, [draft.id, t]);
+  const set = await ctx.db.query(`UPDATE review_drafts SET pending_edit = $2 WHERE id = $1 AND status = 'awaiting'`, [draft.id, t]);
+  if (!set.rowCount) {
+    // A YES got there first: never promise to post words that won't be posted.
+    await sendToOwner(ctx, account, { kind: "info", body: `Your YES came in first, so I'm posting the draft reply to ${who}'s review. You can change it later in the Google Maps app.`, containsApiContent: true });
+    return true;
+  }
   await sendToOwner(ctx, account, {
     kind: "info",
     body: `I'll post this as your reply to ${who}: "${t}"\n\nReply YES to post it, NO to keep the original draft, or text a different reply.`,
@@ -410,7 +423,7 @@ export async function postReply(ctx: AppContext, draftId: string, job: Job): Pro
     } catch (e) {
       if ((e as { status?: number }).status !== 404) throw e;
       await ctx.db.query(`UPDATE review_drafts SET status = 'skipped', error = 'review removed' WHERE id = $1`, [draftId]);
-      await sendToOwner(ctx, account, { kind: "info", body: `${capitalize(who)}'s review was removed from Google, so there's nothing to reply to.` });
+      await sendToOwner(ctx, account, { kind: "info", body: `${capitalize(who)}'s review was removed from Google, so there's nothing to reply to.`, containsApiContent: true });
       await enqueue(ctx, "review.prompt_next", { accountId: account.id });
       return;
     }
@@ -419,7 +432,7 @@ export async function postReply(ctx: AppContext, draftId: string, job: Job): Pro
     if (current.reply && !ours && current.reply.state !== "REJECTED") {
       // Someone replied in Google's own app meanwhile; never overwrite it.
       await ctx.db.query(`UPDATE review_drafts SET status = 'skipped', error = 'already replied on Google' WHERE id = $1`, [draftId]);
-      await sendToOwner(ctx, account, { kind: "info", body: `${capitalize(who)}'s review already has a reply on Google, so I left it as it is.` });
+      await sendToOwner(ctx, account, { kind: "info", body: `${capitalize(who)}'s review already has a reply on Google, so I left it as it is.`, containsApiContent: true });
       await enqueue(ctx, "review.prompt_next", { accountId: account.id });
       return;
     }
@@ -436,7 +449,7 @@ export async function postReply(ctx: AppContext, draftId: string, job: Job): Pro
   } catch (e) {
     if (job.attempts < job.max_attempts || e instanceof GoogleDisconnectedError) throw e; // retry, or wait for a reconnect
     await ctx.db.query(`UPDATE review_drafts SET status = 'failed', error = $2 WHERE id = $1`, [draftId, (e as Error).message.slice(0, 500)]);
-    await sendToOwner(ctx, account, { kind: "reply_failed", body: `I couldn't post your reply to ${who}'s review because Google kept returning an error. You can reply to it in the Google Maps app instead.` });
+    await sendToOwner(ctx, account, { kind: "reply_failed", body: `I couldn't post your reply to ${who}'s review because Google kept returning an error. You can reply to it in the Google Maps app instead.`, containsApiContent: true });
     await enqueue(ctx, "review.prompt_next", { accountId: account.id });
     return;
   }

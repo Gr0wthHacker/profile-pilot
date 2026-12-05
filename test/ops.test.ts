@@ -92,10 +92,10 @@ describe("texts", () => {
     await createActiveAccount(t);
     await ownerTexts(t, "thanks!");
     await ownerTexts(t, "ok");
-    expect(textsTo(t).filter((m) => m.startsWith("Got it"))).toHaveLength(1);
+    expect(textsTo(t).filter((m) => m.startsWith("Nothing is waiting on you"))).toHaveLength(1);
     t.clock.advance(DAY + 1000);
     await ownerTexts(t, "ok");
-    expect(textsTo(t).filter((m) => m.startsWith("Got it"))).toHaveLength(2);
+    expect(textsTo(t).filter((m) => m.startsWith("Nothing is waiting on you"))).toHaveLength(2);
   });
 
   it("writes texts in plain GSM characters", async () => {

@@ -6,6 +6,7 @@ import { type Account, getAccount, requireAccount } from "./accounts.js";
 import { sendToOwner } from "./messaging.js";
 import { requestCancellation } from "./offboarding.js";
 import { hitRateLimit } from "./ratelimit.js";
+import { recordTrialUse, trialUsedBefore } from "./trials.js";
 
 /** Subscription states in which the account still has a live Stripe subscription. */
 const LIVE = new Set(["trialing", "active", "past_due", "unpaid", "incomplete"]);
@@ -24,6 +25,7 @@ export function annualOffered(ctx: AppContext): boolean {
 
 export async function startCheckout(ctx: AppContext, account: Account, interval: BillingInterval = "month"): Promise<string> {
   const base = ctx.config.PUBLIC_BASE_URL;
+  const trialDays = (await trialUsedBefore(ctx, account)) ? 0 : ctx.config.TRIAL_DAYS;
   const { url } = await ctx.adapters.billing.createCheckout({
     accountId: account.id,
     email: account.email,
@@ -31,7 +33,7 @@ export async function startCheckout(ctx: AppContext, account: Account, interval:
     interval: interval === "year" && annualOffered(ctx) ? "year" : "month",
     successUrl: `${base}/onboarding?checkout=done`,
     cancelUrl: `${base}/onboarding?checkout=cancelled`,
-    trialDays: ctx.config.TRIAL_DAYS,
+    trialDays,
   });
   return url;
 }
@@ -68,6 +70,8 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
     case "checkout_completed": {
       const a = await findAccount(ctx, ev);
       if (!a) return ctx.log.warn("checkout for unknown account", { accountId: ev.accountId });
+      // A Checkout tab left open and finished after the account was closed: nothing would ever stop the charges.
+      if (a.status === "deleted" || a.status === "cancelled") return cancelOrphan(ctx, a, ev.subscriptionId);
       // A second checkout finished (two tabs, back button): keep the first subscription, cancel the new one.
       if (a.stripe_subscription_id && a.stripe_subscription_id !== ev.subscriptionId && LIVE.has(a.billing_status)) {
         await ctx.adapters.billing.cancelSubscription(ev.subscriptionId);
@@ -79,11 +83,13 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
            billing_status = CASE WHEN billing_status = 'none' THEN 'trialing' ELSE billing_status END WHERE id = $1`,
         [a.id, ev.customerId, ev.subscriptionId],
       );
+      await recordTrialUse(ctx, a);
       return;
     }
     case "subscription_updated": {
       const a = await findAccount(ctx, ev);
       if (!a) return ctx.log.warn("subscription for unknown account", { customerId: ev.customerId });
+      if ((a.status === "deleted" || a.status === "cancelled") && LIVE.has(ev.status) && a.stripe_subscription_id !== ev.subscriptionId) return cancelOrphan(ctx, a, ev.subscriptionId);
       // Events about a duplicate subscription we cancelled must not replace the real one.
       if (a.stripe_subscription_id && a.stripe_subscription_id !== ev.subscriptionId && LIVE.has(a.billing_status)) return;
       if (ev.created && a.billing_event_at && ev.created.getTime() < a.billing_event_at.getTime()) return; // stale
@@ -102,7 +108,7 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
       const a = await findAccount(ctx, ev);
       if (!a) return;
       if (a.stripe_subscription_id && a.stripe_subscription_id !== ev.subscriptionId) return; // a duplicate we cancelled
-      await ctx.db.query(`UPDATE accounts SET billing_status = 'canceled' WHERE id = $1`, [a.id]);
+      await ctx.db.query(`UPDATE accounts SET billing_status = 'canceled', billing_event_at = COALESCE($2, billing_event_at) WHERE id = $1`, [a.id, ev.created ?? null]);
       // Ending the subscription (e.g. from Stripe's portal) is leaving: revoke Google access and delete data.
       if (a.status !== "deleted" && a.status !== "cancelled") await requestCancellation(ctx, a.id, "subscription ended");
       return;
@@ -135,6 +141,16 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
     case "ignored":
       return;
   }
+}
+
+async function cancelOrphan(ctx: AppContext, a: Account, subscriptionId: string): Promise<void> {
+  let error: string | undefined;
+  try {
+    await ctx.adapters.billing.cancelSubscription(subscriptionId);
+  } catch (e) {
+    error = (e as Error).message; // a person checks Stripe
+  }
+  await ctx.adapters.alerts.send({ title: error ? "could not cancel a subscription on a closed account" : "subscription on a closed account cancelled", detail: { accountId: a.id, subscriptionId, error } });
 }
 
 /** One email after an abandoned checkout. No text: they haven't opted in to texts yet. */
