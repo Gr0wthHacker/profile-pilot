@@ -43,6 +43,7 @@ export async function createTestEnv(env: Record<string, string> = {}): Promise<T
     voice: new MockVoice(),
     transcriber: new MockTranscriber(),
   };
+  mocks.google.now = () => clock.now().getTime();
   const ctx = createContext({ config, db, clock, log: silentLogger, adapters: { ...mocks, pubsub: new MockPubSubVerifier(config.PUBSUB_MOCK_TOKEN) } });
   return { ctx, clock, mocks };
 }
@@ -50,7 +51,7 @@ export async function createTestEnv(env: Record<string, string> = {}): Promise<T
 export const OWNER_MOBILE = "+15125550142";
 
 /** An account that has finished setup: trial started, Google connected, consent given, texting opted in. */
-export async function createActiveAccount(t: TestEnv, overrides: Partial<{ mobile: string; name: string }> = {}): Promise<Account> {
+export async function createActiveAccount(t: TestEnv, overrides: Partial<{ mobile: string; name: string; locationId: string }> = {}): Promise<Account> {
   const a = await createAccount(t.ctx, { ownerName: overrides.name ?? "Maria Rivera", businessName: "Rivera Plumbing", mobile: overrides.mobile ?? OWNER_MOBILE, email: "maria@example.com" });
   const now = t.clock.now();
   const loc = t.mocks.google.locations[0]!;
@@ -60,7 +61,7 @@ export async function createActiveAccount(t: TestEnv, overrides: Partial<{ mobil
        google_refresh_token_enc = $7, google_access_token_enc = $8, google_token_expires_at = $9,
        stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', billing_status = 'trialing'
      WHERE id = $1`,
-    [a.id, now, `sub-${a.id}`, loc.accountName, loc.locationId, loc.title, t.ctx.cipher.encrypt("refresh-1", `${a.id}:refresh`), t.ctx.cipher.encrypt("access-1", `${a.id}:access`), new Date(now.getTime() + 3600_000)],
+    [a.id, now, `sub-${a.id}`, loc.accountName, overrides.locationId ?? loc.locationId, loc.title, t.ctx.cipher.encrypt("refresh-1", `${a.id}:refresh`), t.ctx.cipher.encrypt("access-1", `${a.id}:access`), new Date(now.getTime() + 3600_000)],
   );
   return requireAccount(t.ctx, a.id);
 }

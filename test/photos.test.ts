@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createActiveAccount, createTestEnv, fakeJpeg, lastText, ownerTexts } from "./helpers.js";
+import { createActiveAccount, createTestEnv, drain, fakeJpeg, lastText, ownerTexts } from "./helpers.js";
 
 describe("texted job photo becomes a gallery photo and a local post", () => {
   it("stores, captions, adds to the gallery, posts with a CALL button and texts the link back", async () => {
@@ -29,6 +29,8 @@ describe("texted job photo becomes a gallery photo and a local post", () => {
     const url = "https://media.telnyx.example/tiny.jpg";
     t.mocks.sms.media.set(url, { data: fakeJpeg(120, 90, 20_000) });
     await ownerTexts(t, "", { media: [{ url, contentType: "image/jpeg" }] });
+    t.clock.advance(61_000); // an uncaptioned photo waits a minute for words sent separately
+    await drain(t.ctx);
     expect(t.mocks.google.posts).toHaveLength(0);
     expect(lastText(t)).toBe("That photo is too small for Google (it needs at least 250 pixels a side). Nothing was posted.");
   });

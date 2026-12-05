@@ -23,8 +23,12 @@ export function toSmsText(text: string): string {
   // "4★" reads "4 stars", and a row of stars is counted: "★★★★★" reads "5 stars".
   let out = text.replace(/(?:(\d+(?:\.\d+)?)\s?)?(★+)/g, (_m, n: string | undefined, stars: string) => `${n ? `${n} ` : ""}${n ? "stars" : `${stars.length} stars`}`);
   for (const [re, rep] of REPLACEMENTS) out = out.replace(re, rep);
+  // One emoji turns the whole text into UCS-2 (70-character segments). Texts carry words, not pictures.
+  out = out.replace(EMOJI_RE, "").replace(/ +([.,!?])/g, "$1").replace(/[ \t]{2,}/g, " ");
   return out;
 }
+
+const EMOJI_RE = /[\p{Extended_Pictographic}\p{Emoji_Modifier}\u{FE0F}\u{200D}\u{20E3}]/gu;
 
 export function isGsm7(text: string): boolean {
   for (const ch of text) if (!GSM7.has(ch)) return false;
@@ -77,14 +81,16 @@ export function reviewerFirstName(full: string): string {
   return first.replace(/\.$/, "").length >= 2 ? first : "";
 }
 
+/** Shorten to about n characters on a whole-character boundary (never half an emoji). */
 export function clip(s: string, n: number): string {
   const one = s.replace(/\s+/g, " ").trim();
-  return one.length <= n ? one : `${one.slice(0, n - 3).trimEnd()}...`;
+  const chars = Array.from(one);
+  return chars.length <= n ? one : `${chars.slice(0, n - 3).join("").trimEnd()}...`;
 }
 
 export function truncateBytes(s: string, max: number): string {
   if (Buffer.byteLength(s, "utf8") <= max) return s;
-  let out = s;
-  while (Buffer.byteLength(out, "utf8") > max) out = out.slice(0, -1);
-  return out;
+  const chars = Array.from(s);
+  while (Buffer.byteLength(chars.join(""), "utf8") > max) chars.pop();
+  return chars.join("");
 }

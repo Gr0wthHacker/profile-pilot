@@ -1,8 +1,8 @@
 import type { GoogleLocation, GoogleTokens } from "../adapters/types.js";
 import type { AppContext } from "../context.js";
-import { DAY, HOUR } from "../lib/time.js";
+import { DAY, HOUR, nextSendableTime } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
-import { type Account, firstName, googleAccessToken, isServiceable, recordConsent, requireAccount } from "./accounts.js";
+import { type Account, billingLive, firstName, googleAccessToken, isServiceable, recordConsent, requireAccount } from "./accounts.js";
 import { sendToOwner } from "./messaging.js";
 import { draftForReview } from "./reviews.js";
 
@@ -14,7 +14,12 @@ import { draftForReview } from "./reviews.js";
 /** Wording of the consent checkbox, stored verbatim with each consent record (Google third-party policy). */
 export const CONSENT_TEXT =
   "I authorize Profile Pilot to post photos and updates to my Google Business Profile and to post review replies on my behalf, " +
-  "only after I approve each reply by text. I can withdraw this at any time by texting STOP or cancelling on the web.";
+  "only after I approve each reply by text, unless I turn on auto-replies below. I can withdraw this at any time by texting STOP or cancelling on the web.";
+
+/** The separate, optional auto-reply box (spec): only 4 and 5 star reviews with no written comment. */
+export const AUTO_REPLY_TEXT =
+  "Also reply automatically to 4 and 5 star reviews that have no written comment, with a short thank-you in my voice, and text me what was posted. " +
+  "Reviews with 1 to 3 stars, or with any written comment, always wait for my approval. I can turn this off any time by texting AUTO OFF.";
 
 export const FREE_NOTICE = "Google Business Profile is a free service from Google. Profile Pilot is an independent service and is not affiliated with or endorsed by Google.";
 
@@ -70,7 +75,21 @@ export async function connectGoogle(ctx: AppContext, accountId: string, tokens: 
   }
   // Drafts that queued while Google was disconnected go out again.
   if (before.sms_opt_in_at) await enqueue(ctx, "review.prompt_next", { accountId });
+  if (keep) await resumeWorkHeldForGoogle(ctx, accountId);
+  else if (before.google_location_id) {
+    // Approved replies were for the old profile's reviews, which this Google account can't reach.
+    await ctx.db.query(`UPDATE review_drafts SET status = 'failed', error = 'profile changed' WHERE account_id = $1 AND status IN ('approved', 'posting')`, [accountId]);
+    await ctx.db.query(`UPDATE photos SET status = 'failed', error = 'profile changed' WHERE account_id = $1 AND status = 'received'`, [accountId]);
+  }
   return locations;
+}
+
+/** Replies the owner approved and photos they sent while Google was disconnected: post them now. */
+async function resumeWorkHeldForGoogle(ctx: AppContext, accountId: string): Promise<void> {
+  const drafts = await ctx.db.query<{ id: string }>(`SELECT id FROM review_drafts WHERE account_id = $1 AND status IN ('approved', 'posting')`, [accountId]);
+  for (const d of drafts.rows) await enqueue(ctx, "review.post_reply", { draftId: d.id });
+  const photos = await ctx.db.query<{ id: string }>(`SELECT id FROM photos WHERE account_id = $1 AND status = 'received'`, [accountId]);
+  for (const p of photos.rows) await enqueue(ctx, "photo.process", { photoId: p.id }, { maxAttempts: 4 });
 }
 
 export async function listLocationsFor(ctx: AppContext, account: Account): Promise<GoogleLocation[]> {
@@ -80,11 +99,19 @@ export async function listLocationsFor(ctx: AppContext, account: Account): Promi
 export async function selectLocation(ctx: AppContext, accountId: string, loc: GoogleLocation): Promise<void> {
   // Two accounts on one profile would both draft and post replies to the same reviews.
   const taken = await ctx.db.query(`SELECT 1 FROM accounts WHERE google_location_id = $1 AND id <> $2 AND status <> 'deleted'`, [loc.locationId, accountId]);
-  if (taken.rowCount) throw new UserFacingError("That business profile is already connected to another Profile Pilot account. Sign in to that account, or contact support if it isn't yours.");
-  const r = await ctx.db.query<{ consent_at: Date | null }>(
-    `UPDATE accounts SET google_account_name = $2, google_location_id = $3, google_location_title = $4 WHERE id = $1 RETURNING consent_at`,
-    [accountId, loc.accountName, loc.locationId, loc.title],
-  );
+  const takenMsg = "That business profile is already connected to another Profile Pilot account. Sign in to that account, or contact support if it isn't yours.";
+  if (taken.rowCount) throw new UserFacingError(takenMsg);
+  let r;
+  try {
+    r = await ctx.db.query<{ consent_at: Date | null }>(
+      `UPDATE accounts SET google_account_name = $2, google_location_id = $3, google_location_title = $4 WHERE id = $1 RETURNING consent_at`,
+      [accountId, loc.accountName, loc.locationId, loc.title],
+    );
+  } catch (e) {
+    // Two sign-ups picked the same profile at the same moment: the database lets only one through.
+    if ((e as { code?: string }).code === "23505") throw new UserFacingError(takenMsg);
+    throw e;
+  }
   if (r.rows[0]?.consent_at) await enqueue(ctx, "google.enable_notifications", { accountId });
 }
 
@@ -96,18 +123,22 @@ export async function enableReviewNotifications(ctx: AppContext, accountId: stri
 }
 
 /** The owner ticked the consent box: record it, turn on review notifications, and send the opt-in text. */
-export async function giveConsent(ctx: AppContext, accountId: string, source: string): Promise<void> {
+export async function giveConsent(ctx: AppContext, accountId: string, source: string, opts: { autoReply?: boolean } = {}): Promise<void> {
   const account = await requireAccount(ctx, accountId);
   if (!account.google_account_name) throw new Error("Connect a Google profile first.");
+  // Without a card on file nothing may be texted: otherwise anyone could make us text any number.
+  if (!billingLive(account)) throw new UserFacingError("Start your trial first.");
   const now = ctx.clock.now();
   await recordConsent(ctx, accountId, "post_and_reply", true, `${CONSENT_TEXT}\n\n${FREE_NOTICE}`, source);
-  await ctx.db.query(`UPDATE accounts SET consent_at = $2 WHERE id = $1`, [accountId, now]);
+  await recordConsent(ctx, accountId, "auto_reply", Boolean(opts.autoReply), AUTO_REPLY_TEXT, source);
+  await ctx.db.query(`UPDATE accounts SET consent_at = $2, auto_reply_at = $3 WHERE id = $1`, [accountId, now, opts.autoReply ? now : null]);
   // The opt-in text first: a Google hiccup must not leave the owner waiting for a text that never comes.
   await sendOptInPrompt(ctx, { ...account, consent_at: now });
   await enqueue(ctx, "google.enable_notifications", { accountId }, { maxAttempts: 8 });
 }
 
 export async function sendOptInPrompt(ctx: AppContext, account: Account): Promise<void> {
+  if (!billingLive(account)) return;
   const now = ctx.clock.now();
   // At most one opt-in prompt a day, so a confused owner isn't spammed.
   if (account.opt_in_prompted_at && now.getTime() - account.opt_in_prompted_at.getTime() < 24 * HOUR) return;
@@ -121,14 +152,16 @@ export async function handleOptIn(ctx: AppContext, account: Account, inboundMess
   await recordConsent(ctx, account.id, "sms_opt_in", true, OPT_IN_TEXT, inboundMessageId ? `message:${inboundMessageId}` : "sms");
   await ctx.db.query(`UPDATE accounts SET sms_opt_in_at = $2, status = CASE WHEN status = 'pending' THEN 'active' ELSE status END WHERE id = $1`, [account.id, now]);
   await enqueue(ctx, "onboarding.after_opt_in", { accountId: account.id }, { dedupeKey: `after_opt_in:${account.id}` });
-  await enqueue(ctx, "onboarding.day3", { accountId: account.id }, { dedupeKey: `day3:${account.id}`, runAt: new Date(now.getTime() + 3 * DAY) });
+  await enqueue(ctx, "onboarding.day3", { accountId: account.id }, { dedupeKey: `day3:${account.id}`, runAt: nextSendableTime(new Date(now.getTime() + 3 * DAY), account.timezone) });
 }
 
 /** Welcome text, then a sample draft for the newest unanswered review (the tone check), then the first-win nudge. */
 export async function afterOptIn(ctx: AppContext, accountId: string): Promise<void> {
   const account = await requireAccount(ctx, accountId);
   const name = firstName(account.owner_name);
-  await sendToOwner(ctx, account, {
+  // This job retries if Google hiccups below; the welcome goes once.
+  const welcomed = await ctx.db.query(`SELECT 1 FROM messages WHERE account_id = $1 AND kind = 'welcome' LIMIT 1`, [accountId]);
+  if (!welcomed.rowCount) await sendToOwner(ctx, account, {
     kind: "welcome",
     body: `Profile Pilot: you're all set, ${name}. When a new review comes in I'll text you a reply to approve, and every Monday you'll get your Google numbers.\n\nFirst win: text me a photo from a recent job and I'll post it to your profile.\n\nReply HELP for help, STOP to cancel.`,
   });
@@ -160,13 +193,17 @@ export async function dayThreeCheckIn(ctx: AppContext, accountId: string): Promi
 
 export const NO_POST_DAYS = 30;
 
-/** Monthly nudge (spec) when 30 days pass without a photo post from us. Checked again at send time. */
+/** Monthly nudge (spec) when the profile goes 30 days without a post, ours or the owner's. Checked again at send time. */
 export async function sendNoPostNudge(ctx: AppContext, accountId: string): Promise<void> {
   const account = await requireAccount(ctx, accountId);
   if (!isServiceable(account) || !(await dueForNoPostNudge(ctx, account))) return;
+  // The owner may post from Google's own app; any post on the profile in the window counts.
+  const cutoff = ctx.clock.now().getTime() - NO_POST_DAYS * DAY;
+  const posts = await ctx.adapters.google.listLocalPosts(await googleAccessToken(ctx, account), account.google_account_name!, account.google_location_id!, 5);
+  if (posts.some((p) => p.createTime.getTime() > cutoff)) return;
   await sendToOwner(ctx, account, {
     kind: "nudge",
-    body: `It's been ${NO_POST_DAYS} days since your last photo post. Text me a picture from a recent job and I'll put it on your Google profile.`,
+    body: `Your Google profile hasn't had a new post in ${NO_POST_DAYS} days. Text me a picture from a recent job and I'll post it for you.`,
   });
 }
 

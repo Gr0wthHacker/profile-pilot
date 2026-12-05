@@ -1,5 +1,5 @@
 import Stripe from "stripe";
-import type { BillingAdapter, BillingEvent, Plan } from "./types.js";
+import type { BillingAdapter, BillingEvent, BillingInterval, Plan } from "./types.js";
 import { WebhookAuthError } from "./types.js";
 
 /** Stripe Checkout with a 14-day trial and a card on file, plus the billing portal. */
@@ -9,14 +9,15 @@ export class StripeBilling implements BillingAdapter {
   constructor(
     secretKey: string,
     private webhookSecret: string,
-    private prices: { pilot: string; calls?: string },
+    private prices: { pilotMonthly: string; pilotAnnual?: string; callsMonthly?: string },
   ) {
     this.stripe = new Stripe(secretKey);
   }
 
-  async createCheckout(input: { accountId: string; email: string; customerId?: string; plan: Plan; successUrl: string; cancelUrl: string; trialDays: number }) {
-    const price = input.plan === "calls" ? this.prices.calls : this.prices.pilot;
-    if (!price) throw new Error(`No Stripe price configured for plan ${input.plan}`);
+  async createCheckout(input: { accountId: string; email: string; customerId?: string; plan: Plan; interval: BillingInterval; successUrl: string; cancelUrl: string; trialDays: number }) {
+    // Pilot + Calls is monthly only; Pilot can be monthly or yearly.
+    const price = input.plan === "calls" ? this.prices.callsMonthly : input.interval === "year" ? this.prices.pilotAnnual : this.prices.pilotMonthly;
+    if (!price) throw new Error(`No Stripe price configured for plan ${input.plan}, ${input.interval}ly billing`);
     const session = await this.stripe.checkout.sessions.create({
       mode: "subscription",
       // Reuse the customer from an earlier, abandoned checkout so one owner never gets two.
@@ -32,7 +33,7 @@ export class StripeBilling implements BillingAdapter {
       metadata: { account_id: input.accountId, plan: input.plan },
       success_url: input.successUrl,
       cancel_url: input.cancelUrl,
-    }, { idempotencyKey: `checkout:${input.accountId}:${input.plan}:${Math.floor(Date.now() / 600_000)}` }); // a double click within 10 minutes gets the same session
+    }, { idempotencyKey: `checkout:${input.accountId}:${input.plan}:${input.interval}:${Math.floor(Date.now() / 600_000)}` }); // a double click within 10 minutes gets the same session
     if (!session.url) throw new Error("Stripe returned no checkout URL");
     return { url: session.url };
   }
@@ -73,10 +74,13 @@ export class StripeBilling implements BillingAdapter {
       case "customer.subscription.created":
       case "customer.subscription.updated": {
         const s = event.data.object;
-        // The plan follows the price on the subscription, so a switch made in Stripe's portal carries over.
-        const priceId = s.items?.data?.[0]?.price?.id;
-        const plan = priceId && priceId === this.prices.calls ? "calls" : priceId === this.prices.pilot ? "pilot" : undefined;
-        return { type: "subscription_updated", accountId: s.metadata?.account_id, customerId: id(s.customer), subscriptionId: s.id, status: s.status, trialEnd: s.trial_end ? new Date(s.trial_end * 1000) : null, plan };
+        // The plan and interval follow the price on the subscription, so a switch made in Stripe's portal carries over.
+        const price = s.items?.data?.[0]?.price;
+        const priceId = price?.id;
+        const plan = priceId && priceId === this.prices.callsMonthly ? "calls" : priceId && (priceId === this.prices.pilotMonthly || priceId === this.prices.pilotAnnual) ? "pilot" : undefined;
+        const recurring = price?.recurring?.interval;
+        const interval = recurring === "year" ? "year" : recurring === "month" ? "month" : undefined;
+        return { type: "subscription_updated", accountId: s.metadata?.account_id, customerId: id(s.customer), subscriptionId: s.id, status: s.status, trialEnd: s.trial_end ? new Date(s.trial_end * 1000) : null, plan, interval };
       }
       case "customer.subscription.deleted": {
         const s = event.data.object;
@@ -85,6 +89,10 @@ export class StripeBilling implements BillingAdapter {
       case "customer.subscription.trial_will_end": {
         const s = event.data.object;
         return { type: "trial_will_end", customerId: id(s.customer), trialEnd: s.trial_end ? new Date(s.trial_end * 1000) : null };
+      }
+      case "checkout.session.expired": {
+        const s = event.data.object;
+        return { type: "checkout_expired", accountId: s.client_reference_id ?? s.metadata?.account_id ?? "", customerId: id(s.customer) || undefined };
       }
       case "invoice.payment_failed": {
         const inv = event.data.object as Stripe.Invoice & { subscription?: string | { id: string } | null };

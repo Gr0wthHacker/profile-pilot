@@ -118,7 +118,7 @@ describe("text flows: audit fixes", () => {
   it("cancelling one account leaves review notifications on for another account under the same Google business", async () => {
     const t = await createTestEnv();
     const first = await createActiveAccount(t);
-    const second = await createActiveAccount(t, { mobile: "+15125550111" });
+    const second = await createActiveAccount(t, { mobile: "+15125550111", locationId: "locations/second" });
     await t.ctx.db.query(`UPDATE accounts SET google_location_id = '2003' WHERE id = $1`, [second.id]);
     await requestCancellation(t.ctx, first.id, "test");
     await drain(t.ctx);
@@ -232,7 +232,7 @@ describe("text flows: audit fixes", () => {
   it("one account with a broken time zone doesn't stop the scheduler for everyone", async () => {
     const t = await createTestEnv();
     const good = await createActiveAccount(t);
-    const bad = await createActiveAccount(t, { mobile: "+15125550111" });
+    const bad = await createActiveAccount(t, { mobile: "+15125550111", locationId: "locations/second" });
     await t.ctx.db.query(`UPDATE accounts SET timezone = 'Not/AZone', google_location_id = '2003' WHERE id = $1`, [bad.id]);
     await newReview(t, good.id);
     t.clock.advance(49 * HOUR);
@@ -260,9 +260,16 @@ describe("text flows: audit fixes", () => {
     const mail = t.mocks.email.sent.at(-1)!;
     expect(mail.to).toBe("maria@example.com"); // only ever the address already on the account
     const link = /https:\/\/pilot\.test(\/resume\?t=\S+)/.exec(mail.text)![1]!;
-    const resumed = await app.inject({ method: "GET", url: link });
+    // Opening the link (or a mail scanner fetching it) only shows a Continue button.
+    const opened = await app.inject({ method: "GET", url: link });
+    expect(opened.statusCode).toBe(200);
+    expect(String(opened.headers["set-cookie"] ?? "")).not.toContain("pp_session=");
+    const t1 = decodeURIComponent(link.split("t=")[1]!);
+    const post = () => app.inject({ method: "POST", url: "/resume", headers: { "content-type": "application/x-www-form-urlencoded" }, payload: new URLSearchParams({ t: t1 }).toString() });
+    const resumed = await post();
     expect(resumed.statusCode).toBe(302);
     expect(String(resumed.headers["set-cookie"])).toContain("pp_session=");
+    expect((await post()).statusCode).toBe(400); // works once
     t.clock.advance(2 * HOUR);
     expect((await app.inject({ method: "GET", url: link })).statusCode).toBe(400);
     await app.close();

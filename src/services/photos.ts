@@ -2,7 +2,7 @@ import type { AppContext } from "../context.js";
 import { photoProblem, sniffImage } from "../lib/image.js";
 import { clip, stripContactsAndLinks } from "../lib/text.js";
 import { enqueue, type Job } from "../queue/queue.js";
-import { type Account, businessName, googleAccessToken, isServiceable, requireAccount } from "./accounts.js";
+import { type Account, businessName, GoogleDisconnectedError, googleAccessToken, isServiceable, requireAccount, waitingOnGoogle } from "./accounts.js";
 import { sendToOwner } from "./messaging.js";
 
 /**
@@ -21,8 +21,17 @@ type PhotoRow = {
   media_name: string | null;
   post_name: string | null;
   post_url: string | null;
+  post_started_at: Date | null;
   status: string;
 };
+
+/** A post on the profile with exactly our caption, made around the time we tried. */
+async function findOurPost(ctx: AppContext, account: Account, token: string, caption: string, startedAt: Date): Promise<{ name: string; searchUrl?: string } | null> {
+  const posts = await ctx.adapters.google.listLocalPosts(token, account.google_account_name!, account.google_location_id!, 20);
+  const from = startedAt.getTime() - 10 * 60_000;
+  const same = (s: string) => s.replace(/\s+/g, " ").trim(); // Google may tidy line breaks and spaces
+  return posts.find((p) => same(p.summary) === same(caption) && p.createTime.getTime() >= from) ?? null;
+}
 
 export async function receivePhoto(
   ctx: AppContext,
@@ -40,10 +49,44 @@ export async function receivePhoto(
      VALUES ($1, $2, $3, $4, $5, 'received', $6) RETURNING id`,
     [account.id, input.inboundMessageId, first.url, first.contentType ?? null, input.text.trim() || null, ctx.clock.now()],
   );
-  await enqueue(ctx, "photo.process", { photoId: r.rows[0]!.id }, { maxAttempts: 4 });
+  // No words with it: give a caption sent as its own text a minute to arrive (phones often split them).
+  const runAt = input.text.trim() ? undefined : new Date(ctx.clock.now().getTime() + CAPTION_WAIT_MS);
+  await enqueue(ctx, "photo.process", { photoId: r.rows[0]!.id }, { maxAttempts: 4, runAt });
   if (images.length > 1) {
     await sendToOwner(ctx, account, { kind: "info", body: "Got it. I'll post the first photo. Send the others one at a time if you'd like them posted too." });
   }
+}
+
+/** Google's link to the post, kept only if it really is an https link on a google.com host (it goes in texts and on the history page). */
+export function safeGoogleUrl(u: string | undefined): string | null {
+  if (!u) return null;
+  try {
+    const url = new URL(u);
+    return url.protocol === "https:" && (url.hostname === "google.com" || url.hostname.endsWith(".google.com")) ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+const CAPTION_WAIT_MS = 60_000;
+const CAPTION_WINDOW_MS = 3 * 60_000;
+
+/** Words texted on their own just after an uncaptioned photo: they go with that photo. Returns false if there is no such photo. */
+export async function attachCaptionToRecentPhoto(ctx: AppContext, account: Account, text: string): Promise<boolean> {
+  const t = text.trim();
+  if (!t) return false;
+  const now = ctx.clock.now();
+  const r = await ctx.db.query<{ id: string }>(
+    `UPDATE photos SET owner_text = $2 WHERE id = (
+       SELECT id FROM photos WHERE account_id = $1 AND status = 'received' AND owner_text IS NULL AND caption IS NULL AND created_at > $3
+       ORDER BY created_at DESC LIMIT 1) AND owner_text IS NULL
+     RETURNING id`,
+    [account.id, t.slice(0, 1000), new Date(now.getTime() - CAPTION_WINDOW_MS)],
+  );
+  const id = r.rows[0]?.id;
+  if (!id) return false;
+  await ctx.db.query(`UPDATE jobs SET run_at = $2 WHERE type = 'photo.process' AND status = 'queued' AND payload->>'photoId' = $1`, [id, now]);
+  return true;
 }
 
 export async function processPhoto(ctx: AppContext, photoId: string, job: Job): Promise<void> {
@@ -51,6 +94,7 @@ export async function processPhoto(ctx: AppContext, photoId: string, job: Job): 
   const photo = r.rows[0];
   if (!photo || photo.status !== "received") return;
   const account = await requireAccount(ctx, photo.account_id);
+  if (waitingOnGoogle(account)) throw new GoogleDisconnectedError(); // picked up again on reconnect
   if (!isServiceable(account)) {
     await ctx.db.query(`UPDATE photos SET status = 'failed', error = 'account not active' WHERE id = $1`, [photoId]);
     return;
@@ -104,15 +148,22 @@ export async function processPhoto(ctx: AppContext, photoId: string, job: Job): 
     let postUrl = photo.post_url;
     if (!photo.post_name) {
       mediaAdded = true;
-      const post = await ctx.adapters.google.createLocalPost(token, account.google_account_name!, account.google_location_id!, { summary: caption, photoUrl: url });
-      postUrl = post.searchUrl ?? null;
+      // Google has no idempotency key for posts. If an earlier attempt got as far as asking Google,
+      // the post may exist even though we never heard back: look for it before making another.
+      const earlier = photo.post_started_at ? await findOurPost(ctx, account, token, caption, photo.post_started_at) : null;
+      let post = earlier;
+      if (!post) {
+        await ctx.db.query(`UPDATE photos SET post_started_at = $2 WHERE id = $1`, [photoId, ctx.clock.now()]);
+        post = await ctx.adapters.google.createLocalPost(token, account.google_account_name!, account.google_location_id!, { summary: caption, photoUrl: url });
+      }
+      postUrl = safeGoogleUrl(post.searchUrl);
       await ctx.db.query(`UPDATE photos SET post_name = $2, post_url = $3 WHERE id = $1`, [photoId, post.name, postUrl]);
     }
     await ctx.db.query(`UPDATE photos SET status = 'posted', posted_at = $2, error = NULL WHERE id = $1`, [photoId, ctx.clock.now()]);
     const link = postUrl ? `\n\nSee it: ${postUrl}` : "";
     await sendToOwner(ctx, account, { kind: "photo_posted", body: `Posted your photo to Google with this caption: "${caption}"${link}` });
   } catch (e) {
-    if (job.attempts < job.max_attempts) throw e;
+    if (job.attempts < job.max_attempts || e instanceof GoogleDisconnectedError) throw e;
     await ctx.db.query(`UPDATE photos SET status = 'failed', error = $2 WHERE id = $1`, [photoId, (e as Error).message.slice(0, 500)]);
     // Google policy: tell the owner about every change we made, including a half-done one.
     const body = mediaAdded

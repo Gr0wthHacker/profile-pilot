@@ -3,6 +3,7 @@ import type { AppContext } from "../context.js";
 import { DAY } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
 import { requireAccount } from "./accounts.js";
+import { recordTrialUse } from "./trials.js";
 
 /**
  * Leaving and data retention.
@@ -38,6 +39,12 @@ export async function scheduleCancellation(ctx: AppContext, accountId: string, r
     at,
   ]);
   await enqueue(ctx, "account.offboard", { accountId, reason }, { dedupeKey: offboardKey(accountId), maxAttempts: 10, runAt: at });
+}
+
+/** Whether closing this account is queued or under way. */
+export async function offboardScheduled(ctx: AppContext, accountId: string): Promise<boolean> {
+  const r = await ctx.db.query(`SELECT 1 FROM jobs WHERE dedupe_key = $1 AND status IN ('queued', 'running')`, [offboardKey(accountId)]);
+  return r.rowCount > 0;
 }
 
 /** START during the grace period: drop the scheduled offboarding. Returns false if it was too late. */
@@ -95,6 +102,8 @@ export async function offboard(ctx: AppContext, accountId: string): Promise<void
 
   const now = ctx.clock.now();
   await ctx.db.tx(async (t) => {
+    // Remember (as keyed hashes) that this person and profile had their trial, before the values are cleared.
+    if (a.stripe_subscription_id || a.billing_status !== "none") await recordTrialUse(ctx, a, t);
     await t.query(`DELETE FROM api_content WHERE account_id = $1`, [accountId]);
     await t.query(`UPDATE photos SET storage_deleted_at = $2, storage_key = NULL, source_url = NULL, owner_text = NULL, caption = NULL WHERE account_id = $1`, [accountId, now]);
     // Drafts quote reviewer names: remove their text with the account.
@@ -135,10 +144,7 @@ export async function purgeExpired(ctx: AppContext): Promise<{ apiContent: numbe
     `SELECT id, storage_key FROM photos WHERE storage_key IS NOT NULL AND storage_deleted_at IS NULL AND created_at < $1`,
     [cutoff],
   );
-  for (const p of old.rows) {
-    await ctx.adapters.storage.delete(p.storage_key);
-    await ctx.db.query(`UPDATE photos SET storage_deleted_at = $2, storage_key = NULL WHERE id = $1`, [p.id, now]);
-  }
+  // Database purges first; then stored photos, each on its own, so one storage error can't stop the rest.
   // A draft still queued after 30 days is too old to ask about, and its text names the reviewer.
   await ctx.db.query(`UPDATE review_drafts SET status = 'expired', decision = 'stale', draft_text = '' WHERE status = 'queued' AND created_at < $1`, [cutoff]);
   // Star ratings and Google's moderation reasons on our drafts are Google data too.
@@ -159,5 +165,15 @@ export async function purgeExpired(ctx: AppContext): Promise<{ apiContent: numbe
        AND NOT EXISTS (SELECT 1 FROM oauth_states o WHERE o.account_id = a.id)`,
     [new Date(now.getTime() - 7 * DAY)],
   );
-  return { apiContent: api.rowCount, messages: msgs.rowCount, photos: old.rows.length };
+  let photos = 0;
+  for (const p of old.rows) {
+    try {
+      await ctx.adapters.storage.delete(p.storage_key);
+      await ctx.db.query(`UPDATE photos SET storage_deleted_at = $2, storage_key = NULL WHERE id = $1`, [p.id, now]);
+      photos++;
+    } catch (e) {
+      ctx.log.warn("photo delete failed; retried on the next purge", { error: String(e), photoId: p.id });
+    }
+  }
+  return { apiContent: api.rowCount, messages: msgs.rowCount, photos };
 }
