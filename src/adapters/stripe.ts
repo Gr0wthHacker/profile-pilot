@@ -1,5 +1,5 @@
 import Stripe from "stripe";
-import type { BillingAdapter, BillingEvent, BillingInterval } from "./types.js";
+import type { BillingAdapter, BillingEvent, BillingInterval, Plan } from "./types.js";
 import { WebhookAuthError } from "./types.js";
 
 /** Stripe Checkout with a 14-day trial and a card on file, plus the billing portal. */
@@ -9,14 +9,15 @@ export class StripeBilling implements BillingAdapter {
   constructor(
     secretKey: string,
     private webhookSecret: string,
-    private prices: { pilotMonthly: string; pilotAnnual?: string },
+    private prices: { pilotMonthly: string; pilotAnnual?: string; callsMonthly?: string; callsAnnual?: string },
   ) {
     this.stripe = new Stripe(secretKey);
   }
 
-  async createCheckout(input: { accountId: string; email: string; customerId?: string; interval: BillingInterval; successUrl: string; cancelUrl: string; trialDays: number }) {
-    const price = input.interval === "year" ? this.prices.pilotAnnual : this.prices.pilotMonthly;
-    if (!price) throw new Error(`No Stripe price configured for ${input.interval}ly billing`);
+  async createCheckout(input: { accountId: string; email: string; customerId?: string; plan: Plan; interval: BillingInterval; successUrl: string; cancelUrl: string; trialDays: number }) {
+    const year = input.interval === "year";
+    const price = input.plan === "calls" ? (year ? this.prices.callsAnnual : this.prices.callsMonthly) : year ? this.prices.pilotAnnual : this.prices.pilotMonthly;
+    if (!price) throw new Error(`No Stripe price configured for plan ${input.plan}, ${input.interval}ly billing`);
     const session = await this.stripe.checkout.sessions.create({
       mode: "subscription",
       // Reuse the customer from an earlier, abandoned checkout so one owner never gets two.
@@ -26,13 +27,13 @@ export class StripeBilling implements BillingAdapter {
       payment_method_collection: "always",
       subscription_data: {
         trial_period_days: input.trialDays,
-        metadata: { account_id: input.accountId },
+        metadata: { account_id: input.accountId, plan: input.plan },
         trial_settings: { end_behavior: { missing_payment_method: "cancel" } },
       },
-      metadata: { account_id: input.accountId },
+      metadata: { account_id: input.accountId, plan: input.plan },
       success_url: input.successUrl,
       cancel_url: input.cancelUrl,
-    }, { idempotencyKey: `checkout:${input.accountId}:${input.interval}:${Math.floor(Date.now() / 600_000)}` }); // a double click within 10 minutes gets the same session
+    }, { idempotencyKey: `checkout:${input.accountId}:${input.plan}:${input.interval}:${Math.floor(Date.now() / 600_000)}` }); // a double click within 10 minutes gets the same session
     if (!session.url) throw new Error("Stripe returned no checkout URL");
     return { url: session.url };
   }
@@ -67,15 +68,19 @@ export class StripeBilling implements BillingAdapter {
     switch (event.type) {
       case "checkout.session.completed": {
         const s = event.data.object;
-        return { type: "checkout_completed", accountId: s.client_reference_id ?? s.metadata?.account_id ?? "", customerId: id(s.customer), subscriptionId: id(s.subscription) };
+        const plan = s.metadata?.plan === "calls" ? "calls" : s.metadata?.plan === "pilot" ? "pilot" : undefined;
+        return { type: "checkout_completed", accountId: s.client_reference_id ?? s.metadata?.account_id ?? "", customerId: id(s.customer), subscriptionId: id(s.subscription), plan };
       }
       case "customer.subscription.created":
       case "customer.subscription.updated": {
         const s = event.data.object;
-        // The interval follows the price on the subscription, so a switch made in Stripe's portal carries over.
-        const recurring = s.items?.data?.[0]?.price?.recurring?.interval;
+        // The plan and interval follow the price on the subscription, so a switch made in Stripe's portal carries over.
+        const price = s.items?.data?.[0]?.price;
+        const priceId = price?.id;
+        const plan = priceId && (priceId === this.prices.callsMonthly || priceId === this.prices.callsAnnual) ? "calls" : priceId && (priceId === this.prices.pilotMonthly || priceId === this.prices.pilotAnnual) ? "pilot" : undefined;
+        const recurring = price?.recurring?.interval;
         const interval = recurring === "year" ? "year" : recurring === "month" ? "month" : undefined;
-        return { type: "subscription_updated", accountId: s.metadata?.account_id, customerId: id(s.customer), subscriptionId: s.id, status: s.status, trialEnd: s.trial_end ? new Date(s.trial_end * 1000) : null, interval };
+        return { type: "subscription_updated", accountId: s.metadata?.account_id, customerId: id(s.customer), subscriptionId: s.id, status: s.status, trialEnd: s.trial_end ? new Date(s.trial_end * 1000) : null, plan, interval };
       }
       case "customer.subscription.deleted": {
         const s = event.data.object;

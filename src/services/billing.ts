@@ -1,4 +1,4 @@
-import type { BillingEvent, BillingInterval } from "../adapters/types.js";
+import type { BillingEvent, BillingInterval, Plan } from "../adapters/types.js";
 import type { AppContext } from "../context.js";
 import { isoDate, localParts, shortDate } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
@@ -11,26 +11,39 @@ import { recordTrialUse, trialUsedBefore } from "./trials.js";
 /** Subscription states in which the account still has a live Stripe subscription. */
 const LIVE = new Set(["trialing", "active", "past_due", "unpaid", "incomplete"]);
 
-/** Stripe: 14-day trial with a card on file, $24/mo Pilot plan. */
+/** Stripe: 14-day trial with a card on file. Pilot is $24/mo; Pilot + Calls is $39/mo behind CALLS_TIER_ENABLED. */
+export const PLAN_PRICE: Record<Plan, number> = { pilot: 24, calls: 39 };
+
+/** The plan an owner may pick: Calls only while the tier is switched on. */
+export function allowedPlan(ctx: AppContext, requested: unknown): Plan {
+  return requested === "calls" && ctx.config.CALLS_TIER_ENABLED ? "calls" : "pilot";
+}
+
+/** Yearly is ten times monthly (two months free): Pilot $240, Pilot + Calls $390. */
+export const PLAN_YEARLY_PRICE: Record<Plan, number> = { pilot: 240, calls: 390 };
 
 /** The price in words, for texts and pages. */
-export function priceLabel(interval: string): string {
-  return interval === "year" ? "$240 a year" : "$24 a month";
+export function priceLabel(interval: string, plan: string = "pilot"): string {
+  const p: Plan = plan === "calls" ? "calls" : "pilot";
+  return interval === "year" ? `$${PLAN_YEARLY_PRICE[p]} a year` : `$${PLAN_PRICE[p]} a month`;
 }
 
-/** Yearly billing needs its own Stripe price; mock billing always offers it. */
-export function annualOffered(ctx: AppContext): boolean {
-  return ctx.config.modes.billing === "mock" || Boolean(ctx.config.STRIPE_PRICE_PILOT_ANNUAL);
+/** Yearly billing needs its own Stripe price for each plan; mock billing always offers it. */
+export function annualOffered(ctx: AppContext, plan: Plan = "pilot"): boolean {
+  if (ctx.config.modes.billing === "mock") return true;
+  return Boolean(plan === "calls" ? ctx.config.STRIPE_PRICE_CALLS_ANNUAL : ctx.config.STRIPE_PRICE_PILOT_ANNUAL);
 }
 
-export async function startCheckout(ctx: AppContext, account: Account, interval: BillingInterval = "month"): Promise<string> {
+export async function startCheckout(ctx: AppContext, account: Account, plan: Plan = "pilot", interval: BillingInterval = "month"): Promise<string> {
+  const chosen = allowedPlan(ctx, plan);
   const base = ctx.config.PUBLIC_BASE_URL;
   const trialDays = (await trialUsedBefore(ctx, account)) ? 0 : ctx.config.TRIAL_DAYS;
   const { url } = await ctx.adapters.billing.createCheckout({
     accountId: account.id,
     email: account.email,
     customerId: account.stripe_customer_id ?? undefined,
-    interval: interval === "year" && annualOffered(ctx) ? "year" : "month",
+    plan: chosen,
+    interval: interval === "year" && annualOffered(ctx, chosen) ? "year" : "month",
     successUrl: `${base}/onboarding?checkout=done`,
     cancelUrl: `${base}/onboarding?checkout=cancelled`,
     trialDays,
@@ -83,6 +96,7 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
            billing_status = CASE WHEN billing_status = 'none' THEN 'trialing' ELSE billing_status END WHERE id = $1`,
         [a.id, ev.customerId, ev.subscriptionId],
       );
+      if (ev.plan) await applyPlan(ctx, a, ev.plan);
       await recordTrialUse(ctx, a);
       return;
     }
@@ -98,6 +112,7 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
            billing_interval = COALESCE($7, billing_interval) WHERE id = $1`,
         [a.id, ev.customerId, ev.subscriptionId, ev.status, ev.trialEnd, ev.created ?? null, ev.interval ?? null],
       );
+      if (ev.plan) await applyPlan(ctx, a, ev.plan);
       // Back in good standing after a failed payment: drafts that queued meanwhile go out.
       if (["past_due", "unpaid", "incomplete"].includes(a.billing_status) && ["active", "trialing"].includes(ev.status) && a.sms_opt_in_at) {
         await enqueue(ctx, "review.prompt_next", { accountId: a.id });
@@ -143,6 +158,24 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
   }
 }
 
+/**
+ * Record the plan the subscription is on. Moving to Calls gets the owner a voice number (once
+ * they're set up); moving back to Pilot gives the number back. A Calls price arriving while the
+ * tier is switched off is kept as Pilot, so nothing is bought until the flag is on.
+ */
+export async function applyPlan(ctx: AppContext, a: Account, plan: Plan): Promise<void> {
+  const effective = allowedPlan(ctx, plan);
+  if (plan === "calls" && effective !== "calls") {
+    ctx.log.warn("calls plan while CALLS_TIER_ENABLED is off", { accountId: a.id });
+    // Turning the tier off stops new sales. It must not move paying Calls customers to Pilot and give their numbers away.
+    if (a.plan === "calls") return;
+  }
+  if (effective === a.plan) return;
+  await ctx.db.query(`UPDATE accounts SET plan = $2 WHERE id = $1`, [a.id, effective]);
+  if (effective === "calls" && a.status === "active") await enqueue(ctx, "calls.provision", { accountId: a.id });
+  if (effective === "pilot" && a.voice_number) await enqueue(ctx, "calls.release", { accountId: a.id });
+}
+
 async function cancelOrphan(ctx: AppContext, a: Account, subscriptionId: string): Promise<void> {
   let error: string | undefined;
   try {
@@ -180,6 +213,6 @@ export async function sendTrialEndingText(ctx: AppContext, accountId: string, tr
   const did = r || p ? `So far we've posted ${r} ${r === 1 ? "reply" : "replies"} and ${p} ${p === 1 ? "photo" : "photos"} for you.` : "Text a job photo any time and I'll post it.";
   await sendToOwner(ctx, a, {
     kind: "trial_ending",
-    body: `Your Profile Pilot trial ends${when}, then it's ${priceLabel(a.billing_interval)}. ${did} To cancel, reply CANCEL.`,
+    body: `Your Profile Pilot trial ends${when}, then it's ${priceLabel(a.billing_interval, a.plan)}. ${did} To cancel, reply CANCEL.`,
   });
 }

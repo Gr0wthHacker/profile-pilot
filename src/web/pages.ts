@@ -5,7 +5,7 @@ import { formatUsPhone, normalizeUsPhone } from "../lib/phone.js";
 import { localParts, localTime, shortDate } from "../lib/time.js";
 import { type Account, createAccount, findByMobile, getAccount, ValidationError } from "../services/accounts.js";
 import { hitRateLimit } from "../services/ratelimit.js";
-import { annualOffered, handleBillingEvent, priceLabel, startCheckout } from "../services/billing.js";
+import { allowedPlan, annualOffered, handleBillingEvent, priceLabel, startCheckout } from "../services/billing.js";
 import { maskPhone } from "../services/messaging.js";
 import { requestCancellation } from "../services/offboarding.js";
 import { AUTO_REPLY_TEXT, CONSENT_TEXT, connectGoogle, FREE_NOTICE, giveConsent, listLocationsFor, onboardingStep, selectLocation, sendOptInPrompt, UserFacingError } from "../services/onboarding.js";
@@ -160,7 +160,16 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
           reply,
           page(
             "Start your trial",
-            html`<h1>Start your free trial</h1><div class="card"><p>14 days free, then ${annualOffered(ctx) ? "$24 a month, or $240 a year (two months free)" : "$24 a month"}. You won't be charged today, and you can cancel any time by texting CANCEL.</p>
+            ctx.config.CALLS_TIER_ENABLED
+              ? html`<h1>Start your free trial</h1><div class="card"><p>14 days free on either plan. You won't be charged today, and you can cancel any time by texting CANCEL.</p>
+${q.checkout === "cancelled" ? html`<p class="error">Checkout was cancelled. You can try again.</p>` : ""}
+<h2>Pilot, ${annualOffered(ctx) ? "$24 a month or $240 a year" : "$24 a month"}</h2><p>Review replies you approve by text, photo posts, and a Monday report.</p>
+<a class="btn" href="/onboarding/billing?plan=pilot">Start Pilot trial, then $24 a month</a>
+${annualOffered(ctx) ? html`<p><a class="btn btn-quiet" href="/onboarding/billing?plan=pilot&interval=year">Start Pilot trial, then $240 a year</a></p>` : ""}
+<h2>Pilot + Calls, ${annualOffered(ctx, "calls") ? "$39 a month or $390 a year" : "$39 a month"}</h2><p>Everything in Pilot, plus missed calls caught by your own Profile Pilot number and texted to you with the caller's name, the job and how urgent it is.</p>
+<a class="btn" href="/onboarding/billing?plan=calls">Start Pilot + Calls trial, then $39 a month</a>
+${annualOffered(ctx, "calls") ? html`<p><a class="btn btn-quiet" href="/onboarding/billing?plan=calls&interval=year">Start Pilot + Calls trial, then $390 a year</a></p>` : ""}</div>`
+              : html`<h1>Start your free trial</h1><div class="card"><p>14 days free, then ${annualOffered(ctx) ? "$24 a month, or $240 a year (two months free)" : "$24 a month"}. You won't be charged today, and you can cancel any time by texting CANCEL.</p>
 ${q.checkout === "cancelled" ? html`<p class="error">Checkout was cancelled. You can try again.</p>` : ""}
 <a class="btn" href="/onboarding/billing">Start trial, then $24 a month</a>
 ${annualOffered(ctx) ? html`<p><a class="btn btn-quiet" href="/onboarding/billing?interval=year">Start trial, then $240 a year</a></p>` : ""}</div>`,
@@ -207,8 +216,9 @@ ${q.error ? html`<p class="error" role="alert">${q.error === "limit" ? "You've a
     if (!a) return reply.redirect("/");
     // One subscription per account: once checkout has completed, card changes go through the billing portal.
     if (a.billing_status !== "none") return reply.redirect("/onboarding");
-    const interval = (req.query as Body).interval === "year" ? "year" : "month";
-    return reply.redirect(await startCheckout(ctx, a, interval));
+    const q = req.query as Body;
+    const interval = q.interval === "year" ? "year" : "month";
+    return reply.redirect(await startCheckout(ctx, a, allowedPlan(ctx, q.plan), interval));
   });
 
   // ---------- Google OAuth ----------
@@ -405,7 +415,7 @@ ${error ? html`<p class="error">${error}</p>` : ""}
       case "trialing":
         return a.trial_ends_at ? `Free trial until ${day(a.trial_ends_at)}` : "Free trial";
       case "active":
-        return `Pilot, ${priceLabel(a.billing_interval)}`;
+        return `${a.plan === "calls" ? "Pilot + Calls" : "Pilot"}, ${priceLabel(a.billing_interval, a.plan)}`;
       case "past_due":
       case "unpaid":
         return "Payment overdue";
@@ -524,8 +534,10 @@ ${photos.rows.length ? html`<h2>Photos posted</h2><div class="card"><ul class="l
       if (!a || a.id !== accountId) return reply.code(404).send("unknown account");
       if (a.billing_status !== "none") return reply.redirect("/onboarding");
       const trialEnd = new Date(ctx.clock.now().getTime() + ctx.config.TRIAL_DAYS * 86400_000);
-      await handleBillingEvent(ctx, { type: "checkout_completed", accountId, customerId: `cus_mock_${a.id.slice(0, 8)}`, subscriptionId: `sub_mock_${a.id.slice(0, 8)}` });
-      await handleBillingEvent(ctx, { type: "subscription_updated", accountId, customerId: `cus_mock_${a.id.slice(0, 8)}`, subscriptionId: `sub_mock_${a.id.slice(0, 8)}`, status: "trialing", trialEnd, interval: (req.query as Body).interval === "year" ? "year" : "month" });
+      const plan = allowedPlan(ctx, (req.query as Body).plan);
+      const interval = (req.query as Body).interval === "year" ? "year" : "month";
+      await handleBillingEvent(ctx, { type: "checkout_completed", accountId, customerId: `cus_mock_${a.id.slice(0, 8)}`, subscriptionId: `sub_mock_${a.id.slice(0, 8)}`, plan });
+      await handleBillingEvent(ctx, { type: "subscription_updated", accountId, customerId: `cus_mock_${a.id.slice(0, 8)}`, subscriptionId: `sub_mock_${a.id.slice(0, 8)}`, status: "trialing", trialEnd, plan, interval });
       return reply.redirect("/onboarding?checkout=done");
     });
   }

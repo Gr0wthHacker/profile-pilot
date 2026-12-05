@@ -1,5 +1,6 @@
 import { MockAlerts, MockBilling, MockEmail, MockGoogle, MockLlm, MockPubSubVerifier, MockSms, MockStorage } from "../src/adapters/mocks.js";
 import type { InboundSms } from "../src/adapters/types.js";
+import { MockTranscriber, MockVoice } from "../src/calls/mocks.js";
 import { loadConfig } from "../src/config.js";
 import { type AppContext, createContext, silentLogger } from "../src/context.js";
 import { createPgliteDb } from "../src/db/db.js";
@@ -17,6 +18,8 @@ export type Mocks = {
   storage: MockStorage;
   llm: MockLlm;
   billing: MockBilling;
+  voice: MockVoice;
+  transcriber: MockTranscriber;
 };
 
 export type TestEnv = { ctx: AppContext; clock: ManualClock; mocks: Mocks };
@@ -37,6 +40,8 @@ export async function createTestEnv(env: Record<string, string> = {}): Promise<T
     storage: new MockStorage(),
     llm: new MockLlm(),
     billing: new MockBilling(config.PUBLIC_BASE_URL),
+    voice: new MockVoice(),
+    transcriber: new MockTranscriber(),
   };
   mocks.google.now = () => clock.now().getTime();
   const ctx = createContext({ config, db, clock, log: silentLogger, adapters: { ...mocks, pubsub: new MockPubSubVerifier(config.PUBSUB_MOCK_TOKEN) } });

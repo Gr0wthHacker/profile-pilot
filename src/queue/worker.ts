@@ -1,3 +1,4 @@
+import { forwardingTestTimeout, processCall, provisionNumber, releaseNumber, sweepCall } from "../calls/service.js";
 import type { AppContext } from "../context.js";
 import { offboard, purgeExpired } from "../services/offboarding.js";
 import { sendCheckoutReminder, sendTrialEndingText } from "../services/billing.js";
@@ -37,6 +38,11 @@ const handlers: { [T in JobType]: Handler<T> } = {
     ctx.log.info("retention purge", r);
   },
   "scheduler.tick": (ctx) => schedulerTick(ctx),
+  "calls.provision": (ctx, p) => provisionNumber(ctx, p.accountId),
+  "calls.release": (ctx, p) => releaseNumber(ctx, p.accountId),
+  "call.process": (ctx, p) => processCall(ctx, p.callId, p.wait),
+  "call.sweep": (ctx, p) => sweepCall(ctx, p.callId),
+  "call.test_timeout": (ctx, p) => forwardingTestTimeout(ctx, p.testId),
   "google.enable_notifications": (ctx, p) => enableReviewNotifications(ctx, p.accountId),
 };
 
@@ -75,7 +81,17 @@ async function queueDailyAccountChecks(ctx: AppContext, day: string): Promise<vo
 }
 
 /** Job types whose final failure leaves a customer worse off than a missed text: page a person. */
-const ALERT_ON_FAILURE: ReadonlySet<JobType> = new Set<JobType>(["account.offboard", "review.post_reply", "photo.process", "retention.purge", "message.deliver"]);
+const ALERT_ON_FAILURE: ReadonlySet<JobType> = new Set<JobType>([
+  "account.offboard",
+  "review.post_reply",
+  "photo.process",
+  "retention.purge",
+  "message.deliver",
+  "call.process",
+  "call.sweep",
+  "calls.provision",
+  "calls.release",
+]);
 
 /** Run one job if one is due. Returns false when the queue had nothing runnable. */
 export async function runOnce(ctx: AppContext, opts: { heartbeatMs?: number } = {}): Promise<boolean> {

@@ -24,6 +24,8 @@ const schema = z.object({
   STORAGE_MODE: mode.optional(),
   LLM_MODE: mode.optional(),
   BILLING_MODE: mode.optional(),
+  VOICE_MODE: mode.optional(),
+  TRANSCRIBE_MODE: mode.optional(),
 
   // Google Cloud project (one project for all customers, per Google policy)
   GOOGLE_CLIENT_ID: z.string().optional(),
@@ -63,6 +65,18 @@ const schema = z.object({
   STRIPE_PRICE_PILOT_ANNUAL: z.string().optional(), // $240 a year; the yearly choice is offered only when this is set (always in mock mode)
   TRIAL_DAYS: z.coerce.number().int().default(14),
 
+  // Calls tier ($39). Off until the flag is set.
+  CALLS_TIER_ENABLED: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((v) => v === "true"),
+  TELNYX_CONNECTION_ID: z.string().optional(), // Call Control application for the voice numbers
+  CALLS_TEST_FROM_NUMBER: z.string().optional(), // one of our numbers, used to place the forwarding test call
+  DEEPGRAM_API_KEY: z.string().optional(),
+  STRIPE_PRICE_CALLS_MONTHLY: z.string().optional(),
+  STRIPE_PRICE_CALLS_ANNUAL: z.string().optional(), // $390 a year; yearly Pilot + Calls is offered only when this is set (always in mock mode)
+  CALL_RECORDING_RETENTION_DAYS: z.coerce.number().int().default(30),
+
   // Behaviour
   APPROVAL_WINDOW_HOURS: z.coerce.number().default(48),
   STOP_GRACE_DAYS: z.coerce.number().min(0).max(7).default(3), // STOP closes the account after this; START before then keeps it
@@ -80,7 +94,7 @@ const schema = z.object({
 
 export type Mode = z.infer<typeof mode>;
 
-export interface Config extends Omit<z.infer<typeof schema>, "GOOGLE_MODE" | "SMS_MODE" | "EMAIL_MODE" | "STORAGE_MODE" | "LLM_MODE" | "BILLING_MODE"> {
+export interface Config extends Omit<z.infer<typeof schema>, "GOOGLE_MODE" | "SMS_MODE" | "EMAIL_MODE" | "STORAGE_MODE" | "LLM_MODE" | "BILLING_MODE" | "VOICE_MODE" | "TRANSCRIBE_MODE"> {
   modes: {
     google: Mode;
     sms: Mode;
@@ -88,6 +102,8 @@ export interface Config extends Omit<z.infer<typeof schema>, "GOOGLE_MODE" | "SM
     storage: Mode;
     llm: Mode;
     billing: Mode;
+    voice: Mode;
+    transcribe: Mode;
   };
   fromNumbers: string[];
 }
@@ -104,6 +120,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       storage: parsed.STORAGE_MODE ?? d,
       llm: parsed.LLM_MODE ?? d,
       billing: parsed.BILLING_MODE ?? d,
+      voice: parsed.VOICE_MODE ?? d,
+      transcribe: parsed.TRANSCRIBE_MODE ?? d,
     },
     fromNumbers: parsed.TELNYX_FROM_NUMBERS.split(",").map((s) => s.trim()).filter(Boolean),
   };
@@ -124,15 +142,18 @@ function validateLive(c: Config): void {
   need(c.modes.storage === "live", ["S3_BUCKET", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"]);
   need(c.modes.llm === "live", ["ANTHROPIC_API_KEY"]);
   need(c.modes.billing === "live", ["STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_PRICE_PILOT_MONTHLY"]);
+  need(c.CALLS_TIER_ENABLED && c.modes.voice === "live", ["TELNYX_API_KEY", "TELNYX_PUBLIC_KEY", "TELNYX_CONNECTION_ID", "CALLS_TEST_FROM_NUMBER"]);
+  need(c.CALLS_TIER_ENABLED && c.modes.transcribe === "live", ["DEEPGRAM_API_KEY"]);
+  need(c.CALLS_TIER_ENABLED && c.modes.billing === "live", ["STRIPE_PRICE_CALLS_MONTHLY"]);
   need(c.NODE_ENV === "production", ["DATABASE_URL", "TOKEN_ENCRYPTION_KEY", "SESSION_SECRET"]);
   // Real customer tokens never get encrypted with the built-in dev key, whatever NODE_ENV says.
-  need(Object.values(c.modes).some((m) => m === "live"), ["TOKEN_ENCRYPTION_KEY", "SESSION_SECRET"]);
+  need(activeModes(c).some(([, m]) => m === "live"), ["TOKEN_ENCRYPTION_KEY", "SESSION_SECRET"]);
   if (missing.length) {
     throw new Error(`Missing environment variables for live mode: ${[...new Set(missing)].join(", ")}`);
   }
   if (c.NODE_ENV === "production") {
     // A mock adapter in production would accept unsigned webhooks and fake payments.
-    const mocks = Object.entries(c.modes).filter(([, m]) => m === "mock").map(([k]) => k);
+    const mocks = mockModes(c);
     if (mocks.length) throw new Error(`NODE_ENV=production cannot run mock adapters: ${mocks.join(", ")}`);
     if (!c.PUBLIC_BASE_URL.startsWith("https://")) throw new Error("PUBLIC_BASE_URL must be https in production");
     if (Buffer.from(c.TOKEN_ENCRYPTION_KEY ?? "", "base64").length !== 32) throw new Error("TOKEN_ENCRYPTION_KEY must be 32 bytes, base64");
@@ -142,5 +163,10 @@ function validateLive(c: Config): void {
 
 /** True when any adapter is a mock: used to warn loudly at startup and to gate dev-only routes. */
 export function mockModes(c: Config): string[] {
-  return Object.entries(c.modes).filter(([, m]) => m === "mock").map(([k]) => k);
+  return activeModes(c).filter(([, m]) => m === "mock").map(([k]) => k);
+}
+
+/** The adapters in use: voice and transcription only count while the Calls tier is switched on. */
+function activeModes(c: Config): Array<[string, Mode]> {
+  return Object.entries(c.modes).filter(([k]) => c.CALLS_TIER_ENABLED || (k !== "voice" && k !== "transcribe"));
 }

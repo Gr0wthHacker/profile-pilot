@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
+import type { VoicemailInput, VoicemailSummary } from "../calls/types.js";
 import type {
   AlertAdapter,
   BillingAdapter,
+  Plan,
   BillingEvent,
   BillingInterval,
   CaptionInput,
@@ -211,6 +213,14 @@ export class MockLlm implements LlmAdapter {
     if (input.starRating >= 4) return `Thanks so much${n ? `, ${n}` : ""}! We're glad we could help. - ${input.ownerFirstName}`;
     return `${n ? `${n}, thank` : "Thank"} you for the feedback. I'm sorry we fell short and I'd like to make it right. Please give us a call. - ${input.ownerFirstName}`;
   }
+  voicemails: VoicemailInput[] = [];
+  async summarizeVoicemail(input: VoicemailInput): Promise<VoicemailSummary> {
+    this.voicemails.push(input);
+    const a = input.answers;
+    const urgent = /\b(urgent|emergency|now|today|flood|leak)/i.test(a.urgency ?? "");
+    const name = a.name?.replace(/^(this is|it's|my name is)\s+/i, "").replace(/[.!]+$/, "").trim() || null;
+    return { callerName: name, job: a.job ?? null, urgency: urgent ? "urgent" : a.urgency ? "soon" : "unknown", summary: (a.job ?? "They left a message.").replace(/[.]+$/, "") + "." };
+  }
   async writeCaption(input: CaptionInput): Promise<string> {
     this.captions.push({ businessName: input.businessName, ownerText: input.ownerText });
     return input.ownerText ? `Another job done by ${input.businessName}: ${input.ownerText.replace(/\s+/g, " ").trim()}.` : `Another job done right by ${input.businessName}.`;
@@ -218,13 +228,13 @@ export class MockLlm implements LlmAdapter {
 }
 
 export class MockBilling implements BillingAdapter {
-  checkouts: Array<{ accountId: string; email: string; interval: BillingInterval }> = [];
+  checkouts: Array<{ accountId: string; email: string; plan: Plan; interval: BillingInterval }> = [];
   cancelled: string[] = [];
   constructor(private baseUrl: string) {}
-  async createCheckout(input: { accountId: string; email: string; interval: BillingInterval; successUrl: string }) {
-    this.checkouts.push({ accountId: input.accountId, email: input.email, interval: input.interval });
+  async createCheckout(input: { accountId: string; email: string; plan: Plan; interval: BillingInterval; successUrl: string }) {
+    this.checkouts.push({ accountId: input.accountId, email: input.email, plan: input.plan, interval: input.interval });
     // In mock mode the "checkout" goes straight to a dev endpoint that fakes Stripe's webhook.
-    return { url: `${this.baseUrl}/dev/mock-checkout?account=${encodeURIComponent(input.accountId)}&interval=${input.interval}` };
+    return { url: `${this.baseUrl}/dev/mock-checkout?account=${encodeURIComponent(input.accountId)}&plan=${input.plan}&interval=${input.interval}` };
   }
   async createPortal() {
     return { url: `${this.baseUrl}/history?portal=mock` };

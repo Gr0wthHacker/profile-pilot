@@ -191,6 +191,61 @@ CREATE INDEX rate_events_bucket ON rate_events (bucket, at);
 `,
   },
   {
+    id: "003_calls",
+    sql: `
+-- Calls tier ($39): one voice-only number per owner for missed-call catching.
+ALTER TABLE accounts ADD COLUMN plan text NOT NULL DEFAULT 'pilot'; -- pilot | calls
+ALTER TABLE accounts ADD COLUMN voice_number text;
+ALTER TABLE accounts ADD COLUMN carrier text;
+ALTER TABLE accounts ADD COLUMN forwarding_verified_at timestamptz;
+CREATE UNIQUE INDEX accounts_voice_number_live ON accounts (voice_number) WHERE voice_number IS NOT NULL AND status <> 'deleted';
+
+CREATE TABLE voice_events (
+  event_id text PRIMARY KEY,
+  received_at timestamptz NOT NULL
+);
+
+CREATE TABLE calls (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  account_id uuid NOT NULL REFERENCES accounts(id),
+  call_control_id text NOT NULL UNIQUE,
+  caller text NOT NULL,
+  status text NOT NULL,             -- in_progress | ended | processed
+  step text,
+  recordings_started int NOT NULL DEFAULT 0,
+  caller_name text,
+  job text,
+  urgency text,
+  summary text,
+  started_at timestamptz NOT NULL,
+  ended_at timestamptz,
+  processed_at timestamptz
+);
+CREATE INDEX calls_account_time ON calls (account_id, started_at);
+
+CREATE TABLE call_recordings (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  call_id uuid NOT NULL REFERENCES calls(id),
+  prompt text NOT NULL,             -- name | job | urgency
+  provider_url text,
+  storage_key text,
+  transcript text,
+  created_at timestamptz NOT NULL,
+  deleted_at timestamptz,
+  UNIQUE (call_id, prompt)
+);
+
+CREATE TABLE forwarding_tests (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  account_id uuid NOT NULL REFERENCES accounts(id),
+  call_control_id text,
+  status text NOT NULL,             -- calling | verified | answered | failed
+  started_at timestamptz NOT NULL,
+  finished_at timestamptz
+);
+`,
+  },
+  {
     id: "004_round4",
     sql: `
 ALTER TABLE photos ADD COLUMN post_started_at timestamptz;          -- set just before createLocalPost; a retry looks for that post first
@@ -202,6 +257,34 @@ ALTER TABLE accounts ADD COLUMN resume_nonce text;                  -- one-time 
 CREATE TABLE trials_used (hash text PRIMARY KEY, account_id uuid NOT NULL, used_at timestamptz NOT NULL);
 -- One live account per Google profile, enforced by the database and not only by a check before the update.
 CREATE UNIQUE INDEX accounts_one_live_per_profile ON accounts (google_location_id) WHERE google_location_id IS NOT NULL AND status <> 'deleted';
+`,
+  },
+  {
+    id: "005_calls_round5",
+    sql: `
+-- Every voice number we have bought, so one is never lost, bought twice or handed to a second customer.
+-- ordered: bought, not yet saved on the account. active: on the account. held: kept after a move to Pilot or a
+-- close, because the owner's phone may still forward to it. releasing/released: given back to the carrier.
+CREATE TABLE voice_numbers (
+  phone_number text PRIMARY KEY,
+  account_id uuid NOT NULL REFERENCES accounts(id),
+  status text NOT NULL,
+  hold_until timestamptz,
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL,
+  released_at timestamptz
+);
+CREATE INDEX voice_numbers_account ON voice_numbers (account_id, status);
+CREATE INDEX voice_numbers_hold ON voice_numbers (status, hold_until);
+INSERT INTO voice_numbers (phone_number, account_id, status, created_at, updated_at)
+  SELECT voice_number, id, 'active', now(), now() FROM accounts WHERE voice_number IS NOT NULL AND status <> 'deleted';
+
+ALTER TABLE call_recordings ADD COLUMN provider_recording_id text; -- the carrier's copy, deleted once we have ours
+ALTER TABLE calls ADD COLUMN answered_at timestamptz;               -- set once our answer command went through
+ALTER TABLE calls ADD COLUMN alerted_at timestamptz;                -- when the owner was told about this call
+ALTER TABLE calls ADD COLUMN merged_into uuid;                      -- a repeat hang-up folded into an earlier alert
+ALTER TABLE calls ADD COLUMN repeat_count int NOT NULL DEFAULT 0;   -- repeat hang-ups folded into this alert
+CREATE INDEX calls_account_caller ON calls (account_id, caller, started_at);
 `,
   },
 ];
