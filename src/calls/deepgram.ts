@@ -9,7 +9,8 @@ export class DeepgramTranscriber implements TranscriptionAdapter {
   ) {}
 
   async transcribe(audio: Buffer, contentType: string): Promise<string> {
-    const q = new URLSearchParams({ model: this.model, smart_format: "true", language: "en-US" });
+    const q = new URLSearchParams({ model: this.model, smart_format: "true", language: "en-US", mip_opt_out: "true" });
+    // mip_opt_out: callers' recordings are not used to train Deepgram's models. VERIFY the flag name and its price effect.
     const res = await this.fetchImpl(`https://api.deepgram.com/v1/listen?${q}`, {
       method: "POST",
       headers: { authorization: `Token ${this.apiKey}`, "content-type": contentType },

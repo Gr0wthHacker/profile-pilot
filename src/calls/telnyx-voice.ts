@@ -41,6 +41,8 @@ export class TelnyxVoice implements VoiceAdapter {
           to?: string;
           client_state?: string;
           hangup_cause?: string;
+          status?: string; // call.speak.ended: completed | call_hangup
+          recording_id?: string; // call.recording.saved
           recording_urls?: { mp3?: string; wav?: string }; // VERIFY: call.recording.saved payload shape
         };
       };
@@ -53,6 +55,7 @@ export class TelnyxVoice implements VoiceAdapter {
       "call.answered": "answered",
       "call.speak.ended": "speak_ended",
       "call.recording.saved": "recording_saved",
+      "call.recording.error": "recording_error", // VERIFY: event name for a failed recording
       "call.hangup": "hangup",
     };
     return {
@@ -64,32 +67,44 @@ export class TelnyxVoice implements VoiceAdapter {
       to: p.to ?? "",
       clientState: decodeState(p.client_state),
       recordingUrl: p.recording_urls?.mp3 ?? p.recording_urls?.wav,
+      recordingId: p.recording_id,
+      status: p.status,
       hangupCause: p.hangup_cause,
     };
   }
 
-  answer(id: string, state: CallState) {
-    return this.action(id, "answer", { client_state: encodeState(state) });
+  // Telnyx ignores a command repeated with the same command_id on the same call, so a retried
+  // webhook (we return 5xx when a step fails) can't make the caller hear a prompt twice.
+  answer(id: string, state: CallState, commandId = "answer") {
+    return this.action(id, "answer", { client_state: encodeState(state), command_id: commandId });
   }
 
-  speak(id: string, text: string, state: CallState) {
-    return this.action(id, "speak", { payload: text, voice: "female", language: "en-US", client_state: encodeState(state) });
+  speak(id: string, text: string, state: CallState, commandId = `speak:${stateKey(state)}`) {
+    return this.action(id, "speak", { payload: text, voice: "female", language: "en-US", client_state: encodeState(state), command_id: commandId });
   }
 
-  record(id: string, opts: { maxSeconds: number; silenceSeconds: number }, state: CallState) {
+  record(id: string, opts: { maxSeconds: number; silenceSeconds: number }, state: CallState, commandId = `record:${stateKey(state)}`) {
     // VERIFY: timeout_secs is the silence timeout that ends the recording.
     return this.action(id, "record_start", {
       format: "mp3",
       channels: "single",
+      // Only the caller's side, so our own prompt and the beep aren't sent for transcription.
+      recording_track: "inbound",
       play_beep: true,
       max_length: opts.maxSeconds,
       timeout_secs: opts.silenceSeconds,
       client_state: encodeState(state),
+      command_id: commandId,
     });
   }
 
   async hangup(id: string) {
-    await this.action(id, "hangup", {});
+    await this.action(id, "hangup", { command_id: "hangup" });
+  }
+
+  async deleteRecording(recordingId: string) {
+    // VERIFY: DELETE /v2/recordings/{recording_id} removes the stored call recording.
+    await this.api("DELETE", `/v2/recordings/${encodeURIComponent(recordingId)}`);
   }
 
   async placeCall(input: { from: string; to: string; state: CallState; timeoutSeconds: number }) {
@@ -112,17 +127,30 @@ export class TelnyxVoice implements VoiceAdapter {
     return { data: Buffer.from(await res.arrayBuffer()), contentType: res.headers.get("content-type") ?? "audio/mpeg" };
   }
 
-  async orderNumber(areaCode: string | null) {
+  async orderNumber(areaCode: string | null, avoid: string[] = []) {
     const search = async (ndc: string | null) => {
-      const q = new URLSearchParams({ "filter[country_code]": "US", "filter[features]": "voice", "filter[limit]": "1" });
+      const q = new URLSearchParams({ "filter[country_code]": "US", "filter[features]": "voice", "filter[limit]": "10" });
       if (ndc) q.set("filter[national_destination_code]", ndc);
       const j = await this.api<{ data: Array<{ phone_number: string }> }>("GET", `/v2/available_phone_numbers?${q}`);
-      return j.data[0]?.phone_number ?? null;
+      return j.data.map((d) => d.phone_number).find((n) => !avoid.includes(n)) ?? null;
     };
     const phoneNumber = (areaCode ? await search(areaCode) : null) ?? (await search(null));
     if (!phoneNumber) throw new Error("No phone numbers available to order");
-    await this.api("POST", "/v2/number_orders", { phone_numbers: [{ phone_number: phoneNumber }], connection_id: this.connectionId });
+    type Order = { data?: { id?: string; status?: string; phone_numbers?: Array<{ phone_number?: string; status?: string }> } };
+    let order = await this.api<Order>("POST", "/v2/number_orders", { phone_numbers: [{ phone_number: phoneNumber }], connection_id: this.connectionId });
+    // VERIFY: order status values (pending | success | failure) and the per-number status.
+    for (let i = 0; i < 5 && orderStatus(order) === "pending" && order.data?.id; i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      order = await this.api<Order>("GET", `/v2/number_orders/${encodeURIComponent(order.data.id)}`);
+    }
+    if (orderStatus(order) === "failure") throw new Error(`Telnyx number order for ${phoneNumber} failed`);
+    // Still pending after a few seconds: the number is reserved for us and normally completes, so keep it.
     return { phoneNumber };
+
+    function orderStatus(o: Order): string | undefined {
+      const n = o.data?.phone_numbers?.[0]?.status;
+      return n === "failure" || o.data?.status === "failure" ? "failure" : (o.data?.status ?? n);
+    }
   }
 
   async releaseNumber(phoneNumber: string) {
@@ -166,11 +194,15 @@ export function decodeState(s: string | undefined): CallState | undefined {
   if (!s) return undefined;
   try {
     const v = JSON.parse(Buffer.from(s, "base64").toString("utf8")) as CallState;
-    if (v && (v.kind === "voicemail" || v.kind === "test")) return v;
+    if (v && (v.kind === "voicemail" || v.kind === "test" || v.kind === "notice")) return v;
   } catch {
     /* not ours */
   }
   return undefined;
+}
+
+function stateKey(s: CallState): string {
+  return s.kind === "voicemail" ? `${s.callId}:${s.step}` : s.kind === "test" ? `test:${s.testId}` : "notice";
 }
 
 function header(h: Record<string, string | string[] | undefined>, name: string): string | undefined {

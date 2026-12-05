@@ -259,4 +259,32 @@ CREATE TABLE trials_used (hash text PRIMARY KEY, account_id uuid NOT NULL, used_
 CREATE UNIQUE INDEX accounts_one_live_per_profile ON accounts (google_location_id) WHERE google_location_id IS NOT NULL AND status <> 'deleted';
 `,
   },
+  {
+    id: "005_calls_round5",
+    sql: `
+-- Every voice number we have bought, so one is never lost, bought twice or handed to a second customer.
+-- ordered: bought, not yet saved on the account. active: on the account. held: kept after a move to Pilot or a
+-- close, because the owner's phone may still forward to it. releasing/released: given back to the carrier.
+CREATE TABLE voice_numbers (
+  phone_number text PRIMARY KEY,
+  account_id uuid NOT NULL REFERENCES accounts(id),
+  status text NOT NULL,
+  hold_until timestamptz,
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL,
+  released_at timestamptz
+);
+CREATE INDEX voice_numbers_account ON voice_numbers (account_id, status);
+CREATE INDEX voice_numbers_hold ON voice_numbers (status, hold_until);
+INSERT INTO voice_numbers (phone_number, account_id, status, created_at, updated_at)
+  SELECT voice_number, id, 'active', now(), now() FROM accounts WHERE voice_number IS NOT NULL AND status <> 'deleted';
+
+ALTER TABLE call_recordings ADD COLUMN provider_recording_id text; -- the carrier's copy, deleted once we have ours
+ALTER TABLE calls ADD COLUMN answered_at timestamptz;               -- set once our answer command went through
+ALTER TABLE calls ADD COLUMN alerted_at timestamptz;                -- when the owner was told about this call
+ALTER TABLE calls ADD COLUMN merged_into uuid;                      -- a repeat hang-up folded into an earlier alert
+ALTER TABLE calls ADD COLUMN repeat_count int NOT NULL DEFAULT 0;   -- repeat hang-ups folded into this alert
+CREATE INDEX calls_account_caller ON calls (account_id, caller, started_at);
+`,
+  },
 ];

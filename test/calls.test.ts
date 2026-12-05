@@ -58,7 +58,7 @@ describe("Calls tier: missed-call catching", () => {
     const a = await callsAccount(t);
     await guidedCall(t, a.voice_number, ["This is Dana Lee.", "Burst pipe under the kitchen sink at 12 Oak St", "It's leaking now, urgent"]);
     const spoken = t.mocks.voice.commands.filter((c) => c.action === "speak").map((c) => c.text);
-    expect(spoken[0]).toBe("Thanks for calling Rivera Plumbing. Sorry we couldn't pick up. After the tone, please say your name.");
+    expect(spoken[0]).toBe("Thanks for calling Rivera Plumbing. Sorry we couldn't pick up. This call is recorded so we can pass your message on. After the tone, please say your name.");
     expect(spoken).toHaveLength(4);
     expect(t.mocks.voice.commands.filter((c) => c.action === "record")).toHaveLength(3);
     expect(lastText(t)).toBe("URGENT. Missed call from Dana Lee, (512) 555-0199: Burst pipe under the kitchen sink at 12 Oak St.\n\nCall back: (512) 555-0199");
@@ -157,6 +157,9 @@ describe("Calls tier: missed-call catching", () => {
     const { requestCancellation } = await import("../src/services/offboarding.js");
     await requestCancellation(t.ctx, a.id, "cancelled on the web");
     await drain(t.ctx);
+    expect(t.mocks.voice.released).toEqual([]); // held while the owner's phone may still forward to it
+    t.clock.advance(61 * DAY);
+    await (await import("../src/services/offboarding.js")).purgeExpired(t.ctx);
     expect(t.mocks.voice.released).toEqual([a.voice_number]);
   });
 });
@@ -219,6 +222,9 @@ describe("Calls plan and billing", () => {
     expect(number).toMatch(/^\+1/);
     await upd("pilot", 2);
     await drain(t.ctx);
+    expect(t.mocks.voice.released).toEqual([]); // held for 30 days first
+    t.clock.advance(31 * DAY);
+    await (await import("../src/services/offboarding.js")).purgeExpired(t.ctx);
     expect(t.mocks.voice.released).toEqual([number]);
   });
 

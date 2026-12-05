@@ -1,8 +1,10 @@
-import { purgeRecordings } from "../calls/service.js";
+import { carrierGroup, forwardingOff } from "../calls/forwarding.js";
+import { displayPhone, HOLD_AFTER_CLOSE_DAYS, holdNumber, purgeRecordings, releaseExpiredHolds } from "../calls/service.js";
 import type { AppContext } from "../context.js";
 import { DAY } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
 import { requireAccount } from "./accounts.js";
+import { sendToOwner } from "./messaging.js";
 import { recordTrialUse } from "./trials.js";
 
 /**
@@ -85,10 +87,21 @@ export async function offboard(ctx: AppContext, accountId: string): Promise<void
     await ctx.adapters.billing.cancelSubscription(a.stripe_subscription_id);
   }
 
-  // Calls tier: give the number back (it stops costing money) and remove recordings and transcripts.
+  // Calls tier: their phone may still forward missed calls to our number. Hold it for a while (callers hear
+  // a short notice, and nobody else can be given it), tell the owner how to turn forwarding off, and let the
+  // daily purge release it once the hold ends. Recordings and transcripts go now.
   if (a.voice_number) {
-    await ctx.adapters.voice.releaseNumber(a.voice_number);
-    await ctx.db.query(`UPDATE accounts SET voice_number = NULL, forwarding_verified_at = NULL WHERE id = $1`, [a.id]);
+    const number = a.voice_number;
+    await ctx.db.tx(async (t) => {
+      const r = await t.query(`UPDATE accounts SET voice_number = NULL, forwarding_verified_at = NULL WHERE id = $1 AND voice_number = $2`, [a.id, number]);
+      if (!r.rowCount) return;
+      await holdNumber(ctx, a.id, number, HOLD_AFTER_CLOSE_DAYS, t);
+      await sendToOwner(ctx, a, {
+        kind: "calls_released",
+        body: `Your Profile Pilot account is closed, so your call line ${displayPhone(number)} no longer takes messages. So missed calls go back to your own voicemail, ${forwardingOff(carrierGroup(a.carrier))} on your phone.`,
+        db: t,
+      });
+    });
   }
   await purgeRecordings(ctx, true, accountId);
   // Callers' numbers, names and addresses go with the account.
@@ -114,7 +127,8 @@ export async function offboard(ctx: AppContext, accountId: string): Promise<void
       [accountId],
     );
     await t.query(`DELETE FROM jobs WHERE status = 'queued' AND payload->>'accountId' = $1 AND type <> 'message.deliver'`, [accountId]);
-    await t.query(`UPDATE messages SET body = '[removed: account closed]', email_text = NULL, redacted_at = $2 WHERE account_id = $1 AND redacted_at IS NULL AND kind <> 'stop_confirm'`, [
+    // Kept: the STOP confirmation, and the turn-off-forwarding notice (only our number and a dial code), which still has to go out.
+    await t.query(`UPDATE messages SET body = '[removed: account closed]', email_text = NULL, redacted_at = $2 WHERE account_id = $1 AND redacted_at IS NULL AND kind NOT IN ('stop_confirm', 'calls_released')`, [
       accountId,
       now,
     ]);
@@ -152,6 +166,7 @@ export async function purgeExpired(ctx: AppContext): Promise<{ apiContent: numbe
   await ctx.db.query(`DELETE FROM oauth_states WHERE created_at < $1`, [new Date(now.getTime() - 3600_000)]);
   await ctx.db.query(`DELETE FROM rate_events WHERE at < $1`, [new Date(now.getTime() - 7 * DAY)]);
   await purgeRecordings(ctx);
+  await releaseExpiredHolds(ctx);
   await ctx.db.query(`DELETE FROM voice_events WHERE received_at < $1`, [new Date(now.getTime() - 7 * DAY)]);
   await ctx.db.query(`DELETE FROM stripe_events WHERE received_at < $1`, [new Date(now.getTime() - 90 * DAY)]);
   // Job payloads hold only our ids, but last_error can quote a provider's response: keep failures 90 days for debugging.

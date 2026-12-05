@@ -1,4 +1,4 @@
-import { forwardingTestTimeout, processCall, provisionNumber, releaseNumber } from "../calls/service.js";
+import { forwardingTestTimeout, processCall, provisionNumber, releaseNumber, sweepCall } from "../calls/service.js";
 import type { AppContext } from "../context.js";
 import { offboard, purgeExpired } from "../services/offboarding.js";
 import { sendCheckoutReminder, sendTrialEndingText } from "../services/billing.js";
@@ -41,6 +41,7 @@ const handlers: { [T in JobType]: Handler<T> } = {
   "calls.provision": (ctx, p) => provisionNumber(ctx, p.accountId),
   "calls.release": (ctx, p) => releaseNumber(ctx, p.accountId),
   "call.process": (ctx, p) => processCall(ctx, p.callId, p.wait),
+  "call.sweep": (ctx, p) => sweepCall(ctx, p.callId),
   "call.test_timeout": (ctx, p) => forwardingTestTimeout(ctx, p.testId),
   "google.enable_notifications": (ctx, p) => enableReviewNotifications(ctx, p.accountId),
 };
@@ -87,6 +88,7 @@ const ALERT_ON_FAILURE: ReadonlySet<JobType> = new Set<JobType>([
   "retention.purge",
   "message.deliver",
   "call.process",
+  "call.sweep",
   "calls.provision",
   "calls.release",
 ]);

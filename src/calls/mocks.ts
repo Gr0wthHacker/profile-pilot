@@ -3,7 +3,9 @@ import type { CallState, TranscriptionAdapter, VoiceAdapter, VoiceEvent } from "
 
 /** In-memory voice carrier. Tests drive calls by feeding VoiceEvents to handleVoiceEvent. */
 export class MockVoice implements VoiceAdapter {
-  commands: Array<{ callControlId: string; action: string; text?: string; state?: CallState }> = [];
+  commands: Array<{ callControlId: string; action: string; text?: string; state?: CallState; commandId?: string }> = [];
+  deletedRecordings: string[] = [];
+  private seenCommandIds = new Set<string>();
   placed: Array<{ from: string; to: string; state: CallState; callControlId: string }> = [];
   recordings = new Map<string, Buffer>();
   ordered: string[] = [];
@@ -15,14 +17,26 @@ export class MockVoice implements VoiceAdapter {
     if (headers["x-mock-signature"] !== "ok") throw new WebhookAuthError("bad mock signature");
     return JSON.parse(rawBody) as VoiceEvent;
   }
-  async answer(id: string, state: CallState) {
-    this.commands.push({ callControlId: id, action: "answer", state });
+  /** Like Telnyx, a command repeated with the same command_id on the same call is ignored. */
+  private push(c: { callControlId: string; action: string; text?: string; state?: CallState; commandId?: string }) {
+    if (c.commandId) {
+      const k = `${c.callControlId}:${c.commandId}`;
+      if (this.seenCommandIds.has(k)) return;
+      this.seenCommandIds.add(k);
+    }
+    this.commands.push(c);
   }
-  async speak(id: string, text: string, state: CallState) {
-    this.commands.push({ callControlId: id, action: "speak", text, state });
+  async answer(id: string, state: CallState, commandId?: string) {
+    this.push({ callControlId: id, action: "answer", state, commandId });
   }
-  async record(id: string, _o: { maxSeconds: number; silenceSeconds: number }, state: CallState) {
-    this.commands.push({ callControlId: id, action: "record", state });
+  async speak(id: string, text: string, state: CallState, commandId?: string) {
+    this.push({ callControlId: id, action: "speak", text, state, commandId });
+  }
+  async record(id: string, _o: { maxSeconds: number; silenceSeconds: number }, state: CallState, commandId?: string) {
+    this.push({ callControlId: id, action: "record", state, commandId });
+  }
+  async deleteRecording(recordingId: string) {
+    this.deletedRecordings.push(recordingId);
   }
   async hangup(id: string) {
     this.commands.push({ callControlId: id, action: "hangup" });
@@ -37,8 +51,9 @@ export class MockVoice implements VoiceAdapter {
     if (!data) throw new Error(`No mock recording at ${url}`);
     return { data, contentType: "audio/mpeg" };
   }
-  async orderNumber(areaCode: string | null) {
-    const phoneNumber = `+1${areaCode ?? "512"}${this.nextNumber++}`;
+  async orderNumber(areaCode: string | null, avoid: string[] = []) {
+    let phoneNumber = `+1${areaCode ?? "512"}${this.nextNumber++}`;
+    while (avoid.includes(phoneNumber)) phoneNumber = `+1${areaCode ?? "512"}${this.nextNumber++}`;
     this.ordered.push(phoneNumber);
     return { phoneNumber };
   }

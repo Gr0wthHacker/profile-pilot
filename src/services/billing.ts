@@ -161,7 +161,11 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
  */
 export async function applyPlan(ctx: AppContext, a: Account, plan: Plan): Promise<void> {
   const effective = allowedPlan(ctx, plan);
-  if (plan === "calls" && effective !== "calls") ctx.log.warn("calls plan while CALLS_TIER_ENABLED is off", { accountId: a.id });
+  if (plan === "calls" && effective !== "calls") {
+    ctx.log.warn("calls plan while CALLS_TIER_ENABLED is off", { accountId: a.id });
+    // Turning the tier off stops new sales. It must not move paying Calls customers to Pilot and give their numbers away.
+    if (a.plan === "calls") return;
+  }
   if (effective === a.plan) return;
   await ctx.db.query(`UPDATE accounts SET plan = $2 WHERE id = $1`, [a.id, effective]);
   if (effective === "calls" && a.status === "active") await enqueue(ctx, "calls.provision", { accountId: a.id });

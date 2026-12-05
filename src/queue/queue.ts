@@ -29,6 +29,7 @@ export type JobPayloads = {
   "calls.provision": { accountId: string };
   "calls.release": { accountId: string };
   "call.process": { callId: string; wait: number };
+  "call.sweep": { callId: string };
   "call.test_timeout": { testId: string };
   "google.enable_notifications": { accountId: string };
 };
