@@ -9,14 +9,14 @@ export class StripeBilling implements BillingAdapter {
   constructor(
     secretKey: string,
     private webhookSecret: string,
-    private prices: { pilotMonthly: string; pilotAnnual?: string; callsMonthly?: string },
+    private prices: { pilotMonthly: string; pilotAnnual?: string; callsMonthly?: string; callsAnnual?: string },
   ) {
     this.stripe = new Stripe(secretKey);
   }
 
   async createCheckout(input: { accountId: string; email: string; customerId?: string; plan: Plan; interval: BillingInterval; successUrl: string; cancelUrl: string; trialDays: number }) {
-    // Pilot + Calls is monthly only; Pilot can be monthly or yearly.
-    const price = input.plan === "calls" ? this.prices.callsMonthly : input.interval === "year" ? this.prices.pilotAnnual : this.prices.pilotMonthly;
+    const year = input.interval === "year";
+    const price = input.plan === "calls" ? (year ? this.prices.callsAnnual : this.prices.callsMonthly) : year ? this.prices.pilotAnnual : this.prices.pilotMonthly;
     if (!price) throw new Error(`No Stripe price configured for plan ${input.plan}, ${input.interval}ly billing`);
     const session = await this.stripe.checkout.sessions.create({
       mode: "subscription",
@@ -77,7 +77,7 @@ export class StripeBilling implements BillingAdapter {
         // The plan and interval follow the price on the subscription, so a switch made in Stripe's portal carries over.
         const price = s.items?.data?.[0]?.price;
         const priceId = price?.id;
-        const plan = priceId && priceId === this.prices.callsMonthly ? "calls" : priceId && (priceId === this.prices.pilotMonthly || priceId === this.prices.pilotAnnual) ? "pilot" : undefined;
+        const plan = priceId && (priceId === this.prices.callsMonthly || priceId === this.prices.callsAnnual) ? "calls" : priceId && (priceId === this.prices.pilotMonthly || priceId === this.prices.pilotAnnual) ? "pilot" : undefined;
         const recurring = price?.recurring?.interval;
         const interval = recurring === "year" ? "year" : recurring === "month" ? "month" : undefined;
         return { type: "subscription_updated", accountId: s.metadata?.account_id, customerId: id(s.customer), subscriptionId: s.id, status: s.status, trialEnd: s.trial_end ? new Date(s.trial_end * 1000) : null, plan, interval };

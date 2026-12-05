@@ -74,6 +74,7 @@ const schema = z.object({
   CALLS_TEST_FROM_NUMBER: z.string().optional(), // one of our numbers, used to place the forwarding test call
   DEEPGRAM_API_KEY: z.string().optional(),
   STRIPE_PRICE_CALLS_MONTHLY: z.string().optional(),
+  STRIPE_PRICE_CALLS_ANNUAL: z.string().optional(), // $390 a year; yearly Pilot + Calls is offered only when this is set (always in mock mode)
   CALL_RECORDING_RETENTION_DAYS: z.coerce.number().int().default(30),
 
   // Behaviour

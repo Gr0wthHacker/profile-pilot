@@ -233,13 +233,13 @@ describe("Calls tier: audit fixes", () => {
 });
 
 describe("Calls tier with yearly billing", () => {
-  it("Pilot can be yearly, but Pilot + Calls always checks out monthly", async () => {
+  it("both plans can check out monthly or yearly", async () => {
     const t = await createTestEnv(env);
     const a = await createActiveAccount(t);
     await startCheckout(t.ctx, a, "pilot", "year");
     await startCheckout(t.ctx, a, "calls", "year");
     await startCheckout(t.ctx, a, "calls");
-    expect(t.mocks.billing.checkouts.map((c) => `${c.plan}/${c.interval}`)).toEqual(["pilot/year", "calls/month", "calls/month"]);
+    expect(t.mocks.billing.checkouts.map((c) => `${c.plan}/${c.interval}`)).toEqual(["pilot/year", "calls/year", "calls/month"]);
   });
 
   it("with the tier off, a Calls request checks out as Pilot and keeps the yearly choice", async () => {
@@ -249,8 +249,9 @@ describe("Calls tier with yearly billing", () => {
     expect(t.mocks.billing.checkouts.map((c) => `${c.plan}/${c.interval}`)).toEqual(["pilot/year"]);
   });
 
-  it("price words: Calls is monthly only, Pilot can be yearly", () => {
-    expect(priceLabel("year", "calls")).toBe("$39 a month");
+  it("price words: yearly is ten times monthly", () => {
+    expect(priceLabel("year", "calls")).toBe("$390 a year");
+    expect(priceLabel("month", "calls")).toBe("$39 a month");
     expect(priceLabel("year")).toBe("$240 a year");
     expect(priceLabel("month")).toBe("$24 a month");
   });

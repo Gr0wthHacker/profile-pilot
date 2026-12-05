@@ -163,7 +163,7 @@ export type BillingEvent = (
 /** Pilot is $24 a month; Pilot + Calls is $39 (only offered while CALLS_TIER_ENABLED=true). */
 export type Plan = "pilot" | "calls";
 
-/** Monthly or yearly. Yearly ($240, two months free) is offered for Pilot only. */
+/** Monthly or yearly. Yearly is ten times monthly: Pilot $240, Pilot + Calls $390. */
 export type BillingInterval = "month" | "year";
 
 export interface BillingAdapter {

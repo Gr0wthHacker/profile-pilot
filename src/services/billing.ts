@@ -19,15 +19,19 @@ export function allowedPlan(ctx: AppContext, requested: unknown): Plan {
   return requested === "calls" && ctx.config.CALLS_TIER_ENABLED ? "calls" : "pilot";
 }
 
-/** The price in words, for texts and pages. Pilot + Calls is monthly only. */
+/** Yearly is ten times monthly (two months free): Pilot $240, Pilot + Calls $390. */
+export const PLAN_YEARLY_PRICE: Record<Plan, number> = { pilot: 240, calls: 390 };
+
+/** The price in words, for texts and pages. */
 export function priceLabel(interval: string, plan: string = "pilot"): string {
-  if (plan === "calls") return `$${PLAN_PRICE.calls} a month`;
-  return interval === "year" ? "$240 a year" : "$24 a month";
+  const p: Plan = plan === "calls" ? "calls" : "pilot";
+  return interval === "year" ? `$${PLAN_YEARLY_PRICE[p]} a year` : `$${PLAN_PRICE[p]} a month`;
 }
 
-/** Yearly billing needs its own Stripe price; mock billing always offers it. */
-export function annualOffered(ctx: AppContext): boolean {
-  return ctx.config.modes.billing === "mock" || Boolean(ctx.config.STRIPE_PRICE_PILOT_ANNUAL);
+/** Yearly billing needs its own Stripe price for each plan; mock billing always offers it. */
+export function annualOffered(ctx: AppContext, plan: Plan = "pilot"): boolean {
+  if (ctx.config.modes.billing === "mock") return true;
+  return Boolean(plan === "calls" ? ctx.config.STRIPE_PRICE_CALLS_ANNUAL : ctx.config.STRIPE_PRICE_PILOT_ANNUAL);
 }
 
 export async function startCheckout(ctx: AppContext, account: Account, plan: Plan = "pilot", interval: BillingInterval = "month"): Promise<string> {
@@ -39,7 +43,7 @@ export async function startCheckout(ctx: AppContext, account: Account, plan: Pla
     email: account.email,
     customerId: account.stripe_customer_id ?? undefined,
     plan: chosen,
-    interval: chosen === "pilot" && interval === "year" && annualOffered(ctx) ? "year" : "month",
+    interval: interval === "year" && annualOffered(ctx, chosen) ? "year" : "month",
     successUrl: `${base}/onboarding?checkout=done`,
     cancelUrl: `${base}/onboarding?checkout=cancelled`,
     trialDays,

@@ -33,6 +33,7 @@ export function buildAdapters(c: Config): Adapters {
           pilotMonthly: c.STRIPE_PRICE_PILOT_MONTHLY!,
           pilotAnnual: c.STRIPE_PRICE_PILOT_ANNUAL,
           callsMonthly: c.CALLS_TIER_ENABLED ? c.STRIPE_PRICE_CALLS_MONTHLY : undefined,
+          callsAnnual: c.CALLS_TIER_ENABLED ? c.STRIPE_PRICE_CALLS_ANNUAL : undefined,
         })
       : new MockBilling(c.PUBLIC_BASE_URL),
   };
