@@ -78,11 +78,19 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
         await ctx.adapters.alerts.send({ title: "duplicate subscription cancelled", detail: { accountId: a.id, kept: a.stripe_subscription_id, cancelled: ev.subscriptionId } });
         return;
       }
-      await ctx.db.query(
+      // The same check again inside the update: two checkouts finishing at the same moment both pass the one above.
+      const upd = await ctx.db.query(
         `UPDATE accounts SET stripe_customer_id = $2, stripe_subscription_id = $3,
-           billing_status = CASE WHEN billing_status = 'none' THEN 'trialing' ELSE billing_status END WHERE id = $1`,
-        [a.id, ev.customerId, ev.subscriptionId],
+           billing_status = CASE WHEN billing_status = 'none' THEN 'trialing' ELSE billing_status END
+         WHERE id = $1 AND (stripe_subscription_id IS NULL OR stripe_subscription_id = $3 OR NOT (billing_status = ANY($4::text[])))`,
+        [a.id, ev.customerId, ev.subscriptionId, [...LIVE]],
       );
+      if (!upd.rowCount) {
+        const now = await getAccount(ctx, a.id);
+        await ctx.adapters.billing.cancelSubscription(ev.subscriptionId);
+        await ctx.adapters.alerts.send({ title: "duplicate subscription cancelled", detail: { accountId: a.id, kept: now?.stripe_subscription_id, cancelled: ev.subscriptionId } });
+        return;
+      }
       await recordTrialUse(ctx, a);
       return;
     }
@@ -93,11 +101,15 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
       // Events about a duplicate subscription we cancelled must not replace the real one.
       if (a.stripe_subscription_id && a.stripe_subscription_id !== ev.subscriptionId && LIVE.has(a.billing_status)) return;
       if (ev.created && a.billing_event_at && ev.created.getTime() < a.billing_event_at.getTime()) return; // stale
-      await ctx.db.query(
+      // The checks above again, inside the update, for events that arrive at the same moment as another.
+      const upd = await ctx.db.query(
         `UPDATE accounts SET stripe_customer_id = $2, stripe_subscription_id = $3, billing_status = $4, trial_ends_at = $5, billing_event_at = COALESCE($6, billing_event_at),
-           billing_interval = COALESCE($7, billing_interval) WHERE id = $1`,
-        [a.id, ev.customerId, ev.subscriptionId, ev.status, ev.trialEnd, ev.created ?? null, ev.interval ?? null],
+           billing_interval = COALESCE($7, billing_interval)
+         WHERE id = $1 AND (stripe_subscription_id IS NULL OR stripe_subscription_id = $3 OR NOT (billing_status = ANY($8::text[])))
+           AND ($6::timestamptz IS NULL OR billing_event_at IS NULL OR billing_event_at <= $6::timestamptz)`,
+        [a.id, ev.customerId, ev.subscriptionId, ev.status, ev.trialEnd, ev.created ?? null, ev.interval ?? null, [...LIVE]],
       );
+      if (!upd.rowCount) return;
       // Back in good standing after a failed payment: drafts that queued meanwhile go out.
       if (["past_due", "unpaid", "incomplete"].includes(a.billing_status) && ["active", "trialing"].includes(ev.status) && a.sms_opt_in_at) {
         await enqueue(ctx, "review.prompt_next", { accountId: a.id });
