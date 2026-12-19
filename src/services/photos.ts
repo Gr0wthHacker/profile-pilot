@@ -51,7 +51,7 @@ export async function receivePhoto(
   );
   // No words with it: give a caption sent as its own text a minute to arrive (phones often split them).
   const runAt = input.text.trim() ? undefined : new Date(ctx.clock.now().getTime() + CAPTION_WAIT_MS);
-  await enqueue(ctx, "photo.process", { photoId: r.rows[0]!.id }, { maxAttempts: 4, runAt });
+  await enqueue(ctx, "photo.process", { photoId: r.rows[0]!.id }, { maxAttempts: 4, runAt, dedupeKey: photoJobKey(r.rows[0]!.id) });
   if (images.length > 1) {
     await sendToOwner(ctx, account, { kind: "info", body: "Got it. I'll post the first photo. Send the others one at a time if you'd like them posted too." });
   }
@@ -67,6 +67,9 @@ export function safeGoogleUrl(u: string | undefined): string | null {
     return null;
   }
 }
+
+/** One processing job per photo: two at once would each post it to Google. A failed one is revived by the same key. */
+export const photoJobKey = (photoId: string) => `photo:${photoId}`;
 
 const CAPTION_WAIT_MS = 60_000;
 const CAPTION_WINDOW_MS = 3 * 60_000;

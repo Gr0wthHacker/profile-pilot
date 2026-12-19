@@ -4,6 +4,7 @@ import { DAY, HOUR, nextSendableTime } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
 import { type Account, billingLive, firstName, googleAccessToken, isServiceable, recordConsent, requireAccount } from "./accounts.js";
 import { sendToOwner } from "./messaging.js";
+import { photoJobKey } from "./photos.js";
 import { draftForReview } from "./reviews.js";
 
 /**
@@ -95,7 +96,7 @@ async function resumeWorkHeldForGoogle(ctx: AppContext, accountId: string): Prom
   const drafts = await ctx.db.query<{ id: string }>(`SELECT id FROM review_drafts WHERE account_id = $1 AND status IN ('approved', 'posting')`, [accountId]);
   for (const d of drafts.rows) await enqueue(ctx, "review.post_reply", { draftId: d.id });
   const photos = await ctx.db.query<{ id: string }>(`SELECT id FROM photos WHERE account_id = $1 AND status = 'received'`, [accountId]);
-  for (const p of photos.rows) await enqueue(ctx, "photo.process", { photoId: p.id }, { maxAttempts: 4 });
+  for (const p of photos.rows) await enqueue(ctx, "photo.process", { photoId: p.id }, { maxAttempts: 4, dedupeKey: photoJobKey(p.id) });
 }
 
 export async function listLocationsFor(ctx: AppContext, account: Account): Promise<GoogleLocation[]> {
