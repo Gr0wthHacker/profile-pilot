@@ -58,12 +58,18 @@ export async function connectGoogle(ctx: AppContext, accountId: string, tokens: 
   const locations = await ctx.adapters.google.listLocations(tokens.accessToken);
   if (locations.length === 0) throw new UserFacingError("That Google account doesn't manage any business profiles. Sign in with the account that owns your profile.");
   const before = await requireAccount(ctx, accountId);
-  await ctx.db.query(
-    `UPDATE accounts SET google_sub = $2, google_email = $3, google_refresh_token_enc = $4, google_access_token_enc = $5, google_token_expires_at = $6,
-       google_disconnected_at = NULL, google_reconnect_texted_at = NULL
-     WHERE id = $1`,
-    [accountId, sub, tokens.idToken?.email ?? null, ctx.cipher.encrypt(tokens.refreshToken, `${accountId}:refresh`), ctx.cipher.encrypt(tokens.accessToken, `${accountId}:access`), tokens.expiresAt],
-  );
+  try {
+    await ctx.db.query(
+      `UPDATE accounts SET google_sub = $2, google_email = $3, google_refresh_token_enc = $4, google_access_token_enc = $5, google_token_expires_at = $6,
+         google_disconnected_at = NULL, google_reconnect_texted_at = NULL
+       WHERE id = $1`,
+      [accountId, sub, tokens.idToken?.email ?? null, ctx.cipher.encrypt(tokens.refreshToken, `${accountId}:refresh`), ctx.cipher.encrypt(tokens.accessToken, `${accountId}:access`), tokens.expiresAt],
+    );
+  } catch (e) {
+    // Two accounts connected the same Google login at the same moment: the database lets only one through.
+    if ((e as { code?: string }).code === "23505") throw new UserFacingError("That Google account is already connected to another Profile Pilot account.");
+    throw e;
+  }
   // Reconnecting after a lost grant: keep the profile they picked if this Google account still manages it.
   const keep = before.google_location_id && locations.find((l) => l.accountName === before.google_account_name && l.locationId === before.google_location_id);
   if (keep) {
