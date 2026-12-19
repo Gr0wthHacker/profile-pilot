@@ -204,4 +204,34 @@ CREATE TABLE trials_used (hash text PRIMARY KEY, account_id uuid NOT NULL, used_
 CREATE UNIQUE INDEX accounts_one_live_per_profile ON accounts (google_location_id) WHERE google_location_id IS NOT NULL AND status <> 'deleted';
 `,
   },
+  {
+    id: "005_pilot_finish",
+    sql: `
+-- Sign-up confirms the email before setup goes on; an unconfirmed sign-up can be replaced by a new one for the same mobile.
+ALTER TABLE accounts ADD COLUMN email_confirmed_at timestamptz;
+UPDATE accounts SET email_confirmed_at = created_at WHERE status <> 'pending' OR billing_status <> 'none';
+-- Billing holds: an open card dispute, or collection paused in Stripe. Either stops work like an unpaid account.
+ALTER TABLE accounts ADD COLUMN disputed_at timestamptz;
+ALTER TABLE accounts ADD COLUMN billing_paused_at timestamptz;
+CREATE TABLE billing_disputes (
+  id text PRIMARY KEY,          -- Stripe dispute id
+  account_id uuid NOT NULL REFERENCES accounts(id),
+  charge_id text,
+  status text NOT NULL,         -- Stripe's dispute status
+  reason text,
+  amount int,
+  currency text,
+  created_at timestamptz NOT NULL,
+  closed_at timestamptz
+);
+CREATE INDEX billing_disputes_account ON billing_disputes (account_id) WHERE closed_at IS NULL;
+-- Set just before createMedia; a retry looks for that photo in the gallery first.
+ALTER TABLE photos ADD COLUMN media_started_at timestamptz;
+-- A notice with a key is sent at most once per account, however often the job that sends it runs.
+ALTER TABLE messages ADD COLUMN dedupe_key text;
+CREATE UNIQUE INDEX messages_dedupe ON messages (account_id, dedupe_key) WHERE dedupe_key IS NOT NULL;
+-- The tone-check draft texted at setup, as opposed to drafts for reviews that came in afterwards.
+ALTER TABLE review_drafts ADD COLUMN onboarding_sample boolean NOT NULL DEFAULT false;
+`,
+  },
 ];

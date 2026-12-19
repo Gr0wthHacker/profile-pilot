@@ -29,9 +29,10 @@ function browser(app: Awaited<ReturnType<typeof buildServer>>, jar: Jar = new Ma
 
 const field = (body: string, name: string) => new RegExp(`name="${name}" value="([^"]+)"`).exec(body)?.[1] ?? "";
 
-async function signUp(b: ReturnType<typeof browser>) {
+/** Sign up, then use the link from the confirmation email (sign-up never signs a browser in by itself). */
+async function signUp(b: ReturnType<typeof browser>, t?: Awaited<ReturnType<typeof createTestEnv>>) {
   const home = await b.go("GET", "/");
-  return b.go("POST", "/signup", {
+  const res = await b.go("POST", "/signup", {
     form_token: field(home.body, "form_token"),
     owner_name: "Maria Rivera",
     business_name: "Rivera Plumbing",
@@ -39,6 +40,16 @@ async function signUp(b: ReturnType<typeof browser>) {
     email: "maria@example.com",
     timezone: "America/New_York",
   });
+  if (t) await useEmailedLink(b, t, "maria@example.com");
+  return res;
+}
+
+async function useEmailedLink(b: ReturnType<typeof browser>, t: Awaited<ReturnType<typeof createTestEnv>>, to: string) {
+  await drain(t.ctx);
+  const mail = [...t.mocks.email.sent].reverse().find((m) => m.to === to);
+  const link = /https:\/\/pilot\.test\/resume\?t=(\S+)/.exec(mail?.text ?? "")?.[1];
+  if (!link) throw new Error(`no sign-in link emailed to ${to}`);
+  return b.go("POST", "/resume", { t: decodeURIComponent(link) });
 }
 
 function cookieFrom(res: { headers: Record<string, unknown> }, jar: Map<string, string>) {
@@ -78,7 +89,16 @@ describe("web onboarding with mocks", () => {
     expect(bad.statusCode).toBe(400);
 
     const s = await go("POST", "/signup", { form_token: formToken, owner_name: "Maria Rivera", business_name: "Rivera Plumbing", mobile: "(512) 555-0142", email: "maria@example.com", timezone: "America/New_York" });
-    expect(s.statusCode).toBe(302);
+    // Sign-up answers "check your email" and signs nobody in: the emailed link is the way into setup.
+    expect(s.statusCode).toBe(200);
+    expect(s.body).toContain("Check your email");
+    expect(jar.get("pp_session")).toBeUndefined();
+    await drain(t.ctx);
+    const mail = t.mocks.email.sent.at(-1)!;
+    expect(mail.to).toBe("maria@example.com");
+    expect(mail.subject).toBe("Profile Pilot: confirm your email");
+    const link = /https:\/\/pilot\.test\/resume\?t=(\S+)/.exec(mail.text)![1]!;
+    expect((await go("POST", "/resume", { t: decodeURIComponent(link) })).statusCode).toBe(302);
     let res = await follow("/onboarding");
     expect(res.body).toContain("Start your free trial");
 
@@ -164,7 +184,7 @@ describe("web onboarding with mocks", () => {
     const t = await createTestEnv();
     const app = await buildServer(t.ctx);
     const laptop = browser(app);
-    await signUp(laptop);
+    await signUp(laptop, t);
     const phone = browser(app, new Map(laptop.jar)); // same cookie on a second device
     expect((await phone.follow("/onboarding")).body).toContain("Start your free trial");
 
@@ -195,7 +215,7 @@ describe("web onboarding with mocks", () => {
     const t = await createTestEnv();
     const app = await buildServer(t.ctx);
     const b = browser(app);
-    await signUp(b);
+    await signUp(b, t);
     await b.follow("/onboarding/billing");
     expect(t.mocks.billing.checkouts).toHaveLength(1);
     await b.follow("/onboarding/billing");
@@ -216,7 +236,7 @@ describe("web onboarding with mocks", () => {
 
 /** Sign up and get as far as "Check your phone". */
 async function toTextingStep(b: ReturnType<typeof browser>, t: Awaited<ReturnType<typeof createTestEnv>>) {
-  await signUp(b);
+  await signUp(b, t);
   await b.follow("/onboarding/billing");
   let res = await b.follow("/auth/google/start");
   const loc = field(res.body, "location");
@@ -324,7 +344,7 @@ describe("pages: UI audit", () => {
     // Through the web: a clear page, not a crash.
     const app = await buildServer(t.ctx);
     const b = browser(app);
-    await signUp(b);
+    await signUp(b, t);
     await b.follow("/onboarding/billing");
     let res = await b.follow("/auth/google/start");
     const loc = field(res.body, "location");
@@ -338,7 +358,7 @@ describe("pages: UI audit", () => {
     const t = await createTestEnv();
     const app = await buildServer(t.ctx);
     const b = browser(app);
-    await signUp(b);
+    await signUp(b, t);
     await b.follow("/onboarding/billing");
     const saved = [...t.mocks.google.locations];
     t.mocks.google.locations.splice(0); // no profiles at all

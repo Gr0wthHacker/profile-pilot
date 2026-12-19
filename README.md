@@ -8,6 +8,7 @@ Profile Pilot looks after a local business's Google Business Profile by text. Th
 - **Monday summary** by text and email, from the Business Profile Performance API (call taps, website clicks, direction requests, new reviews).
 - **One shared texting line** for all customers. Texts are matched to an account by the owner's mobile; texts from anyone else get no reply.
 - **Email copies** of every text sent to the owner.
+- **Sign-up by emailed link.** The sign-up form always answers "check your email", whether or not the mobile number already has an account, and does the same work either way (the email goes from a job). A new number gets a link to confirm the email typed; that link is the way into setup. A number whose sign-up was never confirmed is replaced by the new one. Any other existing account gets a one-time sign-in link at the email already on file, never the one typed. Rate limits: 5 sign-ups an hour per network, 3 a day per number, 3 emails a day per account. With mock email, `/dev/outbox` shows what was sent.
 - **Stripe trial and billing** (14 days, then $24 a month or $240 a year; Checkout and the customer portal). One trial per mobile, email, Google account and profile. An abandoned checkout gets one reminder email.
 - **A basic history page** of what was texted and posted.
 

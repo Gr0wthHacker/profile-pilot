@@ -7,6 +7,7 @@ import { processPhoto } from "../services/photos.js";
 import { checkReplyState, expireDraft, expireOverdue, handleReviewNotification, postReply, promptNext, reconcileReviews } from "../services/reviews.js";
 import { nextSendableTime } from "../lib/time.js";
 import { queueDueSummaries, sendWeeklySummary } from "../services/summary.js";
+import { sendSignupEmail } from "../services/signup.js";
 import { RetryAfterError } from "../lib/http.js";
 import { type Account, GoogleDisconnectedError, isServiceable } from "../services/accounts.js";
 import { claim, complete, enqueue, fail, heartbeat, type Job, type JobPayloads, type JobType, PermanentJobError } from "./queue.js";
@@ -38,6 +39,7 @@ const handlers: { [T in JobType]: Handler<T> } = {
   },
   "scheduler.tick": (ctx) => schedulerTick(ctx),
   "google.enable_notifications": (ctx, p) => enableReviewNotifications(ctx, p.accountId),
+  "account.signup_email": (ctx, p) => sendSignupEmail(ctx, p.accountId, p.kind),
 };
 
 /** Recurring work, run every few minutes: Monday summaries, expired drafts, daily per-account checks, the daily purge. */

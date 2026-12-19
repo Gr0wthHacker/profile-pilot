@@ -27,6 +27,7 @@ export type JobPayloads = {
   "retention.purge": Record<string, never>;
   "scheduler.tick": Record<string, never>;
   "google.enable_notifications": { accountId: string };
+  "account.signup_email": { accountId: string; kind: "confirm" | "existing" };
 };
 
 export type JobType = keyof JobPayloads;

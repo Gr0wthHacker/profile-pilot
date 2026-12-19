@@ -257,6 +257,7 @@ describe("text flows: audit fixes", () => {
       payload: new URLSearchParams({ form_token: formToken, owner_name: "Maria", mobile: "(512) 555-0142", email: "someone@else.com" }).toString(),
     });
     expect(res.body).toContain("Check your email");
+    await drain(t.ctx); // the email goes from a job, so the page takes the same time whether or not the number has an account
     const mail = t.mocks.email.sent.at(-1)!;
     expect(mail.to).toBe("maria@example.com"); // only ever the address already on the account
     const link = /https:\/\/pilot\.test(\/resume\?t=\S+)/.exec(mail.text)![1]!;

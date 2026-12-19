@@ -41,6 +41,9 @@ export type Account = {
   billing_interval: string;
   checkout_reminder_at: Date | null;
   resume_nonce: string | null;
+  email_confirmed_at: Date | null;
+  disputed_at: Date | null;
+  billing_paused_at: Date | null;
 };
 
 export class ValidationError extends Error {}
