@@ -3,7 +3,7 @@ import type { InboundSms } from "../src/adapters/types.js";
 import { MockTranscriber, MockVoice } from "../src/calls/mocks.js";
 import { loadConfig } from "../src/config.js";
 import { type AppContext, createContext, silentLogger } from "../src/context.js";
-import { createPgliteDb } from "../src/db/db.js";
+import { createPgDb, createPgliteDb, type Db } from "../src/db/db.js";
 import { migrate } from "../src/db/migrate.js";
 import { ManualClock } from "../src/lib/time.js";
 import { drain } from "../src/queue/worker.js";
@@ -22,14 +22,78 @@ export type Mocks = {
   transcriber: MockTranscriber;
 };
 
-export type TestEnv = { ctx: AppContext; clock: ManualClock; mocks: Mocks };
+export type TestEnv = { ctx: AppContext; clock: ManualClock; mocks: Mocks; dbUrl?: string };
+
+/**
+ * Set TEST_DATABASE_URL (a role allowed to CREATE DATABASE) to run every test against a real
+ * Postgres server: each test env gets its own fresh database, migrated, and dropped after the test.
+ * Without it the tests use PGlite, an in-process Postgres on one connection.
+ */
+export const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL || undefined;
+export const realPg = !!TEST_DATABASE_URL;
+
+/** Databases and connections made by this test file's envs, closed and dropped after each test (test/setup.ts). */
+const openDbs: Db[] = [];
+const createdDatabases: string[] = [];
+let adminDb: Db | null = null;
+
+function admin(): Db {
+  adminDb ??= createPgDb(TEST_DATABASE_URL!, { max: 2 });
+  return adminDb;
+}
+
+function urlFor(database: string): string {
+  const u = new URL(TEST_DATABASE_URL!);
+  u.pathname = `/${database}`;
+  return u.toString();
+}
+
+/** A fresh, empty database on the real server. Returns its connection string. */
+export async function createFreshDatabase(): Promise<string> {
+  const name = `pp_test_${process.pid}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  await admin().query(`CREATE DATABASE ${name}`);
+  createdDatabases.push(name);
+  return urlFor(name);
+}
+
+/** Another connection pool to the same database, as a second process would have. Closed after the test. */
+export function openDb(url: string, max = 10): Db {
+  const db = createPgDb(url, { max });
+  openDbs.push(db);
+  return db;
+}
+
+/** Close every pool and drop every database the test made. Safe to call when there are none. */
+export async function cleanupTestDbs(): Promise<void> {
+  const dbs = openDbs.splice(0);
+  await Promise.all(dbs.map((d) => d.close().catch(() => undefined)));
+  const names = createdDatabases.splice(0);
+  for (const n of names) {
+    // Closed pools disconnect a moment later; Postgres waits a few seconds for them. FORCE only for leaks.
+    await admin()
+      .query(`DROP DATABASE IF EXISTS ${n}`)
+      .catch(() => admin().query(`DROP DATABASE IF EXISTS ${n} WITH (FORCE)`));
+  }
+}
+
+export async function closeAdminDb(): Promise<void> {
+  await adminDb?.close();
+  adminDb = null;
+}
 
 /** Wednesday Dec 2 2026, 10:00 in New York. */
 export const T0 = new Date("2026-12-02T15:00:00Z");
 
 export async function createTestEnv(env: Record<string, string> = {}): Promise<TestEnv> {
   const config = loadConfig({ NODE_ENV: "test", ADAPTER_MODE: "mock", PUBLIC_BASE_URL: "https://pilot.test", TELNYX_FROM_NUMBERS: "+15555550100", ...env });
-  const db = await createPgliteDb();
+  let db: Db;
+  let dbUrl: string | undefined;
+  if (realPg) {
+    dbUrl = await createFreshDatabase();
+    db = openDb(dbUrl);
+  } else {
+    db = await createPgliteDb();
+  }
   await migrate(db);
   const clock = new ManualClock(T0);
   const mocks: Mocks = {
@@ -45,7 +109,16 @@ export async function createTestEnv(env: Record<string, string> = {}): Promise<T
   };
   mocks.google.now = () => clock.now().getTime();
   const ctx = createContext({ config, db, clock, log: silentLogger, adapters: { ...mocks, pubsub: new MockPubSubVerifier(config.PUBSUB_MOCK_TOKEN) } });
-  return { ctx, clock, mocks };
+  return { ctx, clock, mocks, dbUrl };
+}
+
+/**
+ * A second app process on the same database (real Postgres only): its own connection pool,
+ * sharing the clock and the mock adapters so side effects can be counted in one place.
+ */
+export function peer(t: TestEnv, max = 10): AppContext {
+  if (!t.dbUrl) throw new Error("peer() needs real Postgres (TEST_DATABASE_URL)");
+  return { ...t.ctx, db: openDb(t.dbUrl, max) };
 }
 
 export const OWNER_MOBILE = "+15125550142";
@@ -96,3 +169,31 @@ export function fakeJpeg(width: number, height: number, bytes = 50_000): Buffer 
 }
 
 export { drain };
+
+/**
+ * Make the first query matching `match` fail once with "connection reset", whether it runs on its own
+ * or inside a transaction (in which case the whole transaction rolls back, as it would in Postgres).
+ */
+export function failQueryOnce(t: TestEnv, match: (sql: string, params?: unknown[]) => boolean) {
+  const db = t.ctx.db;
+  let done = false;
+  type Q = typeof db.query;
+  const wrap = (q: Q): Q =>
+    (async (sql: string, params?: unknown[]) => {
+      if (!done && match(sql, params)) {
+        done = true;
+        throw new Error("connection reset");
+      }
+      return q(sql, params);
+    }) as Q;
+  const origQuery = db.query.bind(db);
+  const origTx = db.tx.bind(db);
+  (db as { query: Q }).query = wrap(origQuery);
+  (db as { tx: typeof db.tx }).tx = ((fn: (inner: typeof db) => Promise<unknown>) =>
+    origTx((inner) => {
+      const w = { ...inner, query: wrap(inner.query.bind(inner)) } as typeof db;
+      w.tx = ((f: (x: typeof db) => Promise<unknown>) => f(w)) as typeof db.tx;
+      return fn(w);
+    })) as typeof db.tx;
+}
+

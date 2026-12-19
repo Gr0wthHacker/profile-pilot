@@ -1,7 +1,7 @@
 import type { AppContext } from "../context.js";
 import { DAY, localParts, localTime, nextSendableTime, shortDate } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
-import { type Account, businessName, firstName, getAccount, isServiceable, requireAccount } from "../services/accounts.js";
+import { type Account, businessName, onBillingHold, firstName, getAccount, isServiceable, requireAccount } from "../services/accounts.js";
 import { sendToOwner } from "../services/messaging.js";
 import type { Db } from "../db/db.js";
 import { carrierGroup, forwardingFix, forwardingOff } from "./forwarding.js";
@@ -48,7 +48,8 @@ export function callsEnabled(ctx: AppContext): boolean {
  * leave callers with nothing, not even the carrier's voicemail. The alert still goes by email.
  */
 export function callsServiceable(a: Account): boolean {
-  return a.status === "active" && a.plan === "calls" && a.voice_number !== null && ["trialing", "active", "past_due"].includes(a.billing_status);
+  // A card dispute or paused collection holds the line too: callers hear a short notice instead of leaving a message.
+  return a.status === "active" && a.plan === "calls" && a.voice_number !== null && ["trialing", "active", "past_due"].includes(a.billing_status) && !onBillingHold(a);
 }
 
 /** A US number we can show and call back, or null for a withheld or odd caller id. */

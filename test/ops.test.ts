@@ -183,6 +183,7 @@ describe("billing events", () => {
     const trialEnd = new Date(t.clock.now().getTime() + 3 * DAY);
     await handleBillingEvent(t.ctx, { type: "trial_will_end", customerId: "cus_1", trialEnd, eventId: "evt_t1" });
     await handleBillingEvent(t.ctx, { type: "trial_will_end", customerId: "cus_1", trialEnd, eventId: "evt_t2" });
+    t.clock.advance(DAY); // day 12: two days before the trial ends
     await drain(t.ctx);
     const t12 = textsTo(t).filter((m) => m.startsWith("Your Profile Pilot trial ends"));
     expect(t12).toEqual(["Your Profile Pilot trial ends on Dec 5, then it's $24 a month. Text a job photo any time and I'll post it. To cancel, reply CANCEL."]);
@@ -219,7 +220,7 @@ describe("photos and media", () => {
 });
 
 describe("nudges", () => {
-  it("checks in on day 3 only if nothing has happened yet", async () => {
+  it("checks in on day 3: a photo nudge if no reviews came in, what happened with them if some did", async () => {
     const t = await createTestEnv();
     const a = await createActiveAccount(t);
     await dayThreeCheckIn(t.ctx, a.id);
@@ -234,7 +235,9 @@ describe("nudges", () => {
     const before = textsTo(t2).length;
     await dayThreeCheckIn(t2.ctx, b.id);
     await drain(t2.ctx);
-    expect(textsTo(t2).length).toBe(before);
+    // The spec's day-3 text covers the first drafts when reviews came in (this used to send nothing).
+    expect(textsTo(t2).length).toBe(before + 1);
+    expect(lastText(t2)).toBe("Day 3 check-in: 1 new review came in since you set up, and I drafted a reply to it. So far 0 replies posted. Text a job photo any time and I'll post it too.");
   });
 
   it("nudges after 30 days without a photo post, once a month", async () => {

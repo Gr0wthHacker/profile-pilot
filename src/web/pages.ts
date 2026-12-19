@@ -1,9 +1,10 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { AppContext } from "../context.js";
-import { hmac, randomToken, safeEqual } from "../lib/crypto.js";
+import { randomToken } from "../lib/crypto.js";
 import { formatUsPhone, normalizeUsPhone } from "../lib/phone.js";
 import { localParts, localTime, shortDate } from "../lib/time.js";
-import { type Account, createAccount, findByMobile, getAccount, ValidationError } from "../services/accounts.js";
+import { type Account, findByMobile, getAccount, ValidationError } from "../services/accounts.js";
+import { checkResumeToken, startSignup, useResumeToken } from "../services/signup.js";
 import { hitRateLimit } from "../services/ratelimit.js";
 import { allowedPlan, annualOffered, handleBillingEvent, priceLabel, startCheckout } from "../services/billing.js";
 import { maskPhone } from "../services/messaging.js";
@@ -82,52 +83,28 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
     const mobile = normalizeUsPhone(b.mobile ?? "");
     if (mobile && (await hitRateLimit(ctx, `signup:mobile:${mobile}`, 3, 24 * 3600_000))) return send(reply, signupPage(token, "Please try again tomorrow.", b), 429);
     try {
-      const a = await createAccount(ctx, { ownerName: b.owner_name ?? "", businessName: b.business_name, mobile: b.mobile ?? "", email: b.email ?? "", timezone: b.timezone });
-      setSession(ctx, reply, a.id, a.session_version);
-      return reply.redirect("/onboarding");
+      // Same answer whether or not the number already has an account: the emailed link is the way in.
+      await startSignup(ctx, { ownerName: b.owner_name ?? "", businessName: b.business_name, mobile: b.mobile ?? "", email: b.email ?? "", timezone: b.timezone });
     } catch (e) {
-      if (e instanceof ValidationError) {
-        // Lost their browser after adding a card but before connecting Google: Google sign-in can't find
-        // them yet, so email a link that picks setup up again (to the address already on the account).
-        const mobile = normalizeUsPhone(b.mobile ?? "");
-        const existing = mobile ? await findByMobile(ctx, mobile) : null;
-        if (existing && existing.status === "pending" && !existing.google_sub) {
-          if (!(await hitRateLimit(ctx, `resume_email:${existing.id}`, 3, 24 * 3600_000))) {
-            await ctx.adapters.email.send({
-              to: existing.email,
-              subject: "Profile Pilot: continue setting up",
-              text: `Tap this link to pick up your Profile Pilot setup where you left off. It works once, for one hour.\n\n${base}/resume?t=${encodeURIComponent(await resumeToken(existing))}\n\nIf you didn't ask for this, you can ignore this email.`,
-            });
-          }
-          return send(reply, page("Check your email", html`<h1>Check your email</h1><div class="card"><p>That mobile number already has a Profile Pilot account that isn't finished. We've emailed a link to the address on that account. Tap it to pick up where you left off.</p></div>`));
-        }
-        return send(reply, signupPage(token, e.message, b), 400);
-      }
+      if (e instanceof ValidationError) return send(reply, signupPage(token, e.message, b), 400);
       throw e;
     }
+    return send(
+      reply,
+      page(
+        "Check your email",
+        html`<h1>Check your email</h1><div class="card"><p>We've emailed you a link to continue setting up Profile Pilot. It works once, for one hour.</p>
+<p class="muted">If that mobile number already has a Profile Pilot account, the link goes to the email address on that account instead. Nothing arrived after a few minutes? Check your spam folder, or sign up again.</p></div>`,
+      ),
+    );
   });
 
-  /** A one-time sign-in link: the nonce is stored on the account and cleared when the link is used. */
-  async function resumeToken(a: Account): Promise<string> {
-    const nonce = randomToken();
-    await ctx.db.query(`UPDATE accounts SET resume_nonce = $2 WHERE id = $1`, [a.id, nonce]);
-    const value = `${a.id}.${nonce}.${Math.floor(ctx.clock.now().getTime() / 1000) + 3600}`;
-    return `${value}.${hmac(ctx.sessionSecret, `resume:${value}`)}`;
-  }
-
-  async function checkResume(t: string): Promise<{ a: Account; nonce: string } | null> {
-    const [id, nonce, exp, sig] = t.split(".");
-    const ok = id && nonce && exp && sig && /^[0-9a-f-]{36}$/i.test(id) && safeEqual(sig, hmac(ctx.sessionSecret, `resume:${id}.${nonce}.${exp}`)) && Number(exp) * 1000 > ctx.clock.now().getTime();
-    const a = ok ? await getAccount(ctx, id!) : null;
-    if (!a || a.status === "deleted" || !a.resume_nonce || !safeEqual(a.resume_nonce, nonce!)) return null;
-    return { a, nonce: nonce! };
-  }
   const expiredLink = () => errorPage("That link has expired or was already used. Sign up again with the same mobile number to get a new one.");
 
   // Opening the link only shows a button: mail scanners that fetch links must not use it up or sign in.
   app.get("/resume", async (req, reply) => {
     const t = String((req.query as Body).t ?? "");
-    if (!(await checkResume(t))) return send(reply, expiredLink(), 400);
+    if (!(await checkResumeToken(ctx, t))) return send(reply, expiredLink(), 400);
     return send(
       reply,
       page("Continue setup", html`<h1>Continue setting up</h1><form class="card" method="post" action="/resume"><input type="hidden" name="t" value="${t}"><button type="submit">Continue</button></form>`),
@@ -136,10 +113,9 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
 
   app.post("/resume", async (req, reply) => {
     const t = String((req.body as Body).t ?? "");
-    const found = await checkResume(t);
-    const used = found ? await ctx.db.query(`UPDATE accounts SET resume_nonce = NULL WHERE id = $1 AND resume_nonce = $2`, [found.a.id, found.nonce]) : null;
-    if (!found || !used?.rowCount) return send(reply, expiredLink(), 400);
-    setSession(ctx, reply, found.a.id, found.a.session_version);
+    const a = await useResumeToken(ctx, t);
+    if (!a) return send(reply, expiredLink(), 400);
+    setSession(ctx, reply, a.id, a.session_version);
     return reply.redirect("/onboarding");
   });
 
@@ -411,6 +387,7 @@ ${error ? html`<p class="error">${error}</p>` : ""}
 
   function billingLabel(a: Account): string {
     const day = (d: Date | null) => (d ? shortDate(localParts(d, a.timezone)) : null);
+    if (a.billing_paused_at && ["trialing", "active", "past_due"].includes(a.billing_status)) return "Paused";
     switch (a.billing_status) {
       case "trialing":
         return a.trial_ends_at ? `Free trial until ${day(a.trial_ends_at)}` : "Free trial";
@@ -433,6 +410,15 @@ ${error ? html`<p class="error">${error}</p>` : ""}
     if (a.sms_opted_out_at && a.offboard_at) {
       out.push(
         html`<div class="banner" role="status"><strong>You texted STOP.</strong> We've stopped texting you, and your account closes on ${shortDate(localParts(a.offboard_at, a.timezone))}. To keep it, text START to ${formatUsPhone(a.texting_line)} before then.</div>`,
+      );
+    }
+    if (a.disputed_at) {
+      out.push(
+        html`<div class="banner" role="status"><strong>A card payment on this account is disputed.</strong> Review replies and posts are on hold while it's looked into. Questions: <a href="mailto:${ctx.config.SUPPORT_EMAIL}">${ctx.config.SUPPORT_EMAIL}</a></div>`,
+      );
+    } else if (a.billing_paused_at) {
+      out.push(
+        html`<div class="banner" role="status"><strong>Your subscription is paused.</strong> Review drafts and photo posts are on hold until you resume it.<form method="post" action="/billing/portal"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Resume</button></form></div>`,
       );
     }
     if (a.billing_status === "past_due" || a.billing_status === "unpaid") {
@@ -526,6 +512,17 @@ ${photos.rows.length ? html`<h2>Photos posted</h2><div class="card"><ul class="l
   });
 
   // ---------- Local development only ----------
+
+  if (ctx.config.modes.email === "mock" && (ctx.config.NODE_ENV === "development" || ctx.config.NODE_ENV === "test")) {
+    /** Sign-up links arrive by email; with mock email this shows what would have been sent. */
+    app.get("/dev/outbox", async (_req, reply) => {
+      const sent = (ctx.adapters.email as { sent?: Array<{ to: string; subject: string; text: string }> }).sent ?? [];
+      return send(
+        reply,
+        page("Dev outbox", html`<h1>Mock emails</h1>${sent.slice(-20).reverse().map((m) => html`<div class="card"><p><strong>${m.subject}</strong> to ${m.to}</p><pre style="white-space:pre-wrap">${m.text}</pre></div>`)}`),
+      );
+    });
+  }
 
   if (ctx.config.modes.billing === "mock" && (ctx.config.NODE_ENV === "development" || ctx.config.NODE_ENV === "test")) {
     /** Stands in for Stripe Checkout: marks the trial as started, like the real webhooks would. Only for the signed-in account. */

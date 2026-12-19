@@ -37,6 +37,8 @@ export type GoogleReview = {
   reply?: { comment: string; updateTime?: Date; state?: ReplyState; policyReason?: string };
 };
 
+export type GoogleMediaItem = { name: string; sourceUrl?: string; createTime?: Date; category?: string };
+
 export type GoogleLocalPost = { name: string; summary: string; createTime: Date; searchUrl?: string };
 
 export type ReplyState = "PENDING" | "APPROVED" | "REJECTED";
@@ -67,6 +69,8 @@ export interface GoogleBusinessAdapter {
   ): Promise<{ reviews: GoogleReview[]; averageRating?: number; totalReviewCount?: number; nextPageToken?: string }>;
   updateReply(accessToken: string, reviewName: string, comment: string): Promise<{ state?: ReplyState }>;
 
+  /** One page of the location's own photos (not customers'). Order isn't promised. */
+  listMedia(accessToken: string, accountName: string, locationId: string, pageToken?: string): Promise<{ items: GoogleMediaItem[]; nextPageToken?: string }>;
   /** Add a photo to the gallery (category AT_WORK). */
   createMedia(accessToken: string, accountName: string, locationId: string, sourceUrl: string): Promise<{ name: string }>;
   /** Publish a STANDARD local post with a CALL button. */
@@ -147,11 +151,26 @@ export interface LlmAdapter {
 
 export type BillingEvent = (
   | { type: "checkout_completed"; accountId: string; customerId: string; subscriptionId: string; plan?: Plan }
-  | { type: "subscription_updated"; accountId?: string; customerId: string; subscriptionId: string; status: string; trialEnd: Date | null; plan?: Plan; interval?: BillingInterval }
+  | {
+      type: "subscription_updated";
+      accountId?: string;
+      customerId: string;
+      subscriptionId: string;
+      status: string;
+      trialEnd: Date | null;
+      plan?: Plan;
+      interval?: BillingInterval;
+      /** Stripe's pause_collection is set: the subscription stays "active" but nothing is collected. Undefined means not reported (kept as is). */
+      collectionPaused?: boolean;
+    }
   | { type: "subscription_deleted"; customerId: string; subscriptionId: string }
   | { type: "trial_will_end"; customerId: string; trialEnd: Date | null }
   | { type: "payment_failed"; customerId: string; subscriptionId?: string }
   | { type: "checkout_expired"; accountId: string; customerId?: string }
+  /** A card payment was disputed (charge.dispute.created). Stripe's dispute names the charge, not the customer. */
+  | { type: "dispute_opened"; disputeId: string; chargeId?: string; customerId?: string; status: string; reason?: string; amount?: number; currency?: string }
+  /** The dispute ended (charge.dispute.closed): status is won, lost, warning_closed or prevented. */
+  | { type: "dispute_closed"; disputeId: string; chargeId?: string; customerId?: string; status: string; reason?: string; amount?: number; currency?: string }
   | { type: "ignored"; stripeType: string }
 ) & {
   /** Stripe's event id, for de-duplicating redeliveries. */
@@ -170,6 +189,8 @@ export interface BillingAdapter {
   createCheckout(input: { accountId: string; email: string; customerId?: string; plan: Plan; interval: BillingInterval; successUrl: string; cancelUrl: string; trialDays: number }): Promise<{ url: string }>;
   createPortal(input: { customerId: string; returnUrl: string }): Promise<{ url: string }>;
   cancelSubscription(subscriptionId: string): Promise<void>;
+  /** The Stripe customer a charge belongs to (a dispute event only names the charge). Null if the charge has none. */
+  customerForCharge(chargeId: string): Promise<string | null>;
   parseWebhook(rawBody: string, signature: string | undefined): BillingEvent;
 }
 

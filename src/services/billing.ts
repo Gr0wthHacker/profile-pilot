@@ -1,9 +1,10 @@
 import type { BillingEvent, BillingInterval, Plan } from "../adapters/types.js";
 import { callsCaughtSoFar } from "../calls/service.js";
-import type { AppContext } from "../context.js";
-import { isoDate, localParts, shortDate } from "../lib/time.js";
+import { type AppContext, inTx } from "../context.js";
+import type { Db } from "../db/db.js";
+import { DAY, HOUR, isoDate, localParts, nextSendableTime, shortDate } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
-import { type Account, getAccount, requireAccount } from "./accounts.js";
+import { type Account, getAccount, isServiceable, requireAccount } from "./accounts.js";
 import { sendToOwner } from "./messaging.js";
 import { requestCancellation } from "./offboarding.js";
 import { hitRateLimit } from "./ratelimit.js";
@@ -92,11 +93,19 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
         await ctx.adapters.alerts.send({ title: "duplicate subscription cancelled", detail: { accountId: a.id, kept: a.stripe_subscription_id, cancelled: ev.subscriptionId } });
         return;
       }
-      await ctx.db.query(
+      // The same check again inside the update: two checkouts finishing at the same moment both pass the one above.
+      const upd = await ctx.db.query(
         `UPDATE accounts SET stripe_customer_id = $2, stripe_subscription_id = $3,
-           billing_status = CASE WHEN billing_status = 'none' THEN 'trialing' ELSE billing_status END WHERE id = $1`,
-        [a.id, ev.customerId, ev.subscriptionId],
+           billing_status = CASE WHEN billing_status = 'none' THEN 'trialing' ELSE billing_status END
+         WHERE id = $1 AND (stripe_subscription_id IS NULL OR stripe_subscription_id = $3 OR NOT (billing_status = ANY($4::text[])))`,
+        [a.id, ev.customerId, ev.subscriptionId, [...LIVE]],
       );
+      if (!upd.rowCount) {
+        const now = await getAccount(ctx, a.id);
+        await ctx.adapters.billing.cancelSubscription(ev.subscriptionId);
+        await ctx.adapters.alerts.send({ title: "duplicate subscription cancelled", detail: { accountId: a.id, kept: now?.stripe_subscription_id, cancelled: ev.subscriptionId } });
+        return;
+      }
       if (ev.plan) await applyPlan(ctx, a, ev.plan);
       await recordTrialUse(ctx, a);
       return;
@@ -108,16 +117,39 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
       // Events about a duplicate subscription we cancelled must not replace the real one.
       if (a.stripe_subscription_id && a.stripe_subscription_id !== ev.subscriptionId && LIVE.has(a.billing_status)) return;
       if (ev.created && a.billing_event_at && ev.created.getTime() < a.billing_event_at.getTime()) return; // stale
-      await ctx.db.query(
-        `UPDATE accounts SET stripe_customer_id = $2, stripe_subscription_id = $3, billing_status = $4, trial_ends_at = $5, billing_event_at = COALESCE($6, billing_event_at),
-           billing_interval = COALESCE($7, billing_interval) WHERE id = $1`,
-        [a.id, ev.customerId, ev.subscriptionId, ev.status, ev.trialEnd, ev.created ?? null, ev.interval ?? null],
-      );
-      if (ev.plan) await applyPlan(ctx, a, ev.plan);
-      // Back in good standing after a failed payment: drafts that queued meanwhile go out.
-      if (["past_due", "unpaid", "incomplete"].includes(a.billing_status) && ["active", "trialing"].includes(ev.status) && a.sms_opt_in_at) {
-        await enqueue(ctx, "review.prompt_next", { accountId: a.id });
-      }
+      const now = ctx.clock.now();
+      const applied = await ctx.db.tx(async (t) => {
+        // The state change and the texts it calls for commit together, so a crash can't lose or double a text.
+        const before = (await t.query<Account>(`SELECT * FROM accounts WHERE id = $1 FOR UPDATE`, [a.id])).rows[0]!;
+        // The checks above again, under the row lock, for events that arrive at the same moment as another.
+        if (before.stripe_subscription_id && before.stripe_subscription_id !== ev.subscriptionId && LIVE.has(before.billing_status)) return false;
+        if (ev.created && before.billing_event_at && ev.created.getTime() < before.billing_event_at.getTime()) return false;
+        const pausedAt = ev.collectionPaused === undefined ? before.billing_paused_at : ev.collectionPaused ? (before.billing_paused_at ?? now) : null;
+        await t.query(
+          `UPDATE accounts SET stripe_customer_id = $2, stripe_subscription_id = $3, billing_status = $4, trial_ends_at = $5, billing_event_at = COALESCE($6, billing_event_at),
+             billing_interval = COALESCE($7, billing_interval), billing_paused_at = $8 WHERE id = $1`,
+          [a.id, ev.customerId, ev.subscriptionId, ev.status, ev.trialEnd, ev.created ?? null, ev.interval ?? null, pausedAt],
+        );
+        const after: Account = { ...before, billing_status: ev.status, billing_paused_at: pausedAt };
+        const texting = before.status === "active" && before.sms_opt_in_at !== null && before.sms_opted_out_at === null;
+        const paused = !before.billing_paused_at && pausedAt;
+        const unpaused = before.billing_paused_at && !pausedAt;
+        if (paused && texting) {
+          await sendToOwner(ctx, after, {
+            kind: "billing_paused",
+            body: `Profile Pilot is paused because your subscription is paused, so new review drafts and photo posts are on hold. To start again, resume it under Manage billing at ${ctx.config.PUBLIC_BASE_URL}/history`,
+            db: t,
+          });
+        }
+        if (unpaused && texting && isServiceable(after)) {
+          await sendToOwner(ctx, after, { kind: "billing_resumed", body: "Profile Pilot is back on. Reviews that came in while you were paused will come here one at a time.", db: t });
+        }
+        // Back in good standing (a failed payment fixed, or a pause ended): drafts that queued meanwhile go out.
+        const wasHeld = ["past_due", "unpaid", "incomplete"].includes(before.billing_status) || unpaused;
+        if (wasHeld && ["active", "trialing"].includes(ev.status) && before.sms_opt_in_at) await resumeAfterHold(ctx, a.id, t);
+        return true;
+      });
+      if (applied && ev.plan) await applyPlan(ctx, (await getAccount(ctx, a.id)) ?? a, ev.plan);
       return;
     }
     case "subscription_deleted": {
@@ -133,17 +165,23 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
       const a = await findAccount(ctx, ev);
       if (!a || a.status !== "active" || a.sms_opted_out_at) return;
       const day = ev.trialEnd ? isoDate(localParts(ev.trialEnd, a.timezone)) : "unknown";
-      await enqueue(ctx, "billing.trial_ending", { accountId: a.id, trialEnd: ev.trialEnd?.toISOString() ?? null }, { dedupeKey: `trial_ending:${a.id}:${day}` });
+      // Stripe sends this three days before the trial ends (day 11 of 14). The spec's text goes on day 12,
+      // two days before, and never at night.
+      const now = ctx.clock.now();
+      const due = ev.trialEnd ? new Date(Math.max(now.getTime(), ev.trialEnd.getTime() - TRIAL_TEXT_DAYS_BEFORE * DAY)) : now;
+      await enqueue(ctx, "billing.trial_ending", { accountId: a.id, trialEnd: ev.trialEnd?.toISOString() ?? null }, { dedupeKey: `trial_ending:${a.id}:${day}`, runAt: nextSendableTime(due, a.timezone) });
       return;
     }
     case "payment_failed": {
       const a = await findAccount(ctx, ev);
       if (!a || a.status !== "active" || a.sms_opted_out_at) return;
-      // Stripe retries a failed payment several times; one text every few days is enough.
-      if (await hitRateLimit(ctx, `payment_failed:${a.id}`, 1, 3 * 24 * 3600_000)) return;
-      await sendToOwner(ctx, a, {
-        kind: "payment_failed",
-        body: `Profile Pilot: your card payment didn't go through. To keep your review replies and posts going, update your card under Manage billing at ${ctx.config.PUBLIC_BASE_URL}/history`,
+      // Stripe retries a failed payment several times; one text every few days is enough. The limit and the text commit together.
+      await inTx(ctx, async (tc) => {
+        if (await hitRateLimit(tc, `payment_failed:${a.id}`, 1, 3 * 24 * 3600_000)) return;
+        await sendToOwner(tc, a, {
+          kind: "payment_failed",
+          body: `Profile Pilot: your card payment didn't go through. To keep your review replies and posts going, update your card under Manage billing at ${ctx.config.PUBLIC_BASE_URL}/history`,
+        });
       });
       return;
     }
@@ -154,6 +192,10 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
       await enqueue(ctx, "billing.checkout_reminder", { accountId: a.id }, { dedupeKey: `checkout_reminder:${a.id}` });
       return;
     }
+    case "dispute_opened":
+      return disputeOpened(ctx, ev);
+    case "dispute_closed":
+      return disputeClosed(ctx, ev);
     case "ignored":
       return;
   }
@@ -175,6 +217,81 @@ export async function applyPlan(ctx: AppContext, a: Account, plan: Plan): Promis
   await ctx.db.query(`UPDATE accounts SET plan = $2 WHERE id = $1`, [a.id, effective]);
   if (effective === "calls" && a.status === "active") await enqueue(ctx, "calls.provision", { accountId: a.id });
   if (effective === "pilot" && a.voice_number) await enqueue(ctx, "calls.release", { accountId: a.id });
+}
+
+/** Work held for billing starts again: queued drafts go out, and reviews that came in meanwhile are picked up. */
+async function resumeAfterHold(ctx: AppContext, accountId: string, db: Db): Promise<void> {
+  await enqueue(ctx, "review.prompt_next", { accountId }, { db });
+  await enqueue(ctx, "review.reconcile", { accountId }, { db, maxAttempts: 3 });
+}
+
+type DisputeEvent = Extract<BillingEvent, { type: "dispute_opened" | "dispute_closed" }>;
+
+/** Dispute outcomes that end the hold: the bank sided with us, or the early warning closed without a chargeback. */
+const DISPUTE_CLEARED = new Set(["won", "warning_closed"]);
+/** Dispute outcomes in which the money went back to the cardholder: the hold stays until a person decides. */
+const DISPUTE_LOST = new Set(["lost", "prevented"]);
+
+async function disputeAccount(ctx: AppContext, ev: DisputeEvent): Promise<Account | null> {
+  const known = await ctx.db.query<{ account_id: string }>(`SELECT account_id FROM billing_disputes WHERE id = $1`, [ev.disputeId]);
+  if (known.rows[0]) return getAccount(ctx, known.rows[0].account_id);
+  // A Stripe error here fails the webhook, so Stripe delivers the event again.
+  const customerId = ev.customerId ?? (ev.chargeId ? await ctx.adapters.billing.customerForCharge(ev.chargeId) : null);
+  return customerId ? findAccount(ctx, { customerId }) : null;
+}
+
+/**
+ * A card dispute (chargeback, or an early warning of one). Work stops at once, as for an unpaid
+ * account, and a person is alerted. The owner isn't texted: the cardholder who disputed may not
+ * be them, and the history page says what's going on.
+ */
+async function disputeOpened(ctx: AppContext, ev: Extract<BillingEvent, { type: "dispute_opened" }>): Promise<void> {
+  const a = await disputeAccount(ctx, ev);
+  const detail = { disputeId: ev.disputeId, chargeId: ev.chargeId, status: ev.status, reason: ev.reason, amount: ev.amount, currency: ev.currency };
+  if (!a) {
+    await ctx.adapters.alerts.send({ title: "card dispute for an unknown customer", detail });
+    return;
+  }
+  const now = ctx.clock.now();
+  await ctx.db.tx(async (t) => {
+    await t.query(
+      `INSERT INTO billing_disputes (id, account_id, charge_id, status, reason, amount, currency, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       ON CONFLICT (id) DO NOTHING`,
+      [ev.disputeId, a.id, ev.chargeId ?? null, ev.status, ev.reason ?? null, ev.amount ?? null, ev.currency ?? null, now],
+    );
+    await t.query(`UPDATE accounts SET disputed_at = COALESCE(disputed_at, $2) WHERE id = $1`, [a.id, now]);
+  });
+  await ctx.adapters.alerts.send({ title: "card dispute: work paused for the account", detail: { accountId: a.id, ...detail } });
+}
+
+async function disputeClosed(ctx: AppContext, ev: Extract<BillingEvent, { type: "dispute_closed" }>): Promise<void> {
+  const a = await disputeAccount(ctx, ev);
+  const detail = { disputeId: ev.disputeId, status: ev.status, reason: ev.reason, amount: ev.amount, currency: ev.currency };
+  if (!a) {
+    await ctx.adapters.alerts.send({ title: "card dispute closed for an unknown customer", detail });
+    return;
+  }
+  const now = ctx.clock.now();
+  const resumed = await ctx.db.tx(async (t) => {
+    await t.query(`SELECT id FROM accounts WHERE id = $1 FOR UPDATE`, [a.id]);
+    await t.query(
+      `INSERT INTO billing_disputes (id, account_id, charge_id, status, reason, amount, currency, created_at, closed_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)
+       ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, closed_at = COALESCE(billing_disputes.closed_at, EXCLUDED.closed_at)`,
+      [ev.disputeId, a.id, ev.chargeId ?? null, ev.status, ev.reason ?? null, ev.amount ?? null, ev.currency ?? null, now],
+    );
+    // The hold lifts only when every dispute on the account has ended in our favour.
+    const blocking = await t.query(`SELECT 1 FROM billing_disputes WHERE account_id = $1 AND (closed_at IS NULL OR NOT (status = ANY($2::text[]))) LIMIT 1`, [a.id, [...DISPUTE_CLEARED]]);
+    if (blocking.rowCount) return false;
+    const upd = await t.query(`UPDATE accounts SET disputed_at = NULL WHERE id = $1 AND disputed_at IS NOT NULL RETURNING id`, [a.id]);
+    if (upd.rowCount && a.sms_opt_in_at) await resumeAfterHold(ctx, a.id, t);
+    return upd.rowCount > 0;
+  });
+  const title = resumed
+    ? "card dispute closed in our favour: work resumed"
+    : DISPUTE_LOST.has(ev.status)
+      ? "card dispute lost: work stays paused until someone clears accounts.disputed_at or cancels the account"
+      : "card dispute closed, but the account is still on hold";
+  await ctx.adapters.alerts.send({ title, detail: { accountId: a.id, ...detail } });
 }
 
 async function cancelOrphan(ctx: AppContext, a: Account, subscriptionId: string): Promise<void> {
@@ -202,10 +319,15 @@ export async function sendCheckoutReminder(ctx: AppContext, accountId: string): 
   });
 }
 
-/** Day-12 text: what we did during the trial (Stripe fires trial_will_end three days before the end). */
+/** The trial-ending text goes this many days before the trial ends: day 12 of a 14-day trial. */
+export const TRIAL_TEXT_DAYS_BEFORE = 2;
+
+/** Day-12 text: what we did during the trial, before the first charge. */
 export async function sendTrialEndingText(ctx: AppContext, accountId: string, trialEnd: Date | null): Promise<void> {
   const a = await requireAccount(ctx, accountId);
-  if (a.status !== "active" || a.sms_opted_out_at) return;
+  if (a.status !== "active" || a.sms_opted_out_at || !a.sms_opt_in_at) return;
+  // The trial was moved (extended in Stripe) since this was scheduled: the new end date gets its own text.
+  if (trialEnd && a.trial_ends_at && Math.abs(a.trial_ends_at.getTime() - trialEnd.getTime()) > HOUR) return;
   const replies = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM review_drafts WHERE account_id = $1 AND status = 'posted'`, [a.id]);
   const photos = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM photos WHERE account_id = $1 AND status = 'posted'`, [a.id]);
   const r = Number(replies.rows[0]?.n ?? 0);
@@ -222,5 +344,6 @@ export async function sendTrialEndingText(ctx: AppContext, accountId: string, tr
   await sendToOwner(ctx, a, {
     kind: "trial_ending",
     body: `Your Profile Pilot trial ends${when}, then it's ${priceLabel(a.billing_interval, a.plan)}. ${did} To cancel, reply CANCEL.`,
+    once: `trial_ending:${a.id}:${trialEnd ? isoDate(localParts(trialEnd, a.timezone)) : "unknown"}`,
   });
 }

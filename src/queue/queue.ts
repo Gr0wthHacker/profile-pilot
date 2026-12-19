@@ -15,6 +15,7 @@ export type JobPayloads = {
   "review.reconcile": { accountId: string };
   "review.post_reply": { draftId: string };
   "review.check_state": { draftId: string; attempt: number };
+  "review.rejected_notice": { draftId: string };
   "review.expire": { draftId: string };
   "photo.process": { photoId: string };
   "summary.send": { accountId: string; weekKey: string };
@@ -25,6 +26,7 @@ export type JobPayloads = {
   "nudge.no_post": { accountId: string };
   "account.offboard": { accountId: string; reason: string };
   "retention.purge": Record<string, never>;
+  "retention.offboard_sweep": Record<string, never>;
   "scheduler.tick": Record<string, never>;
   "calls.provision": { accountId: string };
   "calls.release": { accountId: string };
@@ -33,6 +35,7 @@ export type JobPayloads = {
   "call.test_timeout": { testId: string };
   "calls.check": { accountId: string };
   "google.enable_notifications": { accountId: string };
+  "account.signup_email": { accountId: string; kind: "confirm" | "existing" };
 };
 
 export type JobType = keyof JobPayloads;

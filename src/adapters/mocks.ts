@@ -35,7 +35,10 @@ export class MockGoogle implements GoogleBusinessAdapter {
   locations: GoogleLocation[] = [{ accountName: "accounts/1001", locationId: "2002", title: "Rivera Plumbing", websiteUri: "https://example.com" }];
   reviews = new Map<string, GoogleReview>();
   replies: Array<{ reviewName: string; comment: string }> = [];
-  media: Array<{ locationId: string; sourceUrl: string }> = [];
+  media: Array<{ locationId: string; sourceUrl: string; createTime?: Date }> = [];
+  /** Set to make the next createMedia reach Google but lose the response (worker died). */
+  loseNextMediaResponse = false;
+  listMediaCalls = 0;
   posts: Array<{ locationId: string; summary: string; photoUrl: string; createTime: Date }> = [];
   notificationsEnabledFor: string[] = [];
   revoked: string[] = [];
@@ -122,8 +125,20 @@ export class MockGoogle implements GoogleBusinessAdapter {
     return { state: "PENDING" as const };
   }
   async createMedia(_t: string, _a: string, locationId: string, sourceUrl: string) {
-    this.media.push({ locationId, sourceUrl });
+    this.media.push({ locationId, sourceUrl, createTime: new Date(this.now()) });
+    if (this.loseNextMediaResponse) {
+      this.loseNextMediaResponse = false;
+      throw new Error("socket hang up");
+    }
     return { name: `media/${this.media.length}` };
+  }
+  /** Pages of 2, so paging is exercised. Google echoes the sourceUrl a photo was added from. */
+  async listMedia(_t: string, _a: string, locationId: string, pageToken?: string) {
+    this.listMediaCalls++;
+    const all = this.media.map((m, i) => ({ ...m, name: `media/${i + 1}` })).filter((m) => m.locationId === locationId);
+    const start = pageToken ? Number(pageToken) : 0;
+    const items = all.slice(start, start + 2).map((m) => ({ name: m.name, sourceUrl: m.sourceUrl, createTime: m.createTime, category: "AT_WORK" }));
+    return { items, nextPageToken: start + 2 < all.length ? String(start + 2) : undefined };
   }
   async createLocalPost(_t: string, _a: string, locationId: string, input: { summary: string; photoUrl: string }) {
     this.posts.push({ locationId, ...input, createTime: new Date(this.now()) });
@@ -241,6 +256,11 @@ export class MockBilling implements BillingAdapter {
   }
   async cancelSubscription(id: string) {
     this.cancelled.push(id);
+  }
+  /** Charge id → customer id, as Stripe would report it. */
+  chargeCustomers = new Map<string, string>();
+  async customerForCharge(chargeId: string) {
+    return this.chargeCustomers.get(chargeId) ?? null;
   }
   /** Mock webhooks are already in our BillingEvent shape. */
   parseWebhook(rawBody: string, signature: string | undefined): BillingEvent {

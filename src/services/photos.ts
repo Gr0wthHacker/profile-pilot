@@ -1,4 +1,4 @@
-import type { AppContext } from "../context.js";
+import { type AppContext, inTx } from "../context.js";
 import { photoProblem, sniffImage } from "../lib/image.js";
 import { clip, stripContactsAndLinks } from "../lib/text.js";
 import { enqueue, type Job } from "../queue/queue.js";
@@ -22,8 +22,30 @@ type PhotoRow = {
   post_name: string | null;
   post_url: string | null;
   post_started_at: Date | null;
+  media_started_at: Date | null;
   status: string;
 };
+
+/** Most gallery pages we read looking for our own photo (100 a page). */
+const MAX_MEDIA_PAGES = 5;
+
+/**
+ * Our photo in the profile's gallery: the one added from this photo's stored copy (the link's path is
+ * the same on every attempt; only the signature in its query changes), around the time we tried.
+ */
+async function findOurMedia(ctx: AppContext, account: Account, token: string, url: string, startedAt: Date): Promise<{ name: string } | null> {
+  const path = (u: string) => u.split("?")[0];
+  const from = startedAt.getTime() - 10 * 60_000;
+  let pageToken: string | undefined;
+  for (let i = 0; i < MAX_MEDIA_PAGES; i++) {
+    const page = await ctx.adapters.google.listMedia(token, account.google_account_name!, account.google_location_id!, pageToken);
+    const hit = page.items.find((m) => m.sourceUrl && path(m.sourceUrl) === path(url) && (!m.createTime || m.createTime.getTime() >= from));
+    if (hit) return { name: hit.name };
+    if (!page.nextPageToken) break;
+    pageToken = page.nextPageToken;
+  }
+  return null;
+}
 
 /** A post on the profile with exactly our caption, made around the time we tried. */
 async function findOurPost(ctx: AppContext, account: Account, token: string, caption: string, startedAt: Date): Promise<{ name: string; searchUrl?: string } | null> {
@@ -51,7 +73,7 @@ export async function receivePhoto(
   );
   // No words with it: give a caption sent as its own text a minute to arrive (phones often split them).
   const runAt = input.text.trim() ? undefined : new Date(ctx.clock.now().getTime() + CAPTION_WAIT_MS);
-  await enqueue(ctx, "photo.process", { photoId: r.rows[0]!.id }, { maxAttempts: 4, runAt });
+  await enqueue(ctx, "photo.process", { photoId: r.rows[0]!.id }, { maxAttempts: 4, runAt, dedupeKey: photoJobKey(r.rows[0]!.id) });
   if (images.length > 1) {
     await sendToOwner(ctx, account, { kind: "info", body: "Got it. I'll post the first photo. Send the others one at a time if you'd like them posted too." });
   }
@@ -67,6 +89,9 @@ export function safeGoogleUrl(u: string | undefined): string | null {
     return null;
   }
 }
+
+/** One processing job per photo: two at once would each post it to Google. A failed one is revived by the same key. */
+export const photoJobKey = (photoId: string) => `photo:${photoId}`;
 
 const CAPTION_WAIT_MS = 60_000;
 const CAPTION_WINDOW_MS = 3 * 60_000;
@@ -111,8 +136,10 @@ export async function processPhoto(ctx: AppContext, photoId: string, job: Job): 
       const info = sniffImage(dl.data);
       const problem = photoProblem(info);
       if (problem || !info) {
-        await ctx.db.query(`UPDATE photos SET status = 'rejected', error = $2 WHERE id = $1`, [photoId, problem]);
-        await sendToOwner(ctx, account, { kind: "photo_problem", body: `${problem} Nothing was posted.` });
+        await inTx(ctx, async (tc) => {
+          const upd = await tc.db.query(`UPDATE photos SET status = 'rejected', error = $2 WHERE id = $1 AND status = 'received'`, [photoId, problem]);
+          if (upd.rowCount) await sendToOwner(tc, account, { kind: "photo_problem", body: `${problem} Nothing was posted.` });
+        });
         return;
       }
       contentType = info.type;
@@ -142,7 +169,13 @@ export async function processPhoto(ctx: AppContext, photoId: string, job: Job): 
     const url = await ctx.adapters.storage.signedUrl(storageKey, ctx.config.PHOTO_LINK_TTL_SECONDS);
 
     if (!photo.media_name) {
-      const media = await ctx.adapters.google.createMedia(token, account.google_account_name!, account.google_location_id!, url);
+      // Like posts, the gallery has no idempotency key: if an earlier attempt asked Google to add
+      // this photo, look for it before adding it again.
+      let media = photo.media_started_at ? await findOurMedia(ctx, account, token, url, photo.media_started_at) : null;
+      if (!media) {
+        await ctx.db.query(`UPDATE photos SET media_started_at = $2 WHERE id = $1`, [photoId, ctx.clock.now()]);
+        media = await ctx.adapters.google.createMedia(token, account.google_account_name!, account.google_location_id!, url);
+      }
       await ctx.db.query(`UPDATE photos SET media_name = $2 WHERE id = $1`, [photoId, media.name]);
     }
     let postUrl = photo.post_url;
@@ -159,16 +192,21 @@ export async function processPhoto(ctx: AppContext, photoId: string, job: Job): 
       postUrl = safeGoogleUrl(post.searchUrl);
       await ctx.db.query(`UPDATE photos SET post_name = $2, post_url = $3 WHERE id = $1`, [photoId, post.name, postUrl]);
     }
-    await ctx.db.query(`UPDATE photos SET status = 'posted', posted_at = $2, error = NULL WHERE id = $1`, [photoId, ctx.clock.now()]);
+    // The status change and the owner's notice (Google policy: every change gets one) commit together.
     const link = postUrl ? `\n\nSee it: ${postUrl}` : "";
-    await sendToOwner(ctx, account, { kind: "photo_posted", body: `Posted your photo to Google with this caption: "${caption}"${link}` });
+    await inTx(ctx, async (tc) => {
+      const upd = await tc.db.query(`UPDATE photos SET status = 'posted', posted_at = $2, error = NULL WHERE id = $1 AND status = 'received'`, [photoId, ctx.clock.now()]);
+      if (upd.rowCount) await sendToOwner(tc, account, { kind: "photo_posted", body: `Posted your photo to Google with this caption: "${caption}"${link}` });
+    });
   } catch (e) {
     if (job.attempts < job.max_attempts || e instanceof GoogleDisconnectedError) throw e;
-    await ctx.db.query(`UPDATE photos SET status = 'failed', error = $2 WHERE id = $1`, [photoId, (e as Error).message.slice(0, 500)]);
     // Google policy: tell the owner about every change we made, including a half-done one.
     const body = mediaAdded
       ? "Your photo was added to the photos on your Google profile, but the post with it didn't go up. Try sending it again later."
       : "I couldn't post that photo just now. Try sending it again later.";
-    await sendToOwner(ctx, account, { kind: "photo_problem", body });
+    await inTx(ctx, async (tc) => {
+      const upd = await tc.db.query(`UPDATE photos SET status = 'failed', error = $2 WHERE id = $1 AND status = 'received'`, [photoId, (e as Error).message.slice(0, 500)]);
+      if (upd.rowCount) await sendToOwner(tc, account, { kind: "photo_problem", body });
+    });
   }
 }
