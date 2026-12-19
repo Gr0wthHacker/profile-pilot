@@ -12,8 +12,11 @@ export interface Db {
   close(): Promise<void>;
 }
 
-export function createPgDb(connectionString: string): Db {
-  const pool = new pg.Pool({ connectionString, max: 10 });
+export function createPgDb(connectionString: string, opts: { max?: number } = {}): Db {
+  const pool = new pg.Pool({ connectionString, max: opts.max ?? 10 });
+  // An idle connection the server drops (restart, failover, idle timeout) emits 'error' on the pool;
+  // with no listener that is an uncaught exception that kills the process. The pool replaces the client.
+  pool.on("error", (e) => console.error(JSON.stringify({ level: "error", msg: "idle database connection lost", error: e.message })));
   const wrap = (client: pg.Pool | pg.PoolClient): Pick<Db, "query"> => ({
     async query<T>(sql: string, params: unknown[] = []) {
       const r = await client.query(sql, params as unknown[]);
