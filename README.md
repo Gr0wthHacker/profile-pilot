@@ -62,6 +62,26 @@ scripts        simulate.ts
 - Texting `STOP` or `CANCEL` stops all texts at once and closes the account 3 days later (`STOP_GRACE_DAYS`); texting `START` before then undoes it. Cancelling on the web, or the Stripe subscription ending, closes it straight away. A daily check queues any due closing that gave up again, and alerts a person if one is still unfinished 4 business days after the request (Google's limit is 7). Closing turns off Google notifications, revokes the Google token, cancels Stripe, and deletes stored photos, review text and drafts.
 - Sign-ups that never start a trial are deleted after 7 days. Nothing is texted and Google can't be connected until a card is on file. To allow one trial each, closing keeps keyed hashes (not the values) of the mobile, email, Google account and profile. Finished jobs are kept 30 days, failed ones 90.
 
+## Launch checklist
+
+In order. Details for each account are in the next section.
+
+1. Confirm a Google Business Profile you manage that has been verified for 60+ days and lists a website, or have a trade business add you as a manager.
+2. Create the Google Cloud project, the OAuth client and consent screen, and send the Basic API Access request.
+3. Check that an outside Google account can finish sign-in with the `business.manage` scope.
+4. Buy the domain for `PUBLIC_BASE_URL` and the sending email.
+5. Get a lawyer's read of the terms and privacy pages and the sign-up text disclosure.
+6. Create the Telnyx account, register the 10DLC brand (needs your EIN) and the Mixed campaign, buy the texting number and set up the messaging profile.
+7. Create the Postmark server and verify the sending domain.
+8. Create the storage bucket and its access key.
+9. Create the Anthropic API key.
+10. Create the Stripe product with the $24 monthly and $240 yearly prices, turn on the customer portal, add the webhook, and set failed payments to cancel after the last retry.
+11. Set up the host and managed Postgres, generate `TOKEN_ENCRYPTION_KEY` and `SESSION_SECRET`, and deploy with each `*_MODE=live`.
+12. Once Google approves API access: create the Pub/Sub topic and push subscription, and run a full sign-up with your own profile.
+13. Add the alert webhook.
+14. Line up 5 to 10 trade owners for a free first month.
+15. For Pilot + Calls: create the Telnyx Call Control application, buy the test-call number, turn on Number Lookup, create the Deepgram key, add the $39 monthly and $390 yearly Stripe prices, and set `CALLS_TIER_ENABLED=true`.
+
 ## Accounts and keys you need to create
 
 None of these exist yet. Each one unlocks one `*_MODE=live`.
