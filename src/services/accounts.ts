@@ -73,11 +73,18 @@ export async function createAccount(ctx: AppContext, input: { ownerName: string;
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ValidationError("Please enter a valid email address.");
   if (await findByMobile(ctx, mobile)) throw new ValidationError("That mobile number already has an account. Sign in instead.");
   const tz = input.timezone && isValidTimeZone(input.timezone) ? input.timezone : "America/New_York";
-  const r = await ctx.db.query<Account>(
-    `INSERT INTO accounts (owner_name, business_name, mobile, email, timezone, texting_line, created_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
-    [ownerName, input.businessName?.trim() || null, mobile, email, tz, pickTextingLine(ctx.config.fromNumbers, mobile), ctx.clock.now()],
-  );
+  let r;
+  try {
+    r = await ctx.db.query<Account>(
+      `INSERT INTO accounts (owner_name, business_name, mobile, email, timezone, texting_line, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+      [ownerName, input.businessName?.trim() || null, mobile, email, tz, pickTextingLine(ctx.config.fromNumbers, mobile), ctx.clock.now()],
+    );
+  } catch (e) {
+    // The same form sent twice at once: the check above passed for both, the unique index stops the second.
+    if ((e as { code?: string }).code === "23505") throw new ValidationError("That mobile number already has an account. Sign in instead.");
+    throw e;
+  }
   return r.rows[0]!;
 }
 

@@ -79,11 +79,19 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
         await ctx.adapters.alerts.send({ title: "duplicate subscription cancelled", detail: { accountId: a.id, kept: a.stripe_subscription_id, cancelled: ev.subscriptionId } });
         return;
       }
-      await ctx.db.query(
+      // The same check again inside the update: two checkouts finishing at the same moment both pass the one above.
+      const upd = await ctx.db.query(
         `UPDATE accounts SET stripe_customer_id = $2, stripe_subscription_id = $3,
-           billing_status = CASE WHEN billing_status = 'none' THEN 'trialing' ELSE billing_status END WHERE id = $1`,
-        [a.id, ev.customerId, ev.subscriptionId],
+           billing_status = CASE WHEN billing_status = 'none' THEN 'trialing' ELSE billing_status END
+         WHERE id = $1 AND (stripe_subscription_id IS NULL OR stripe_subscription_id = $3 OR NOT (billing_status = ANY($4::text[])))`,
+        [a.id, ev.customerId, ev.subscriptionId, [...LIVE]],
       );
+      if (!upd.rowCount) {
+        const now = await getAccount(ctx, a.id);
+        await ctx.adapters.billing.cancelSubscription(ev.subscriptionId);
+        await ctx.adapters.alerts.send({ title: "duplicate subscription cancelled", detail: { accountId: a.id, kept: now?.stripe_subscription_id, cancelled: ev.subscriptionId } });
+        return;
+      }
       await recordTrialUse(ctx, a);
       return;
     }
@@ -98,6 +106,9 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
       await ctx.db.tx(async (t) => {
         // The state change and the texts it calls for commit together, so a crash can't lose or double a text.
         const before = (await t.query<Account>(`SELECT * FROM accounts WHERE id = $1 FOR UPDATE`, [a.id])).rows[0]!;
+        // The checks above again, under the row lock, for events that arrive at the same moment as another.
+        if (before.stripe_subscription_id && before.stripe_subscription_id !== ev.subscriptionId && LIVE.has(before.billing_status)) return;
+        if (ev.created && before.billing_event_at && ev.created.getTime() < before.billing_event_at.getTime()) return;
         const pausedAt = ev.collectionPaused === undefined ? before.billing_paused_at : ev.collectionPaused ? (before.billing_paused_at ?? now) : null;
         await t.query(
           `UPDATE accounts SET stripe_customer_id = $2, stripe_subscription_id = $3, billing_status = $4, trial_ends_at = $5, billing_event_at = COALESCE($6, billing_event_at),
