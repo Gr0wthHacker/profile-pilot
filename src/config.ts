@@ -76,6 +76,8 @@ const schema = z.object({
   STRIPE_PRICE_CALLS_MONTHLY: z.string().optional(),
   STRIPE_PRICE_CALLS_ANNUAL: z.string().optional(), // $390 a year; yearly Pilot + Calls is offered only when this is set (always in mock mode)
   CALL_RECORDING_RETENTION_DAYS: z.coerce.number().int().default(30),
+  TELNYX_TTS_VOICE: z.string().optional(), // voice for the spoken prompts, Provider.Model.VoiceId (default AWS.Polly.Joanna-Neural)
+  CALLS_QUIET_DAYS: z.coerce.number().int().min(3).default(14), // a working line with no calls for this long gets a "check forwarding" text
 
   // Behaviour
   APPROVAL_WINDOW_HOURS: z.coerce.number().default(48),

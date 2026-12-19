@@ -6,7 +6,11 @@ import type { CallState, VoiceAdapter, VoiceEvent, VoiceEventType } from "./type
  * Telnyx Call Control (v2). Each Calls-tier owner gets a voice-only local number on one
  * Call Control application (TELNYX_CONNECTION_ID); the owner forwards unanswered calls to it.
  *
- * Fields marked VERIFY should be checked against a live webhook before launch.
+ * Checked against Telnyx's API reference (Dec 2026): the ed25519 webhook signature over "timestamp|body",
+ * call.recording.saved carrying recording_id and recording_urls (Telnyx-hosted links last 10 minutes),
+ * call.recording.error, record_start's options, DELETE /v2/recordings/{id}, number order statuses
+ * (pending | success | failure, on the order and on each number), and command_id making a repeated
+ * command on the same call a no-op. What's still marked VERIFY needs a live account to confirm.
  */
 export class TelnyxVoice implements VoiceAdapter {
   private publicKey;
@@ -17,6 +21,8 @@ export class TelnyxVoice implements VoiceAdapter {
     private connectionId: string,
     private fetchImpl: typeof fetch = fetch,
     private maxSkewSeconds = 300,
+    /** Telnyx's speak command takes a `Provider.Model.VoiceId` voice; Polly voices ignore `language`. */
+    private ttsVoice = DEFAULT_TTS_VOICE,
   ) {
     const raw = Buffer.from(publicKeyBase64, "base64");
     this.publicKey = createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), raw]), format: "der", type: "spki" });
@@ -43,7 +49,7 @@ export class TelnyxVoice implements VoiceAdapter {
           hangup_cause?: string;
           status?: string; // call.speak.ended: completed | call_hangup
           recording_id?: string; // call.recording.saved
-          recording_urls?: { mp3?: string; wav?: string }; // VERIFY: call.recording.saved payload shape
+          recording_urls?: { mp3?: string; wav?: string }; // Telnyx-hosted links expire after 10 minutes
         };
       };
     };
@@ -55,7 +61,7 @@ export class TelnyxVoice implements VoiceAdapter {
       "call.answered": "answered",
       "call.speak.ended": "speak_ended",
       "call.recording.saved": "recording_saved",
-      "call.recording.error": "recording_error", // VERIFY: event name for a failed recording
+      "call.recording.error": "recording_error",
       "call.hangup": "hangup",
     };
     return {
@@ -80,17 +86,21 @@ export class TelnyxVoice implements VoiceAdapter {
   }
 
   speak(id: string, text: string, state: CallState, commandId = `speak:${stateKey(state)}`) {
-    return this.action(id, "speak", { payload: text, voice: "female", language: "en-US", client_state: encodeState(state), command_id: commandId });
+    // "female" only works on the basic service level; the documented form is Provider.Model.VoiceId.
+    return this.action(id, "speak", { payload: text, payload_type: "text", voice: this.ttsVoice, language: "en-US", client_state: encodeState(state), command_id: commandId });
   }
 
   record(id: string, opts: { maxSeconds: number; silenceSeconds: number }, state: CallState, commandId = `record:${stateKey(state)}`) {
-    // VERIFY: timeout_secs is the silence timeout that ends the recording.
+    // timeout_secs ends the recording after that much silence, counted only once the caller has spoken
+    // (so a silent caller runs to max_length). Telnyx bills the speech detection behind it.
     return this.action(id, "record_start", {
       format: "mp3",
       channels: "single",
       // Only the caller's side, so our own prompt and the beep aren't sent for transcription.
       recording_track: "inbound",
       play_beep: true,
+      // Less dead air sent for transcription.
+      trim: "trim-silence",
       max_length: opts.maxSeconds,
       timeout_secs: opts.silenceSeconds,
       client_state: encodeState(state),
@@ -103,7 +113,6 @@ export class TelnyxVoice implements VoiceAdapter {
   }
 
   async deleteRecording(recordingId: string) {
-    // VERIFY: DELETE /v2/recordings/{recording_id} removes the stored call recording.
     await this.api("DELETE", `/v2/recordings/${encodeURIComponent(recordingId)}`);
   }
 
@@ -129,7 +138,8 @@ export class TelnyxVoice implements VoiceAdapter {
 
   async orderNumber(areaCode: string | null, avoid: string[] = []) {
     const search = async (ndc: string | null) => {
-      const q = new URLSearchParams({ "filter[country_code]": "US", "filter[features]": "voice", "filter[limit]": "10" });
+      // VERIFY: filter[features] is an array in the reference; a single value is assumed to be accepted as-is.
+      const q = new URLSearchParams({ "filter[country_code]": "US", "filter[phone_number_type]": "local", "filter[features]": "voice", "filter[limit]": "10" });
       if (ndc) q.set("filter[national_destination_code]", ndc);
       const j = await this.api<{ data: Array<{ phone_number: string }> }>("GET", `/v2/available_phone_numbers?${q}`);
       return j.data.map((d) => d.phone_number).find((n) => !avoid.includes(n)) ?? null;
@@ -138,7 +148,6 @@ export class TelnyxVoice implements VoiceAdapter {
     if (!phoneNumber) throw new Error("No phone numbers available to order");
     type Order = { data?: { id?: string; status?: string; phone_numbers?: Array<{ phone_number?: string; status?: string }> } };
     let order = await this.api<Order>("POST", "/v2/number_orders", { phone_numbers: [{ phone_number: phoneNumber }], connection_id: this.connectionId });
-    // VERIFY: order status values (pending | success | failure) and the per-number status.
     for (let i = 0; i < 5 && orderStatus(order) === "pending" && order.data?.id; i++) {
       await new Promise((r) => setTimeout(r, 1000));
       order = await this.api<Order>("GET", `/v2/number_orders/${encodeURIComponent(order.data.id)}`);
@@ -163,8 +172,11 @@ export class TelnyxVoice implements VoiceAdapter {
 
   async lookupCarrier(phoneNumber: string) {
     try {
-      const j = await this.api<{ data?: { carrier?: { name?: string } } }>("GET", `/v2/number_lookup/${encodeURIComponent(phoneNumber)}?type=carrier`);
-      return j.data?.carrier?.name ?? null;
+      // carrier.name is the ported-to SPID name ("New Cingular Wireless PCS" for AT&T); normalized_carrier is
+      // the network's own name ("AT&T") when Telnyx knows it, which is what the codes depend on and what the owner recognises.
+      const j = await this.api<{ data?: { carrier?: { name?: string; normalized_carrier?: string } } }>("GET", `/v2/number_lookup/${encodeURIComponent(phoneNumber)}?type=carrier`);
+      const c = j.data?.carrier;
+      return c?.normalized_carrier?.trim() || c?.name?.trim() || null;
     } catch {
       return null; // the setup page then shows every carrier's codes
     }
@@ -185,6 +197,8 @@ export class TelnyxVoice implements VoiceAdapter {
     return (text ? JSON.parse(text) : {}) as T;
   }
 }
+
+export const DEFAULT_TTS_VOICE = "AWS.Polly.Joanna-Neural"; // VERIFY: the exact Polly voice id Telnyx accepts
 
 export function encodeState(s: CallState): string {
   return Buffer.from(JSON.stringify(s)).toString("base64");
