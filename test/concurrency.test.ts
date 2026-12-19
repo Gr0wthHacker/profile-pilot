@@ -11,7 +11,7 @@ import { sendToOwner } from "../src/services/messaging.js";
 import { connectGoogle, selectLocation, UserFacingError } from "../src/services/onboarding.js";
 import { hitRateLimit } from "../src/services/ratelimit.js";
 import { expireDraft, promptNext } from "../src/services/reviews.js";
-import { createActiveAccount, createFreshDatabase, createTestEnv, OWNER_MOBILE, openDb, peer, realPg, type TestEnv, textsTo } from "./helpers.js";
+import { createActiveAccount, createFreshDatabase, createTestEnv, fakeJpeg, OWNER_MOBILE, openDb, ownerTexts, peer, realPg, TEST_DATABASE_URL, type TestEnv, textsTo } from "./helpers.js";
 
 /**
  * Races that only show on a real Postgres server, where each worker or web process has its own
@@ -32,6 +32,8 @@ const sms = (text: string, providerId = `race-${++seq}`) => ({ providerId, from:
 async function awaitingDraft(t: TestEnv, accountId: string, reviewer = "Sam Carter") {
   // Well past the last decision, so a quick YES isn't held as maybe meant for the previous draft.
   t.clock.advance(15 * 60_000);
+  // Many rounds in a few hours would hit the daily text cap: age the texts already sent.
+  await t.ctx.db.query(`UPDATE messages SET sent_at = sent_at - interval '2 days' WHERE sent_at IS NOT NULL`);
   const review = t.mocks.google.addReview({ reviewerName: reviewer, starRating: 5, comment: "Fixed our water heater same day. Great work!" });
   await enqueue(t.ctx, "review.notification", { accountId, reviewName: review.name, notificationType: "NEW_REVIEW" });
   await drain(t.ctx);
@@ -458,5 +460,82 @@ describe.skipIf(!realPg)("real Postgres: other check-then-act races", () => {
     expect(counts.running ?? 0).toBe(0);
     expect(counts.failed ?? 0).toBe(0);
     expect(a.id).toBeTruthy();
+  });
+});
+
+describe.skipIf(!realPg)("real Postgres: the same work queued twice and run by two workers at once", () => {
+  it("a photo whose job was queued again on a Google reconnect is posted once", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    const ws = peers(t, 2);
+    for (let round = 0; round < ROUNDS; round++) {
+      const url = `https://media.telnyx.example/race-${round}.jpg`;
+      t.mocks.sms.media.set(url, { data: fakeJpeg(1200, 900), contentType: "image/jpeg" });
+      // A photo with no words waits a minute for a caption text...
+      expect(await ownerTexts(t, "", { media: [{ url, contentType: "image/jpeg" }] })).toBe("photo");
+      // ...and meanwhile the owner reconnects Google, which queues held photos again.
+      await connectGoogle(t.ctx, a.id, { accessToken: "a", refreshToken: "r", expiresAt: new Date(t.clock.now().getTime() + 3600_000), idToken: { sub: `sub-${a.id}`, email: "o@example.com" } });
+      t.clock.advance(61_000);
+      const posts = t.mocks.google.posts.length;
+      const media = t.mocks.google.media.length;
+      await Promise.all(ws.map((w) => drain(w)));
+      expect(t.mocks.google.posts.length - posts).toBe(1);
+      expect(t.mocks.google.media.length - media).toBe(1);
+      expect(textsTo(t).filter((x) => x.startsWith("Posted your photo"))).toHaveLength(round + 1);
+    }
+  });
+
+  it("an approved reply queued twice is posted and announced once", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    const ws = peers(t, 2);
+    // The bad interleaving is narrow: give it more rounds.
+    for (let round = 0; round < 30; round++) {
+      const { draft } = await awaitingDraft(t, a.id, `Reviewer ${round} Green`);
+      t.clock.advance(5 * 60_000);
+      await t.ctx.db.query(`UPDATE review_drafts SET status = 'approved', decision = 'yes', final_text = draft_text WHERE id = $1`, [draft.id]);
+      await enqueue(t.ctx, "review.post_reply", { draftId: draft.id });
+      await enqueue(t.ctx, "review.post_reply", { draftId: draft.id });
+      await Promise.all(ws.map((w) => drain(w)));
+      expect(textsTo(t).filter((x) => x.startsWith("Posted your reply to"))).toHaveLength(round + 1);
+      const row = await t.ctx.db.query<{ status: string }>(`SELECT status FROM review_drafts WHERE id = $1`, [draft.id]);
+      expect(row.rows[0]!.status).toBe("posted");
+      const checks = await t.ctx.db.query(`SELECT 1 FROM jobs WHERE type = 'review.check_state' AND payload->>'draftId' = $1`, [draft.id]);
+      expect(checks.rowCount).toBe(1);
+    }
+  });
+
+  it("a new review notified twice (Pub/Sub and the daily check) gets one draft and one prompt", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    const ws = peers(t, 3);
+    for (let round = 0; round < ROUNDS; round++) {
+      // Clear the way: nothing waiting on the owner.
+      await t.ctx.db.query(`UPDATE review_drafts SET status = 'skipped' WHERE account_id = $1 AND status IN ('awaiting', 'queued')`, [a.id]);
+      const review = t.mocks.google.addReview({ reviewerName: `Kim ${round} Park`, starRating: 4, comment: "Quick and tidy." });
+      for (const key of ["pubsub:1", "pubsub:2", "reconcile"]) {
+        await enqueue(t.ctx, "review.notification", { accountId: a.id, reviewName: review.name, notificationType: "NEW_REVIEW" }, { dedupeKey: `${key}:${round}` });
+      }
+      const prompts = textsTo(t).filter((x) => x.includes("review from Kim")).length;
+      await Promise.all(ws.map((w) => drain(w)));
+      const drafts = await t.ctx.db.query(`SELECT 1 FROM review_drafts WHERE review_name = $1`, [review.name]);
+      expect(drafts.rowCount).toBe(1);
+      expect(textsTo(t).filter((x) => x.includes("review from Kim")).length - prompts).toBe(1);
+    }
+  });
+});
+
+describe.skipIf(!realPg)("real Postgres: connections dropped by the server", () => {
+  it("an idle connection the server kills doesn't crash the process, and the next query works", async () => {
+    const t = await createTestEnv();
+    await t.ctx.db.query(`SELECT 1`);
+    const dbName = new URL(t.dbUrl!).pathname.slice(1);
+    const admin = openDb(TEST_DATABASE_URL!, 1);
+    const killed = await admin.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`, [dbName]);
+    expect(killed.rowCount).toBeGreaterThan(0);
+    // Give the dropped connections a moment to report their error to the pool.
+    await new Promise((r) => setTimeout(r, 200));
+    const r = await t.ctx.db.query<{ ok: number }>(`SELECT 1 AS ok`);
+    expect(r.rows[0]!.ok).toBe(1);
   });
 });
