@@ -180,6 +180,8 @@ export async function handleReviewNotification(ctx: AppContext, p: { accountId: 
   const existing = await ctx.db.query<ReviewDraft>(`SELECT * FROM review_drafts WHERE account_id = $1 AND review_name = $2`, [account.id, review.name]);
   const draft = existing.rows[0];
   if (draft && p.notificationType === "UPDATED_REVIEW") return refreshDraft(ctx, account, draft, review, token);
+  // A retry of this job after the draft was saved but before it was routed: route it now (routing is idempotent).
+  if (draft?.status === "queued") return routeNewDraft(ctx, account, draft, review);
 
   const created = await draftForReview(ctx, account, review, token);
   if (created) await routeNewDraft(ctx, account, created, review);
@@ -193,14 +195,16 @@ export function autoReplyEligible(account: Account, review: GoogleReview): boole
 /** A new draft either goes in line for the owner or, when they opted in and the review qualifies, is posted straight away. */
 async function routeNewDraft(ctx: AppContext, account: Account, draft: ReviewDraft, review: GoogleReview): Promise<void> {
   if (autoReplyEligible(account, review) && draft.draft_text) {
-    const upd = await ctx.db.query(
-      `UPDATE review_drafts SET status = 'approved', decision = 'auto', final_text = draft_text, decided_at = $2 WHERE id = $1 AND status = 'queued'`,
-      [draft.id, ctx.clock.now()],
-    );
-    if (upd.rowCount) {
-      await enqueue(ctx, "review.post_reply", { draftId: draft.id });
-      return;
-    }
+    // The auto-approval and the job that posts it commit together.
+    const approved = await inTx(ctx, async (tc) => {
+      const upd = await tc.db.query(
+        `UPDATE review_drafts SET status = 'approved', decision = 'auto', final_text = draft_text, decided_at = $2 WHERE id = $1 AND status = 'queued'`,
+        [draft.id, ctx.clock.now()],
+      );
+      if (upd.rowCount) await enqueue(tc, "review.post_reply", { draftId: draft.id });
+      return upd.rowCount > 0;
+    });
+    if (approved) return;
   }
   await enqueue(ctx, "review.prompt_next", { accountId: account.id });
 }
@@ -215,8 +219,10 @@ async function refreshDraft(ctx: AppContext, account: Account, draft: ReviewDraf
   // A reply Google rejected is still shown on the review; that isn't "answered elsewhere".
   if (review.reply && review.reply.state !== "REJECTED" && draft.reply_state !== "REJECTED") {
     // Answered in Google's own app meanwhile.
-    await ctx.db.query(`UPDATE review_drafts SET status = 'skipped', decision = 'replied_elsewhere' WHERE id = $1 AND status IN ('queued', 'awaiting')`, [draft.id]);
-    await enqueue(ctx, "review.prompt_next", { accountId: account.id });
+    await inTx(ctx, async (tc) => {
+      await tc.db.query(`UPDATE review_drafts SET status = 'skipped', decision = 'replied_elsewhere' WHERE id = $1 AND status IN ('queued', 'awaiting')`, [draft.id]);
+      await enqueue(tc, "review.prompt_next", { accountId: account.id });
+    });
     return;
   }
   await storeReview(ctx, account.id, review);
@@ -227,14 +233,16 @@ async function refreshDraft(ctx: AppContext, account: Account, draft: ReviewDraf
     await keepOwnerWordingAfterUpdate(ctx, account, draft, review, text);
     return;
   }
-  const upd = await ctx.db.query<ReviewDraft>(
-    `UPDATE review_drafts SET draft_text = $2, star_rating = $3, pending_edit = NULL, yes_confirm_asked_at = NULL,
-       status = CASE WHEN status = 'awaiting' THEN 'queued' ELSE status END
-     WHERE id = $1 AND status IN ('queued', 'awaiting') RETURNING *`,
-    [draft.id, text, review.starRating],
-  );
-  // Putting an awaiting draft back in line means it is texted again with the new wording.
-  if (upd.rows[0]) await enqueue(ctx, "review.prompt_next", { accountId: account.id, updated: true });
+  await inTx(ctx, async (tc) => {
+    const upd = await tc.db.query<ReviewDraft>(
+      `UPDATE review_drafts SET draft_text = $2, star_rating = $3, pending_edit = NULL, yes_confirm_asked_at = NULL,
+         status = CASE WHEN status = 'awaiting' THEN 'queued' ELSE status END
+       WHERE id = $1 AND status IN ('queued', 'awaiting') RETURNING *`,
+      [draft.id, text, review.starRating],
+    );
+    // Putting an awaiting draft back in line means it is texted again with the new wording.
+    if (upd.rows[0]) await enqueue(tc, "review.prompt_next", { accountId: account.id, updated: true });
+  });
 }
 
 async function keepOwnerWordingAfterUpdate(ctx: AppContext, account: Account, draft: ReviewDraft, review: GoogleReview, newDraft: string): Promise<void> {

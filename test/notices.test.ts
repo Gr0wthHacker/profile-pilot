@@ -72,6 +72,20 @@ describe("a change and the text that announces it commit together", () => {
     expect(t.mocks.google.replies).toHaveLength(1);
   });
 
+  it("auto-reply: an auto-approved reply is never left without the job that posts it", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    await t.ctx.db.query(`UPDATE accounts SET auto_reply_at = $2 WHERE id = $1`, [a.id, t.clock.now()]);
+    failQueryOnce(t, (sql, p) => sql.includes("INSERT INTO jobs") && p?.[0] === "review.post_reply");
+    const r = t.mocks.google.addReview({ reviewerName: "Sam Carter", starRating: 5, comment: "" });
+    await enqueue(t.ctx, "review.notification", { accountId: a.id, reviewName: r.name, notificationType: "NEW_REVIEW" });
+    await drain(t.ctx);
+    t.clock.advance(60_000); // the notification job's retry
+    await drain(t.ctx);
+    expect(t.mocks.google.replies).toHaveLength(1);
+    expect(textsTo(t).filter((m) => m.startsWith("Auto-reply: posted"))).toHaveLength(1);
+  });
+
   it("lost Google access: 'texted' is never recorded without the text", async () => {
     const t = await createTestEnv();
     const a = await createActiveAccount(t);
