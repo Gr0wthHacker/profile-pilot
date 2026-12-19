@@ -62,6 +62,26 @@ scripts        simulate.ts
 - Texting `STOP` or `CANCEL` stops all texts at once and closes the account 3 days later (`STOP_GRACE_DAYS`); texting `START` before then undoes it. Cancelling on the web, or the Stripe subscription ending, closes it straight away. A daily check queues any due closing that gave up again, and alerts a person if one is still unfinished 4 business days after the request (Google's limit is 7). Closing turns off Google notifications, revokes the Google token, cancels Stripe, and deletes stored photos, review text and drafts.
 - Sign-ups that never start a trial are deleted after 7 days. Nothing is texted and Google can't be connected until a card is on file. To allow one trial each, closing keeps keyed hashes (not the values) of the mobile, email, Google account and profile. Finished jobs are kept 30 days, failed ones 90.
 
+## Launch checklist
+
+In order. Details for each account are in the next section.
+
+1. Confirm a Google Business Profile you manage that has been verified for 60+ days and lists a website, or have a trade business add you as a manager.
+2. Create the Google Cloud project, the OAuth client and consent screen, and send the Basic API Access request.
+3. Check that an outside Google account can finish sign-in with the `business.manage` scope.
+4. Buy the domain for `PUBLIC_BASE_URL` and the sending email.
+5. Get a lawyer's read of the terms and privacy pages and the sign-up text disclosure.
+6. Create the Telnyx account, register the 10DLC brand (needs your EIN) and the Mixed campaign, buy the texting number and set up the messaging profile.
+7. Create the Postmark server and verify the sending domain.
+8. Create the storage bucket and its access key.
+9. Create the Anthropic API key.
+10. Create the Stripe product with the $24 monthly and $240 yearly prices, turn on the customer portal, add the webhook, and set failed payments to cancel after the last retry.
+11. Set up the host and managed Postgres, generate `TOKEN_ENCRYPTION_KEY` and `SESSION_SECRET`, and deploy with each `*_MODE=live`.
+12. Once Google approves API access: create the Pub/Sub topic and push subscription, and run a full sign-up with your own profile.
+13. Add the alert webhook.
+14. Line up 5 to 10 trade owners for a free first month.
+15. For Pilot + Calls: create the Telnyx Call Control application, buy the test-call number, turn on Number Lookup, create the Deepgram key, add the $39 monthly and $390 yearly Stripe prices, and set `CALLS_TIER_ENABLED=true`.
+
 ## Accounts and keys you need to create
 
 None of these exist yet. Each one unlocks one `*_MODE=live`.
@@ -81,11 +101,38 @@ None of these exist yet. Each one unlocks one `*_MODE=live`.
 8. **A lawyer's read of the terms and privacy pages** (`src/web/legal.ts`). The wording is a starting draft, and the 10DLC campaign reviewers will look at both pages and the sign-up disclosure.
 9. **A host and Postgres** (any Node host plus managed Postgres). → `DATABASE_URL`, `PUBLIC_BASE_URL`, and generate `TOKEN_ENCRYPTION_KEY` and `SESSION_SECRET` with `openssl rand -base64 32`.
 
+## Calls tier ($39), behind a flag
+
+Off unless `CALLS_TIER_ENABLED=true`. With it off, the sign-up page offers only Pilot, the call pages and voice webhook return 404, and a Calls price arriving from Stripe is kept as Pilot so nothing is bought.
+
+With it on, sign-up offers Pilot ($24) and Pilot + Calls ($39). Once a Calls owner finishes setup we buy a local voice number in their area code and text them the setup page (also linked from the history page), which shows the forwarding codes for their carrier and places a test call to check it. A forwarded missed call hears a greeting and three short prompts (name, job and address, how urgent); we transcribe the answers, summarise them and text plus email the owner. We never text or call the caller. The greeting says the call is recorded.
+
+Setting up forwarding:
+
+- **Carrier and codes:** the carrier comes from a Telnyx number lookup (its `normalized_carrier`, so AT&T numbers don't read "New Cingular Wireless"). AT&T, T-Mobile, Cricket, Mint, Metro and Google Fi get `**61*number**20#` (no answer, 20 seconds), `**67*number#` (busy) and `**62*number#` (off or no signal), off with `##004#`. Verizon, Visible, Xfinity and Spectrum Mobile get `*71number` (no answer and busy, 3 to 4 rings, ring time fixed), off with `*73`; Verizon can't forward an unreachable phone. An unknown carrier (including Tracfone brands, which ride any network) sees both sets. Boost and Xfinity get a "little conditional forwarding" warning; everyone gets the iPhone Live Voicemail and Pixel Call Screen tips. The owner can pick their carrier on the setup page if the lookup is wrong, and their choice sticks.
+- **Test call:** we ring the owner from `CALLS_TEST_FROM_NUMBER`; if it forwards to their line within 3 minutes, forwarding is verified (a forwarded call showing the owner's own number counts too, since some carriers present it). If their phone or voicemail picks up, or nothing arrives in 90 seconds, we text the fix for their carrier. Six tests a day per account.
+- **Weekly check that calls arrive:** once a week per line, in the owner's waking hours. A line never verified gets a "finish setup" text from 2 days after it was ready, at most twice (unless calls are already arriving). A verified line with no call and no passing test for `CALLS_QUIET_DAYS` (14) gets one "test it again" text, at most monthly. The check never places a call itself; the text links to the setup page.
+- **Within a minute:** after-call jobs and the alert text and email run ahead of everything else in the job queue (`jobs.priority`), and the email is sent alongside the text, not after it. The alert usually lands 10 to 40 seconds after the caller hangs up (we wait up to 30 seconds for a late recording).
+- **Monday summary and trial text:** the Monday text shows missed calls caught in the last 7 days and how many left a message (or that forwarding isn't set up yet); the email lists each call. The day-12 trial text counts calls caught.
+
+How calls are handled:
+
+- **Repeat callers and robodialers:** a hang-up from a number we alerted about in the last 15 minutes folds into that alert, a later one says how many times that number called today, and hang-up alerts stop at 15 an hour (they still count in the Monday summary). A caller who leaves a message always gets through. Missed-call alerts have their own daily budget (60), separate from the 40-a-day cap on other texts.
+- **Lost webhooks:** if the hangup webhook never arrives, a watchdog ends the call 10 minutes after we answered and the owner is still alerted. A failed recording (`call.recording.error`) moves the caller on to the next question.
+- **Numbers are never lost or reused:** every number is written to `voice_numbers` the moment it's bought, so a crash before it's saved reuses it instead of buying another. After a move to Pilot the number is held for 30 days, after a close for 60, because the owner's phone may still forward to it: callers hear a short notice, the owner gets the turn-off code for their carrier (and a reminder, at most weekly, if a call still arrives), and a switch back to Calls reattaches the same number. The daily purge gives numbers back once the hold ends. A number we once had is never given to another customer, even if the carrier offers it again.
+- **Retention:** after 30 days we delete recordings (ours and Telnyx's copy, which goes as soon as ours is saved), transcripts, the caller's name, job and summary, and the alert text and email that quoted them. What stays is that a call came in, from which number, and when. Deepgram is asked not to keep audio for model training (`mip_opt_out`).
+- **Switching the flag off** stops the tier, but a Calls subscriber is never moved to Pilot by it, so no number is given away.
+
+Accounts it needs on top of the Pilot list: a Telnyx Call Control application (`TELNYX_CONNECTION_ID`, webhook at `{PUBLIC_BASE_URL}/webhooks/telnyx-voice`) and a Telnyx number for test calls (`CALLS_TEST_FROM_NUMBER`), Number Lookup enabled on the Telnyx account (for the carrier), a Deepgram key (`DEEPGRAM_API_KEY`), a $39 monthly Stripe price (`STRIPE_PRICE_CALLS_MONTHLY`), and optionally a $390 yearly price (`STRIPE_PRICE_CALLS_ANNUAL`; without it Pilot + Calls is offered monthly only). Yearly is ten times monthly for both plans. Turn on the portal's plan switching between the two prices if owners should be able to change plans themselves.
+
 ## Environment variables
 
 See `.env.example` for the full list with comments. Defaults: `APPROVAL_WINDOW_HOURS=48`, `API_CONTENT_RETENTION_DAYS=30`, `SUMMARY_LOCAL_HOUR=8`, `TRIAL_DAYS=14`.
 
 ## To check once live access is granted
+
+Calls tier. Checked against the Telnyx and Deepgram API references in Dec 2026: the `call.recording.error` event, `recording_id` and `recording_urls` on `call.recording.saved` (Telnyx-hosted links last 10 minutes), `DELETE /v2/recordings/{id}`, `record_start` options (`timeout_secs` only counts silence after the caller has spoken and is billed as speech detection), number order statuses (`pending`, `success`, `failure`), `command_id` making a repeated command a no-op, the number lookup's `normalized_carrier`, and Deepgram's `mip_opt_out=true` (it gives up Deepgram's Model Improvement discount: check the per-minute bill). Still marked VERIFY in `src/calls/telnyx-voice.ts`: the speak voice id (`AWS.Polly.Joanna-Neural`, override with `TELNYX_TTS_VOICE`; the old `"female"` only works on the basic service level), a single `filter[features]=voice` on the number search, and the `filter[phone_number]` lookup used to release a number. On a live call, check that a forwarded call keeps the original caller id on the owner's carriers. Subscribe the Call Control application to `call.recording.error` as well as the other call events.
+
 
 - Fields marked `VERIFY` in `src/adapters/google-live.ts`, notably the 2026 review-reply moderation state, should be checked against a real response.
 - The Pub/Sub handler reads `type` and `review` (or `reviewName`) from the notification payload. Confirm the key names against a real notification.

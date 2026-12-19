@@ -28,6 +28,12 @@ export type JobPayloads = {
   "retention.purge": Record<string, never>;
   "retention.offboard_sweep": Record<string, never>;
   "scheduler.tick": Record<string, never>;
+  "calls.provision": { accountId: string };
+  "calls.release": { accountId: string };
+  "call.process": { callId: string; wait: number };
+  "call.sweep": { callId: string };
+  "call.test_timeout": { testId: string };
+  "calls.check": { accountId: string };
   "google.enable_notifications": { accountId: string };
   "account.signup_email": { accountId: string; kind: "confirm" | "existing" };
 };
@@ -44,7 +50,8 @@ export type Job<T extends JobType = JobType> = {
 };
 
 /** reviveFailed: false leaves a failed job with the same key failed (a once-a-day job enqueued every tick must not retry forever). */
-export type EnqueueOptions = { runAt?: Date; dedupeKey?: string; maxAttempts?: number; db?: Db; reviveFailed?: boolean };
+/** priority: higher runs first among due jobs (missed-call alerts use it); default 0. */
+export type EnqueueOptions = { runAt?: Date; dedupeKey?: string; maxAttempts?: number; db?: Db; reviveFailed?: boolean; priority?: number };
 
 /**
  * Enqueue a job. With a dedupe key, a second enqueue of the same key is a no-op while the first
@@ -55,13 +62,13 @@ export async function enqueue<T extends JobType>(ctx: AppContext, type: T, paylo
   const db = opts.db ?? ctx.db;
   const now = ctx.clock.now();
   const r = await db.query<{ id: string }>(
-    `INSERT INTO jobs (type, payload, run_at, dedupe_key, max_attempts, created_at)
-     VALUES ($1, $2::jsonb, $3, $4, $5, $6)
+    `INSERT INTO jobs (type, payload, run_at, dedupe_key, max_attempts, created_at, priority)
+     VALUES ($1, $2::jsonb, $3, $4, $5, $6, $8)
      ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO UPDATE
        SET status = 'queued', attempts = 0, run_at = EXCLUDED.run_at, payload = EXCLUDED.payload, last_error = NULL, finished_at = NULL, locked_at = NULL, lock_token = NULL
        WHERE jobs.status = 'failed' AND $7::boolean
      RETURNING id`,
-    [type, JSON.stringify(payload), opts.runAt ?? now, opts.dedupeKey ?? null, opts.maxAttempts ?? 5, now, opts.reviveFailed ?? true],
+    [type, JSON.stringify(payload), opts.runAt ?? now, opts.dedupeKey ?? null, opts.maxAttempts ?? 5, now, opts.reviveFailed ?? true, opts.priority ?? 0],
   );
   return r.rows[0]?.id ?? null;
 }
@@ -84,7 +91,7 @@ export async function claim(ctx: AppContext): Promise<Job | null> {
      WHERE id = (
        SELECT id FROM jobs
        WHERE (status = 'queued' AND run_at <= $1) OR (status = 'running' AND locked_at < $2)
-       ORDER BY run_at, seq
+       ORDER BY priority DESC, run_at, seq
        FOR UPDATE SKIP LOCKED
        LIMIT 1
      )

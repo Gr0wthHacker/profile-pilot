@@ -31,6 +31,10 @@ export type Account = {
   trial_ends_at: Date | null;
   deletion_requested_at: Date | null;
   deleted_at: Date | null;
+  plan: "pilot" | "calls";
+  voice_number: string | null;
+  carrier: string | null;
+  forwarding_verified_at: Date | null;
   session_version: number;
   billing_event_at: Date | null;
   google_disconnected_at: Date | null;

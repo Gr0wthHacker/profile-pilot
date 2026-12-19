@@ -4,6 +4,8 @@
  * talks to these interfaces, so switching a service to real credentials is a config change.
  */
 
+import type { TranscriptionAdapter, VoiceAdapter, VoicemailInput, VoicemailSummary } from "../calls/types.js";
+
 // ---------- Google Business Profile ----------
 
 export type GoogleTokens = {
@@ -141,12 +143,14 @@ export type CaptionInput = {
 export interface LlmAdapter {
   draftReviewReply(input: DraftInput): Promise<string>;
   writeCaption(input: CaptionInput): Promise<string>;
+  /** Calls tier: turn the caller's three recorded answers into a one-line alert. */
+  summarizeVoicemail(input: VoicemailInput): Promise<VoicemailSummary>;
 }
 
 // ---------- Billing ----------
 
 export type BillingEvent = (
-  | { type: "checkout_completed"; accountId: string; customerId: string; subscriptionId: string }
+  | { type: "checkout_completed"; accountId: string; customerId: string; subscriptionId: string; plan?: Plan }
   | {
       type: "subscription_updated";
       accountId?: string;
@@ -154,6 +158,7 @@ export type BillingEvent = (
       subscriptionId: string;
       status: string;
       trialEnd: Date | null;
+      plan?: Plan;
       interval?: BillingInterval;
       /** Stripe's pause_collection is set: the subscription stays "active" but nothing is collected. Undefined means not reported (kept as is). */
       collectionPaused?: boolean;
@@ -174,11 +179,14 @@ export type BillingEvent = (
   created?: Date;
 };
 
-/** Monthly ($24) or yearly ($240, two months free). */
+/** Pilot is $24 a month; Pilot + Calls is $39 (only offered while CALLS_TIER_ENABLED=true). */
+export type Plan = "pilot" | "calls";
+
+/** Monthly or yearly. Yearly is ten times monthly: Pilot $240, Pilot + Calls $390. */
 export type BillingInterval = "month" | "year";
 
 export interface BillingAdapter {
-  createCheckout(input: { accountId: string; email: string; customerId?: string; interval: BillingInterval; successUrl: string; cancelUrl: string; trialDays: number }): Promise<{ url: string }>;
+  createCheckout(input: { accountId: string; email: string; customerId?: string; plan: Plan; interval: BillingInterval; successUrl: string; cancelUrl: string; trialDays: number }): Promise<{ url: string }>;
   createPortal(input: { customerId: string; returnUrl: string }): Promise<{ url: string }>;
   cancelSubscription(subscriptionId: string): Promise<void>;
   /** The Stripe customer a charge belongs to (a dispute event only names the charge). Null if the charge has none. */
@@ -202,6 +210,8 @@ export type Adapters = {
   storage: StorageAdapter;
   llm: LlmAdapter;
   billing: BillingAdapter;
+  voice: VoiceAdapter;
+  transcriber: TranscriptionAdapter;
 };
 
 /** The refresh token no longer works: the owner revoked access, changed their password, or the grant expired. */

@@ -166,7 +166,7 @@ describe.skipIf(!realPg)("real Postgres: job queue under concurrency", () => {
     expect(results.filter((r) => r.length > 0)).toEqual([all]);
     expect(results.filter((r) => r.length === 0)).toHaveLength(3);
     const r = await dbs[0]!.query<{ id: string }>(`SELECT id FROM schema_migrations ORDER BY id`);
-    expect(r.rows.map((x) => x.id)).toEqual(all);
+    expect(r.rows.map((x) => x.id)).toEqual([...all].sort()); // ORDER BY id sorts by name, not by list order
     // And a second wave, against a migrated database, is a no-op everywhere.
     expect(await Promise.all(dbs.map((d) => migrate(d)))).toEqual([[], [], [], []]);
   });

@@ -179,6 +179,7 @@ export async function afterOptIn(ctx: AppContext, accountId: string): Promise<vo
     once: `welcome:${accountId}`,
     body: `Profile Pilot: you're all set, ${name}. When a new review comes in I'll text you a reply to approve, and every Monday you'll get your Google numbers.\n\nFirst win: text me a photo from a recent job and I'll post it to your profile.\n\nReply HELP for help, STOP to cancel.`,
   });
+  if (account.plan === "calls" && ctx.config.CALLS_TIER_ENABLED) await enqueue(ctx, "calls.provision", { accountId });
   // Tone check: one sample draft, written in the voice of the owner's last 10 replies on the profile.
   const token = await googleAccessToken(ctx, account);
   const { reviews } = await ctx.adapters.google.listReviews(token, account.google_account_name!, account.google_location_id!, 50);

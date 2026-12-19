@@ -6,6 +6,11 @@ import type { Account } from "./accounts.js";
 
 /** Most texts one account may get in 24 hours. A loop that hits this is a bug; the cap stops it costing money or annoying the owner. */
 export const DAILY_TEXT_CAP = 40;
+/** Missed-call alerts have their own budget, so a flood of calls can't hold back a review or a warning. */
+export const DAILY_MISSED_CALL_CAP = 60;
+/** Notices that still go to a closed account, and by email after STOP: how to turn call forwarding off. */
+const AFTER_CLOSE = new Set(["stop_confirm", "calls_released"]);
+const EMAIL_AFTER_STOP = new Set(["missed_call", "calls_released"]);
 /** Kinds that always go out: the carrier-required confirmations. */
 const UNCAPPED = new Set(["stop_confirm", "start_confirm", "help"]);
 
@@ -34,7 +39,14 @@ export type OutboundKind =
   | "billing_resumed"
   | "nudge"
   | "checkin"
-  | "info";
+  | "info"
+  | "calls_setup"
+  | "calls_verified"
+  | "calls_test_failed"
+  | "calls_released"
+  | "calls_still_forwarding"
+  | "calls_check"
+  | "missed_call";
 
 const SUBJECTS: Record<OutboundKind, string> = {
   opt_in_prompt: "Confirm your texting line",
@@ -57,6 +69,13 @@ const SUBJECTS: Record<OutboundKind, string> = {
   nudge: "Time for a new photo?",
   checkin: "Your first few days",
   info: "Message",
+  calls_setup: "Your call line is ready",
+  calls_verified: "Call forwarding works",
+  calls_test_failed: "Call forwarding isn't on yet",
+  calls_released: "Turn off call forwarding",
+  calls_still_forwarding: "Call forwarding is still on",
+  calls_check: "Is call forwarding still on?",
+  missed_call: "Missed call",
 };
 
 /**
@@ -80,7 +99,9 @@ export async function sendToOwner(
   );
   const id = r.rows[0]?.id;
   if (!id) return null;
-  await enqueue(ctx, "message.deliver", { messageId: id }, { db, maxAttempts: 6 });
+  await enqueue(ctx, "message.deliver", { messageId: id }, { db, maxAttempts: 6, priority: jobPriority(input.kind) });
+  // A missed-call alert's email goes out alongside the text, not after it, so a slow or failing text can't hold it back.
+  if (input.kind === "missed_call") await enqueue(ctx, "message.email_copy", { messageId: id }, { db, dedupeKey: `email:${id}`, maxAttempts: 5, priority: jobPriority(input.kind) });
   return id;
 }
 
@@ -105,20 +126,27 @@ export async function deliverMessage(ctx: AppContext, messageId: string): Promis
   const m = r.rows[0];
   if (!m) return;
   // A closed account gets nothing more, except the STOP confirmation the carrier rules require.
-  if (m.account_status === "deleted" && m.kind !== "stop_confirm") return;
+  if (m.account_status === "deleted" && !AFTER_CLOSE.has(m.kind)) return;
 
   if (m.status === "queued") {
     // After STOP the only text allowed is the one confirmation (and HELP, which carriers require us to answer).
+    if (m.sms_opted_out_at && EMAIL_AFTER_STOP.has(m.kind)) {
+      await ctx.db.query(`UPDATE messages SET status = 'failed', error = 'owner opted out of texts; emailed' WHERE id = $1`, [m.id]);
+      if (m.email_copy_status === "queued") await enqueue(ctx, "message.email_copy", { messageId: m.id }, { dedupeKey: `email:${m.id}`, maxAttempts: 5 });
+      return;
+    }
     if (m.sms_opted_out_at && !["stop_confirm", "help"].includes(m.kind)) {
       await ctx.db.query(`UPDATE messages SET status = 'failed', error = 'owner opted out', email_copy_status = 'skipped' WHERE id = $1`, [m.id]);
       return;
     }
     if (!UNCAPPED.has(m.kind)) {
+      const missed = m.kind === "missed_call";
       const recent = await ctx.db.query<{ n: number }>(
-        `SELECT count(*)::int AS n FROM messages WHERE account_id = (SELECT account_id FROM messages WHERE id = $1) AND direction = 'out' AND status = 'sent' AND sent_at > $2`,
-        [m.id, new Date(ctx.clock.now().getTime() - 24 * 3600_000)],
+        `SELECT count(*)::int AS n FROM messages WHERE account_id = (SELECT account_id FROM messages WHERE id = $1) AND direction = 'out' AND status = 'sent' AND sent_at > $2
+           AND (kind = 'missed_call') = $3`,
+        [m.id, new Date(ctx.clock.now().getTime() - 24 * 3600_000), missed],
       );
-      if (Number(recent.rows[0]?.n ?? 0) >= DAILY_TEXT_CAP) {
+      if (Number(recent.rows[0]?.n ?? 0) >= (missed ? DAILY_MISSED_CALL_CAP : DAILY_TEXT_CAP)) {
         await ctx.db.query(`UPDATE messages SET status = 'failed', error = 'daily text cap reached', email_copy_status = 'skipped' WHERE id = $1`, [m.id]);
         await ctx.adapters.alerts.send({ title: "daily text cap reached", detail: { messageId: m.id, kind: m.kind } });
         return;
@@ -129,7 +157,12 @@ export async function deliverMessage(ctx: AppContext, messageId: string): Promis
   }
 
   // The email copy is its own job, so an email outage retries the email and never resends the text.
-  if (m.email_copy_status === "queued") await enqueue(ctx, "message.email_copy", { messageId: m.id }, { dedupeKey: `email:${m.id}`, maxAttempts: 5 });
+  if (m.email_copy_status === "queued") await enqueue(ctx, "message.email_copy", { messageId: m.id }, { dedupeKey: `email:${m.id}`, maxAttempts: 5, priority: jobPriority(m.kind) });
+}
+
+/** A missed-call alert (text and email) is promised within a minute, so it goes ahead of routine work in the queue. */
+function jobPriority(kind: OutboundKind): number {
+  return kind === "missed_call" ? 10 : 0;
 }
 
 export async function sendEmailCopy(ctx: AppContext, messageId: string): Promise<void> {
@@ -140,7 +173,7 @@ export async function sendEmailCopy(ctx: AppContext, messageId: string): Promise
   );
   const m = r.rows[0];
   if (!m || m.email_copy_status !== "queued") return;
-  if (m.account_status === "deleted" && m.kind !== "stop_confirm") return;
+  if (m.account_status === "deleted" && !AFTER_CLOSE.has(m.kind)) return;
   const text = m.email_text ?? `${m.body}\n\n--\nThis is a copy of a text Profile Pilot sent to ${maskPhone(m.mobile)}. To answer, reply to the text, not this email.`;
   await ctx.adapters.email.send({ to: m.email, subject: `Profile Pilot: ${SUBJECTS[m.kind]}`, text });
   await ctx.db.query(`UPDATE messages SET email_copy_status = 'sent' WHERE id = $1`, [m.id]);
