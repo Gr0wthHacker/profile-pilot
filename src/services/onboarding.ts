@@ -1,10 +1,11 @@
 import type { GoogleLocation, GoogleTokens } from "../adapters/types.js";
-import type { AppContext } from "../context.js";
-import { DAY, HOUR, nextSendableTime } from "../lib/time.js";
+import { type AppContext, inTx } from "../context.js";
+import { DAY, HOUR, isoDate, localParts, nextSendableTime } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
 import { type Account, billingLive, firstName, googleAccessToken, isServiceable, recordConsent, requireAccount } from "./accounts.js";
 import { sendToOwner } from "./messaging.js";
-import { draftForReview } from "./reviews.js";
+import { reviewerShortName } from "../lib/text.js";
+import { draftForReview, draftOrEmpty } from "./reviews.js";
 
 /**
  * Setup: sign up → card for the trial → connect Google → pick the profile →
@@ -142,17 +143,22 @@ export async function sendOptInPrompt(ctx: AppContext, account: Account): Promis
   const now = ctx.clock.now();
   // At most one opt-in prompt a day, so a confused owner isn't spammed.
   if (account.opt_in_prompted_at && now.getTime() - account.opt_in_prompted_at.getTime() < 24 * HOUR) return;
-  await ctx.db.query(`UPDATE accounts SET opt_in_prompted_at = $2 WHERE id = $1`, [account.id, now]);
-  await sendToOwner(ctx, account, { kind: "opt_in_prompt", body: OPT_IN_TEXT });
+  await inTx(ctx, async (tc) => {
+    await tc.db.query(`UPDATE accounts SET opt_in_prompted_at = $2 WHERE id = $1`, [account.id, now]);
+    await sendToOwner(tc, account, { kind: "opt_in_prompt", body: OPT_IN_TEXT });
+  });
 }
 
 /** The owner texted YES to the opt-in prompt. That reply is the campaign's opt-in record. */
 export async function handleOptIn(ctx: AppContext, account: Account, inboundMessageId: string | null): Promise<void> {
   const now = ctx.clock.now();
-  await recordConsent(ctx, account.id, "sms_opt_in", true, OPT_IN_TEXT, inboundMessageId ? `message:${inboundMessageId}` : "sms");
-  await ctx.db.query(`UPDATE accounts SET sms_opt_in_at = $2, status = CASE WHEN status = 'pending' THEN 'active' ELSE status END WHERE id = $1`, [account.id, now]);
-  await enqueue(ctx, "onboarding.after_opt_in", { accountId: account.id }, { dedupeKey: `after_opt_in:${account.id}` });
-  await enqueue(ctx, "onboarding.day3", { accountId: account.id }, { dedupeKey: `day3:${account.id}`, runAt: nextSendableTime(new Date(now.getTime() + 3 * DAY), account.timezone) });
+  // The opt-in and the welcome it triggers commit together.
+  await inTx(ctx, async (tc) => {
+    await recordConsent(tc, account.id, "sms_opt_in", true, OPT_IN_TEXT, inboundMessageId ? `message:${inboundMessageId}` : "sms");
+    await tc.db.query(`UPDATE accounts SET sms_opt_in_at = $2, status = CASE WHEN status = 'pending' THEN 'active' ELSE status END WHERE id = $1`, [account.id, now]);
+    await enqueue(tc, "onboarding.after_opt_in", { accountId: account.id }, { dedupeKey: `after_opt_in:${account.id}` });
+    await enqueue(tc, "onboarding.day3", { accountId: account.id }, { dedupeKey: `day3:${account.id}`, runAt: nextSendableTime(new Date(now.getTime() + 3 * DAY), account.timezone) });
+  });
 }
 
 /** Welcome text, then a sample draft for the newest unanswered review (the tone check), then the first-win nudge. */
@@ -163,31 +169,67 @@ export async function afterOptIn(ctx: AppContext, accountId: string): Promise<vo
   const welcomed = await ctx.db.query(`SELECT 1 FROM messages WHERE account_id = $1 AND kind = 'welcome' LIMIT 1`, [accountId]);
   if (!welcomed.rowCount) await sendToOwner(ctx, account, {
     kind: "welcome",
+    once: `welcome:${accountId}`,
     body: `Profile Pilot: you're all set, ${name}. When a new review comes in I'll text you a reply to approve, and every Monday you'll get your Google numbers.\n\nFirst win: text me a photo from a recent job and I'll post it to your profile.\n\nReply HELP for help, STOP to cancel.`,
   });
+  // Tone check: one sample draft, written in the voice of the owner's last 10 replies on the profile.
   const token = await googleAccessToken(ctx, account);
   const { reviews } = await ctx.adapters.google.listReviews(token, account.google_account_name!, account.google_location_id!, 50);
-  const newestUnanswered = reviews.filter((r) => !r.reply).sort((a, b) => b.createTime.getTime() - a.createTime.getTime())[0];
+  const newestFirst = [...reviews].sort((a, b) => b.createTime.getTime() - a.createTime.getTime());
+  const newestUnanswered = newestFirst.find((r) => !r.reply);
   if (newestUnanswered) {
-    const draft = await draftForReview(ctx, account, newestUnanswered, token);
+    // A review still waiting for a reply: the sample is a real draft they can post with YES.
+    const draft = await draftForReview(ctx, account, newestUnanswered, token, { sample: true });
     if (draft) await enqueue(ctx, "review.prompt_next", { accountId });
+    return;
   }
+  // Every review already has a reply: show the voice on the newest one anyway, and say nothing will be posted.
+  const newest = newestFirst[0];
+  if (!newest) return; // no reviews yet; the welcome says drafts will come when they do
+  const sample = await draftOrEmpty(ctx, account, newest, token);
+  if (!sample) return;
+  const who = reviewerShortName(newest.reviewerName);
+  await sendToOwner(ctx, account, {
+    kind: "info",
+    body: `Here's the voice I'll use, from your past replies. For ${who}'s ${newest.starRating}-star review I'd have written: "${sample}"\n\nYou already replied to that one, so nothing will be posted. New reviews will come to you like this.`,
+    containsApiContent: true,
+    once: `tone_sample:${accountId}`,
+  });
 }
 
 /**
- * Day 3 (spec): review drafts already went out as reviews arrived, so the check-in is only
- * for an owner who hasn't seen anything yet: no review drafts and no photo. Then a photo nudge.
+ * Day 3 (spec): if new reviews came in since setup, say what happened with them (their drafts went
+ * out as they arrived); if not, nudge for a first photo post, unless one is already up.
  */
 export async function dayThreeCheckIn(ctx: AppContext, accountId: string): Promise<void> {
   const account = await requireAccount(ctx, accountId);
-  if (!isServiceable(account)) return;
-  const drafts = await ctx.db.query(`SELECT 1 FROM review_drafts WHERE account_id = $1 LIMIT 1`, [accountId]);
-  const photos = await ctx.db.query(`SELECT 1 FROM photos WHERE account_id = $1 AND status = 'posted' LIMIT 1`, [accountId]);
-  if (drafts.rowCount || photos.rowCount) return;
-  await sendToOwner(ctx, account, {
-    kind: "nudge",
-    body: "No new reviews yet, so here's an easy win: text me a photo from today's job with a few words about it, and I'll post it to your Google profile.",
-  });
+  if (!isServiceable(account) || !account.sms_opt_in_at) return;
+  const since = account.sms_opt_in_at;
+  const d = await ctx.db.query<{ total: number; posted: number }>(
+    `SELECT count(*)::int AS total, count(*) FILTER (WHERE status = 'posted')::int AS posted
+     FROM review_drafts WHERE account_id = $1 AND NOT onboarding_sample AND created_at >= $2`,
+    [accountId, since],
+  );
+  const p = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM photos WHERE account_id = $1 AND status = 'posted'`, [accountId]);
+  const reviews = Number(d.rows[0]?.total ?? 0);
+  const replies = Number(d.rows[0]?.posted ?? 0);
+  const photos = Number(p.rows[0]?.n ?? 0);
+  let body: string;
+  let kind: "checkin" | "nudge" = "nudge";
+  if (reviews) {
+    kind = "checkin";
+    const tail = photos ? ` and ${plural(photos, "photo")} posted` : ". Text a job photo any time and I'll post it too";
+    body = `Day 3 check-in: ${plural(reviews, "new review")} came in since you set up, and I drafted a reply to ${reviews === 1 ? "it" : "each"}. So far ${plural(replies, "reply", "replies")} posted${tail}.`;
+  } else if (!photos) {
+    body = "No new reviews yet, so here's an easy win: text me a photo from today's job with a few words about it, and I'll post it to your Google profile.";
+  } else {
+    return; // no reviews yet, and they've already had their first win
+  }
+  await sendToOwner(ctx, account, { kind, body, once: `day3:${accountId}` });
+}
+
+function plural(n: number, one: string, many = `${one}s`): string {
+  return `${n} ${n === 1 ? one : many}`;
 }
 
 export const NO_POST_DAYS = 30;
@@ -203,6 +245,7 @@ export async function sendNoPostNudge(ctx: AppContext, accountId: string): Promi
   await sendToOwner(ctx, account, {
     kind: "nudge",
     body: `Your Google profile hasn't had a new post in ${NO_POST_DAYS} days. Text me a picture from a recent job and I'll post it for you.`,
+    once: `no_post:${accountId}:${isoDate(localParts(ctx.clock.now(), account.timezone))}`,
   });
 }
 

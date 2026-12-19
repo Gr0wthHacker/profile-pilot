@@ -41,6 +41,9 @@ export type Account = {
   billing_interval: string;
   checkout_reminder_at: Date | null;
   resume_nonce: string | null;
+  email_confirmed_at: Date | null;
+  disputed_at: Date | null;
+  billing_paused_at: Date | null;
 };
 
 export class ValidationError extends Error {}
@@ -113,8 +116,14 @@ export function isServiceable(a: Account): boolean {
     a.google_location_id !== null &&
     a.google_refresh_token_enc !== null &&
     a.google_disconnected_at === null &&
-    ["trialing", "active", "past_due"].includes(a.billing_status)
+    ["trialing", "active", "past_due"].includes(a.billing_status) &&
+    !onBillingHold(a)
   );
+}
+
+/** A card dispute is open, or collection is paused in Stripe: no drafting or posting, as for an unpaid account. */
+export function onBillingHold(a: Pick<Account, "disputed_at" | "billing_paused_at">): boolean {
+  return a.disputed_at !== null || a.billing_paused_at !== null;
 }
 
 /** Everything but the Google connection is in order: work should wait for a reconnect, not be dropped. */
@@ -160,17 +169,21 @@ export class GoogleDisconnectedError extends Error {
  */
 export async function markGoogleDisconnected(ctx: AppContext, account: Account): Promise<void> {
   const now = ctx.clock.now();
-  const r = await ctx.db.query<{ id: string }>(
-    `UPDATE accounts SET google_disconnected_at = COALESCE(google_disconnected_at, $2), google_refresh_token_enc = NULL, google_access_token_enc = NULL,
-       google_token_expires_at = NULL, google_reconnect_texted_at = COALESCE(google_reconnect_texted_at, $2)
-     WHERE id = $1 AND google_reconnect_texted_at IS NULL RETURNING id`,
-    [account.id, now],
-  );
-  if (!r.rowCount || account.status !== "active" || account.sms_opted_out_at) return;
   const { sendToOwner } = await import("./messaging.js");
-  await sendToOwner(ctx, account, {
-    kind: "google_disconnected",
-    body: `Profile Pilot lost access to your Google profile, so new reviews and photos are on hold. Reconnect here: ${ctx.config.PUBLIC_BASE_URL}/onboarding`,
+  // "Texted" is recorded in the same transaction as the text, so a crash can't mark it sent without sending it.
+  await ctx.db.tx(async (t) => {
+    const r = await t.query<{ id: string }>(
+      `UPDATE accounts SET google_disconnected_at = COALESCE(google_disconnected_at, $2), google_refresh_token_enc = NULL, google_access_token_enc = NULL,
+         google_token_expires_at = NULL, google_reconnect_texted_at = COALESCE(google_reconnect_texted_at, $2)
+       WHERE id = $1 AND google_reconnect_texted_at IS NULL RETURNING id`,
+      [account.id, now],
+    );
+    if (!r.rowCount || account.status !== "active" || account.sms_opted_out_at) return;
+    await sendToOwner(ctx, account, {
+      kind: "google_disconnected",
+      body: `Profile Pilot lost access to your Google profile, so new reviews and photos are on hold. Reconnect here: ${ctx.config.PUBLIC_BASE_URL}/onboarding`,
+      db: t,
+    });
   });
 }
 

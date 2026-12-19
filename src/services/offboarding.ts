@@ -119,6 +119,53 @@ export async function offboard(ctx: AppContext, accountId: string): Promise<void
   // Kept: the account row (owner's own name, mobile, email) and consent records, which prove opt-in/opt-out history.
 }
 
+/** Google's limit for removing our access and the stored data after the owner asks to leave. */
+export const REMOVAL_DEADLINE_BUSINESS_DAYS = 7;
+/** Past this many business days a closing that hasn't finished pages a person, with time left to finish by hand. */
+export const REMOVAL_ALERT_BUSINESS_DAYS = 4;
+
+/** Whole weekdays (Monday to Friday, UTC) after `from`, up to and including `to`. Holidays aren't counted out, so it errs early. */
+export function businessDaysBetween(from: Date, to: Date): number {
+  let n = 0;
+  const d = new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth(), from.getUTCDate()));
+  const end = Date.UTC(to.getUTCFullYear(), to.getUTCMonth(), to.getUTCDate());
+  for (d.setUTCDate(d.getUTCDate() + 1); d.getTime() <= end; d.setUTCDate(d.getUTCDate() + 1)) {
+    const wd = d.getUTCDay();
+    if (wd !== 0 && wd !== 6) n++;
+  }
+  return n;
+}
+
+/**
+ * Daily: every account whose closing is due must have it queued or running. A closing that gave up
+ * (Google or Stripe down for hours) is queued again, and one still unfinished after
+ * REMOVAL_ALERT_BUSINESS_DAYS business days alerts a person, inside Google's 7-business-day limit.
+ */
+export async function sweepOffboarding(ctx: AppContext): Promise<{ requeued: number; overdue: number }> {
+  const now = ctx.clock.now();
+  const r = await ctx.db.query<{ id: string; deletion_requested_at: Date }>(
+    `SELECT id, deletion_requested_at FROM accounts WHERE status <> 'deleted' AND deletion_requested_at IS NOT NULL AND offboard_at IS NOT NULL AND offboard_at <= $1`,
+    [now],
+  );
+  let requeued = 0;
+  let overdue = 0;
+  for (const a of r.rows) {
+    if (!(await offboardScheduled(ctx, a.id))) {
+      await enqueue(ctx, "account.offboard", { accountId: a.id, reason: "closing retried by the daily check" }, { dedupeKey: offboardKey(a.id), maxAttempts: 10 });
+      requeued++;
+    }
+    const days = businessDaysBetween(a.deletion_requested_at, now);
+    if (days >= REMOVAL_ALERT_BUSINESS_DAYS) {
+      overdue++;
+      await ctx.adapters.alerts.send({
+        title: `account closing unfinished after ${days} business days: Google requires removal within ${REMOVAL_DEADLINE_BUSINESS_DAYS}`,
+        detail: { accountId: a.id, requestedAt: a.deletion_requested_at.toISOString() },
+      });
+    }
+  }
+  return { requeued, overdue };
+}
+
 /** Daily purge of Google API content older than the retention window, plus housekeeping. */
 export async function purgeExpired(ctx: AppContext): Promise<{ apiContent: number; messages: number; photos: number }> {
   const now = ctx.clock.now();

@@ -168,6 +168,10 @@ describe("billing", () => {
     expect(r.rows[0]?.billing_status).toBe("active");
 
     await handleBillingEvent(t.ctx, { type: "trial_will_end", customerId: "cus_1", trialEnd: new Date("2026-12-05T15:00:00Z") });
+    // Stripe says so three days ahead; the text goes on day 12, two days before the end.
+    await drain(t.ctx);
+    expect(textsTo(t).filter((m) => m.startsWith("Your Profile Pilot trial ends"))).toHaveLength(0);
+    t.clock.advance(DAY);
     await drain(t.ctx);
     expect(lastText(t)).toBe("Your Profile Pilot trial ends on Dec 5, then it's $24 a month. Text a job photo any time and I'll post it. To cancel, reply CANCEL.");
   });

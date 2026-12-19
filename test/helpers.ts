@@ -91,3 +91,31 @@ export function fakeJpeg(width: number, height: number, bytes = 50_000): Buffer 
 }
 
 export { drain };
+
+/**
+ * Make the first query matching `match` fail once with "connection reset", whether it runs on its own
+ * or inside a transaction (in which case the whole transaction rolls back, as it would in Postgres).
+ */
+export function failQueryOnce(t: TestEnv, match: (sql: string, params?: unknown[]) => boolean) {
+  const db = t.ctx.db;
+  let done = false;
+  type Q = typeof db.query;
+  const wrap = (q: Q): Q =>
+    (async (sql: string, params?: unknown[]) => {
+      if (!done && match(sql, params)) {
+        done = true;
+        throw new Error("connection reset");
+      }
+      return q(sql, params);
+    }) as Q;
+  const origQuery = db.query.bind(db);
+  const origTx = db.tx.bind(db);
+  (db as { query: Q }).query = wrap(origQuery);
+  (db as { tx: typeof db.tx }).tx = ((fn: (inner: typeof db) => Promise<unknown>) =>
+    origTx((inner) => {
+      const w = { ...inner, query: wrap(inner.query.bind(inner)) } as typeof db;
+      w.tx = ((f: (x: typeof db) => Promise<unknown>) => f(w)) as typeof db.tx;
+      return fn(w);
+    })) as typeof db.tx;
+}
+

@@ -37,3 +37,12 @@ export function createContext(parts: { config: Config; db: Db; adapters: Adapter
     log: parts.log ?? consoleLogger,
   };
 }
+
+/**
+ * Run `fn` in one database transaction, with a context whose `db` is that transaction, so every
+ * service function it calls (state changes, queued texts, queued jobs) commits or rolls back together.
+ * Don't call outside services inside it: a rollback can't take those back.
+ */
+export function inTx<T>(ctx: AppContext, fn: (tctx: AppContext) => Promise<T>): Promise<T> {
+  return ctx.db.tx((t) => fn({ ...ctx, db: t }));
+}
