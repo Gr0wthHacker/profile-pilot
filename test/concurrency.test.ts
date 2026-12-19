@@ -11,6 +11,7 @@ import { sendToOwner } from "../src/services/messaging.js";
 import { connectGoogle, selectLocation, UserFacingError } from "../src/services/onboarding.js";
 import { hitRateLimit } from "../src/services/ratelimit.js";
 import { expireDraft, promptNext } from "../src/services/reviews.js";
+import { buildServer } from "../src/web/server.js";
 import { createActiveAccount, createFreshDatabase, createTestEnv, fakeJpeg, OWNER_MOBILE, openDb, ownerTexts, peer, realPg, TEST_DATABASE_URL, type TestEnv, textsTo } from "./helpers.js";
 
 /**
@@ -537,5 +538,56 @@ describe.skipIf(!realPg)("real Postgres: connections dropped by the server", () 
     await new Promise((r) => setTimeout(r, 200));
     const r = await t.ctx.db.query<{ ok: number }>(`SELECT 1 AS ok`);
     expect(r.rows[0]!.ok).toBe(1);
+  });
+});
+
+describe.skipIf(!realPg)("real Postgres: webhooks hitting two web servers at once", () => {
+  it("one Telnyx text delivered to two servers at once is handled once", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    const apps = await Promise.all(peers(t, 2).map((w) => buildServer(w)));
+    try {
+      for (let round = 0; round < ROUNDS; round++) {
+        const { review } = await awaitingDraft(t, a.id, `Lee ${round} Wong`);
+        t.clock.advance(5 * 60_000);
+        const body = JSON.stringify({ providerId: `tx-${round}`, from: OWNER_MOBILE, to: "+15555550100", text: "YES" });
+        const res = await Promise.all(
+          apps.map((app) => app.inject({ method: "POST", url: "/webhooks/telnyx", headers: { "content-type": "application/json", "x-mock-signature": "ok" }, payload: body })),
+        );
+        expect(res.map((r) => r.statusCode)).toEqual([200, 200]);
+        await drain(t.ctx);
+        expect(t.mocks.google.replies.filter((r) => r.reviewName === review.name)).toHaveLength(1);
+        const logged = await t.ctx.db.query(`SELECT 1 FROM messages WHERE direction = 'in' AND provider_id = $1`, [`tx-${round}`]);
+        expect(logged.rowCount).toBe(1);
+      }
+    } finally {
+      await Promise.all(apps.map((app) => app.close()));
+    }
+  });
+
+  it("Stripe's checkout and subscription webhooks on two servers at once leave the account consistent", async () => {
+    const t = await createTestEnv();
+    const apps = await Promise.all(peers(t, 2).map((w) => buildServer(w)));
+    try {
+      for (let round = 0; round < ROUNDS; round++) {
+        const a = await createAccount(t.ctx, { ownerName: "Maria Rivera", mobile: `+1512564${String(1000 + round)}`, email: `s${round}@example.com` });
+        const trialEnd = new Date(t.clock.now().getTime() + 14 * 24 * 3600_000).toISOString();
+        const events = [
+          { type: "checkout_completed", accountId: a.id, customerId: `cus_${round}`, subscriptionId: `sub_${round}`, eventId: `evt_hc${round}` },
+          { type: "subscription_updated", accountId: a.id, customerId: `cus_${round}`, subscriptionId: `sub_${round}`, status: "trialing", trialEnd, eventId: `evt_hs${round}` },
+        ];
+        const res = await Promise.all(
+          events.map((ev, i) => apps[i]!.inject({ method: "POST", url: "/webhooks/stripe", headers: { "content-type": "application/json", "stripe-signature": "mock" }, payload: JSON.stringify(ev) })),
+        );
+        expect(res.map((r) => r.statusCode)).toEqual([200, 200]);
+        const r = await t.ctx.db.query<{ stripe_subscription_id: string; billing_status: string; trial_ends_at: Date }>(
+          `SELECT stripe_subscription_id, billing_status, trial_ends_at FROM accounts WHERE id = $1`,
+          [a.id],
+        );
+        expect(r.rows[0]).toEqual({ stripe_subscription_id: `sub_${round}`, billing_status: "trialing", trial_ends_at: new Date(trialEnd) });
+      }
+    } finally {
+      await Promise.all(apps.map((app) => app.close()));
+    }
   });
 });
