@@ -232,6 +232,11 @@ export class MockBilling implements BillingAdapter {
   async cancelSubscription(id: string) {
     this.cancelled.push(id);
   }
+  /** Charge id → customer id, as Stripe would report it. */
+  chargeCustomers = new Map<string, string>();
+  async customerForCharge(chargeId: string) {
+    return this.chargeCustomers.get(chargeId) ?? null;
+  }
   /** Mock webhooks are already in our BillingEvent shape. */
   parseWebhook(rawBody: string, signature: string | undefined): BillingEvent {
     if (signature !== "mock") throw new WebhookAuthError("bad mock signature");

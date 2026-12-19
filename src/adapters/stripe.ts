@@ -51,6 +51,12 @@ export class StripeBilling implements BillingAdapter {
     }
   }
 
+  async customerForCharge(chargeId: string): Promise<string | null> {
+    const charge = await this.stripe.charges.retrieve(chargeId);
+    const c = charge.customer;
+    return typeof c === "string" ? c : (c?.id ?? null);
+  }
+
   parseWebhook(rawBody: string, signature: string | undefined): BillingEvent {
     let event: Stripe.Event;
     try {
@@ -75,7 +81,17 @@ export class StripeBilling implements BillingAdapter {
         // The interval follows the price on the subscription, so a switch made in Stripe's portal carries over.
         const recurring = s.items?.data?.[0]?.price?.recurring?.interval;
         const interval = recurring === "year" ? "year" : recurring === "month" ? "month" : undefined;
-        return { type: "subscription_updated", accountId: s.metadata?.account_id, customerId: id(s.customer), subscriptionId: s.id, status: s.status, trialEnd: s.trial_end ? new Date(s.trial_end * 1000) : null, interval };
+        return {
+          type: "subscription_updated",
+          accountId: s.metadata?.account_id,
+          customerId: id(s.customer),
+          subscriptionId: s.id,
+          status: s.status,
+          trialEnd: s.trial_end ? new Date(s.trial_end * 1000) : null,
+          interval,
+          // pause_collection is null unless collection is paused (behavior keep_as_draft, mark_uncollectible or void).
+          collectionPaused: s.pause_collection != null,
+        };
       }
       case "customer.subscription.deleted": {
         const s = event.data.object;
@@ -88,6 +104,24 @@ export class StripeBilling implements BillingAdapter {
       case "checkout.session.expired": {
         const s = event.data.object;
         return { type: "checkout_expired", accountId: s.client_reference_id ?? s.metadata?.account_id ?? "", customerId: id(s.customer) || undefined };
+      }
+      case "charge.dispute.created":
+      case "charge.dispute.closed": {
+        // VERIFY against a live event: a Dispute carries `charge` (an id unless expanded), `status`, `reason`,
+        // `amount` and `currency`, but no customer, so the billing service looks the customer up from the charge.
+        const d = event.data.object;
+        const charge = d.charge as string | { id: string; customer?: string | { id: string } | null } | null;
+        const customerId = charge && typeof charge !== "string" ? id(charge.customer ?? null) || undefined : undefined;
+        return {
+          type: event.type === "charge.dispute.created" ? "dispute_opened" : "dispute_closed",
+          disputeId: d.id,
+          chargeId: id(charge) || undefined,
+          customerId,
+          status: d.status,
+          reason: d.reason,
+          amount: d.amount,
+          currency: d.currency,
+        };
       }
       case "invoice.payment_failed": {
         const inv = event.data.object as Stripe.Invoice & { subscription?: string | { id: string } | null };

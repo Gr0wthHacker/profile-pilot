@@ -30,6 +30,8 @@ export type OutboundKind =
   | "start_confirm"
   | "google_disconnected"
   | "payment_failed"
+  | "billing_paused"
+  | "billing_resumed"
   | "nudge"
   | "info";
 
@@ -49,6 +51,8 @@ const SUBJECTS: Record<OutboundKind, string> = {
   start_confirm: "You're back on",
   google_disconnected: "Reconnect Google",
   payment_failed: "Payment didn't go through",
+  billing_paused: "Profile Pilot is paused",
+  billing_resumed: "Profile Pilot is back on",
   nudge: "Time for a new photo?",
   info: "Message",
 };

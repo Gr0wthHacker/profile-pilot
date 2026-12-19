@@ -143,11 +143,25 @@ export interface LlmAdapter {
 
 export type BillingEvent = (
   | { type: "checkout_completed"; accountId: string; customerId: string; subscriptionId: string }
-  | { type: "subscription_updated"; accountId?: string; customerId: string; subscriptionId: string; status: string; trialEnd: Date | null; interval?: BillingInterval }
+  | {
+      type: "subscription_updated";
+      accountId?: string;
+      customerId: string;
+      subscriptionId: string;
+      status: string;
+      trialEnd: Date | null;
+      interval?: BillingInterval;
+      /** Stripe's pause_collection is set: the subscription stays "active" but nothing is collected. Undefined means not reported (kept as is). */
+      collectionPaused?: boolean;
+    }
   | { type: "subscription_deleted"; customerId: string; subscriptionId: string }
   | { type: "trial_will_end"; customerId: string; trialEnd: Date | null }
   | { type: "payment_failed"; customerId: string; subscriptionId?: string }
   | { type: "checkout_expired"; accountId: string; customerId?: string }
+  /** A card payment was disputed (charge.dispute.created). Stripe's dispute names the charge, not the customer. */
+  | { type: "dispute_opened"; disputeId: string; chargeId?: string; customerId?: string; status: string; reason?: string; amount?: number; currency?: string }
+  /** The dispute ended (charge.dispute.closed): status is won, lost, warning_closed or prevented. */
+  | { type: "dispute_closed"; disputeId: string; chargeId?: string; customerId?: string; status: string; reason?: string; amount?: number; currency?: string }
   | { type: "ignored"; stripeType: string }
 ) & {
   /** Stripe's event id, for de-duplicating redeliveries. */
@@ -163,6 +177,8 @@ export interface BillingAdapter {
   createCheckout(input: { accountId: string; email: string; customerId?: string; interval: BillingInterval; successUrl: string; cancelUrl: string; trialDays: number }): Promise<{ url: string }>;
   createPortal(input: { customerId: string; returnUrl: string }): Promise<{ url: string }>;
   cancelSubscription(subscriptionId: string): Promise<void>;
+  /** The Stripe customer a charge belongs to (a dispute event only names the charge). Null if the charge has none. */
+  customerForCharge(chargeId: string): Promise<string | null>;
   parseWebhook(rawBody: string, signature: string | undefined): BillingEvent;
 }
 

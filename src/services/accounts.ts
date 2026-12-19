@@ -116,8 +116,14 @@ export function isServiceable(a: Account): boolean {
     a.google_location_id !== null &&
     a.google_refresh_token_enc !== null &&
     a.google_disconnected_at === null &&
-    ["trialing", "active", "past_due"].includes(a.billing_status)
+    ["trialing", "active", "past_due"].includes(a.billing_status) &&
+    !onBillingHold(a)
   );
+}
+
+/** A card dispute is open, or collection is paused in Stripe: no drafting or posting, as for an unpaid account. */
+export function onBillingHold(a: Pick<Account, "disputed_at" | "billing_paused_at">): boolean {
+  return a.disputed_at !== null || a.billing_paused_at !== null;
 }
 
 /** Everything but the Google connection is in order: work should wait for a reconnect, not be dropped. */

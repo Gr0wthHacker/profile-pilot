@@ -377,6 +377,7 @@ ${error ? html`<p class="error">${error}</p>` : ""}
 
   function billingLabel(a: Account): string {
     const day = (d: Date | null) => (d ? shortDate(localParts(d, a.timezone)) : null);
+    if (a.billing_paused_at && ["trialing", "active", "past_due"].includes(a.billing_status)) return "Paused";
     switch (a.billing_status) {
       case "trialing":
         return a.trial_ends_at ? `Free trial until ${day(a.trial_ends_at)}` : "Free trial";
@@ -399,6 +400,15 @@ ${error ? html`<p class="error">${error}</p>` : ""}
     if (a.sms_opted_out_at && a.offboard_at) {
       out.push(
         html`<div class="banner" role="status"><strong>You texted STOP.</strong> We've stopped texting you, and your account closes on ${shortDate(localParts(a.offboard_at, a.timezone))}. To keep it, text START to ${formatUsPhone(a.texting_line)} before then.</div>`,
+      );
+    }
+    if (a.disputed_at) {
+      out.push(
+        html`<div class="banner" role="status"><strong>A card payment on this account is disputed.</strong> Review replies and posts are on hold while it's looked into. Questions: <a href="mailto:${ctx.config.SUPPORT_EMAIL}">${ctx.config.SUPPORT_EMAIL}</a></div>`,
+      );
+    } else if (a.billing_paused_at) {
+      out.push(
+        html`<div class="banner" role="status"><strong>Your subscription is paused.</strong> Review drafts and photo posts are on hold until you resume it.<form method="post" action="/billing/portal"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Resume</button></form></div>`,
       );
     }
     if (a.billing_status === "past_due" || a.billing_status === "unpaid") {

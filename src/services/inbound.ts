@@ -105,9 +105,14 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
 
   if (!isServiceable(account)) {
     if (await mayAutoReply(ctx, account)) {
+      const base = ctx.config.PUBLIC_BASE_URL;
       const body = account.google_disconnected_at
-        ? `Profile Pilot lost access to your Google profile. Reconnect here: ${ctx.config.PUBLIC_BASE_URL}/onboarding`
-        : `Your Profile Pilot account isn't active right now. Check billing at ${ctx.config.PUBLIC_BASE_URL}/history.`;
+        ? `Profile Pilot lost access to your Google profile. Reconnect here: ${base}/onboarding`
+        : account.billing_paused_at && account.billing_status !== "canceled"
+          ? `Profile Pilot is paused because your subscription is paused. Resume it under Manage billing at ${base}/history`
+          : account.disputed_at
+            ? `Profile Pilot is on hold while a card payment on your account is looked into. Questions: ${ctx.config.SUPPORT_EMAIL}`
+            : `Your Profile Pilot account isn't active right now. Check billing at ${base}/history.`;
       await sendToOwner(ctx, account, { kind: "info", body });
     }
     return "not_active";
