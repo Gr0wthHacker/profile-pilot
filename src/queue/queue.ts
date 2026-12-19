@@ -15,6 +15,7 @@ export type JobPayloads = {
   "review.reconcile": { accountId: string };
   "review.post_reply": { draftId: string };
   "review.check_state": { draftId: string; attempt: number };
+  "review.rejected_notice": { draftId: string };
   "review.expire": { draftId: string };
   "photo.process": { photoId: string };
   "summary.send": { accountId: string; weekKey: string };

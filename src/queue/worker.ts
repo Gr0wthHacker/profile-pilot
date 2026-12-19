@@ -4,7 +4,7 @@ import { sendCheckoutReminder, sendTrialEndingText } from "../services/billing.j
 import { afterOptIn, dayThreeCheckIn, dueForNoPostNudge, enableReviewNotifications, sendNoPostNudge } from "../services/onboarding.js";
 import { deliverMessage, sendEmailCopy } from "../services/messaging.js";
 import { processPhoto } from "../services/photos.js";
-import { checkReplyState, expireDraft, expireOverdue, handleReviewNotification, postReply, promptNext, reconcileReviews } from "../services/reviews.js";
+import { checkReplyState, expireDraft, expireOverdue, handleReviewNotification, postReply, promptNext, reconcileReviews, sendRejectedNotice } from "../services/reviews.js";
 import { nextSendableTime } from "../lib/time.js";
 import { queueDueSummaries, sendWeeklySummary } from "../services/summary.js";
 import { sendSignupEmail } from "../services/signup.js";
@@ -24,6 +24,7 @@ const handlers: { [T in JobType]: Handler<T> } = {
   },
   "review.post_reply": (ctx, p, job) => postReply(ctx, p.draftId, job),
   "review.check_state": (ctx, p) => checkReplyState(ctx, p.draftId, p.attempt),
+  "review.rejected_notice": (ctx, p) => sendRejectedNotice(ctx, p.draftId),
   "review.expire": (ctx, p) => expireDraft(ctx, p.draftId),
   "photo.process": (ctx, p, job) => processPhoto(ctx, p.photoId, job),
   "summary.send": (ctx, p) => sendWeeklySummary(ctx, p.accountId, p.weekKey),

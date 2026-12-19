@@ -1,5 +1,5 @@
 import type { BillingEvent, BillingInterval } from "../adapters/types.js";
-import type { AppContext } from "../context.js";
+import { type AppContext, inTx } from "../context.js";
 import type { Db } from "../db/db.js";
 import { isoDate, localParts, shortDate } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
@@ -143,11 +143,13 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
     case "payment_failed": {
       const a = await findAccount(ctx, ev);
       if (!a || a.status !== "active" || a.sms_opted_out_at) return;
-      // Stripe retries a failed payment several times; one text every few days is enough.
-      if (await hitRateLimit(ctx, `payment_failed:${a.id}`, 1, 3 * 24 * 3600_000)) return;
-      await sendToOwner(ctx, a, {
-        kind: "payment_failed",
-        body: `Profile Pilot: your card payment didn't go through. To keep your review replies and posts going, update your card under Manage billing at ${ctx.config.PUBLIC_BASE_URL}/history`,
+      // Stripe retries a failed payment several times; one text every few days is enough. The limit and the text commit together.
+      await inTx(ctx, async (tc) => {
+        if (await hitRateLimit(tc, `payment_failed:${a.id}`, 1, 3 * 24 * 3600_000)) return;
+        await sendToOwner(tc, a, {
+          kind: "payment_failed",
+          body: `Profile Pilot: your card payment didn't go through. To keep your review replies and posts going, update your card under Manage billing at ${ctx.config.PUBLIC_BASE_URL}/history`,
+        });
       });
       return;
     }
@@ -280,5 +282,6 @@ export async function sendTrialEndingText(ctx: AppContext, accountId: string, tr
   await sendToOwner(ctx, a, {
     kind: "trial_ending",
     body: `Your Profile Pilot trial ends${when}, then it's ${priceLabel(a.billing_interval)}. ${did} To cancel, reply CANCEL.`,
+    once: `trial_ending:${a.id}:${trialEnd ? isoDate(localParts(trialEnd, a.timezone)) : "unknown"}`,
   });
 }

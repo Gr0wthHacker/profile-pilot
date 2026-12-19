@@ -7,7 +7,7 @@ import { createAccount, requireAccount } from "../src/services/accounts.js";
 import { sendToOwner } from "../src/services/messaging.js";
 import { requestCancellation } from "../src/services/offboarding.js";
 import { connectGoogle, giveConsent } from "../src/services/onboarding.js";
-import { createActiveAccount, createTestEnv, lastText, OWNER_MOBILE, ownerTexts, type TestEnv, textsTo } from "./helpers.js";
+import { createActiveAccount, createTestEnv, failQueryOnce, lastText, OWNER_MOBILE, ownerTexts, type TestEnv, textsTo } from "./helpers.js";
 
 async function newReview(t: TestEnv, accountId: string, opts: { stars?: 1 | 2 | 3 | 4 | 5; comment?: string; reviewer?: string } = {}) {
   const r = t.mocks.google.addReview({ reviewerName: opts.reviewer ?? "Sam Carter", starRating: opts.stars ?? 5, comment: opts.comment ?? "Fixed our water heater same day. Great work!" });
@@ -73,15 +73,8 @@ describe("text flows: audit fixes", () => {
     const t = await createTestEnv();
     const a = await createActiveAccount(t);
     const { handleInboundSms } = await import("../src/services/inbound.js");
-    const orig = t.ctx.db.query.bind(t.ctx.db);
-    let failed = false;
-    (t.ctx.db as { query: typeof orig }).query = (async (sql: string, params?: unknown[]) => {
-      if (!failed && sql.includes("INSERT INTO consent_records")) {
-        failed = true;
-        throw new Error("connection reset");
-      }
-      return orig(sql, params);
-    }) as typeof orig;
+    // STOP's changes now commit in one transaction, so the failure is injected inside it too.
+    failQueryOnce(t, (sql) => sql.includes("INSERT INTO consent_records"));
     const sms = { providerId: "stop-1", from: OWNER_MOBILE, to: "+15555550100", text: "STOP", media: [] };
     await expect(handleInboundSms(t.ctx, sms)).rejects.toThrow("connection reset");
     expect(await handleInboundSms(t.ctx, sms)).toBe("stop");

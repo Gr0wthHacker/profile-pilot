@@ -10,7 +10,7 @@ import { drain, schedulerTick } from "../src/queue/worker.js";
 import { requireAccount } from "../src/services/accounts.js";
 import { handleInboundSms } from "../src/services/inbound.js";
 import { purgeExpired } from "../src/services/offboarding.js";
-import { createActiveAccount, createTestEnv, fakeJpeg, lastText, OWNER_MOBILE, ownerTexts, type TestEnv, textsTo } from "./helpers.js";
+import { createActiveAccount, createTestEnv, failQueryOnce, fakeJpeg, lastText, OWNER_MOBILE, ownerTexts, type TestEnv, textsTo } from "./helpers.js";
 
 async function newReview(t: TestEnv, accountId: string, opts: { stars?: 1 | 2 | 3 | 4 | 5; comment?: string; reviewer?: string } = {}) {
   const r = t.mocks.google.addReview({ reviewerName: opts.reviewer ?? "Sam Carter", starRating: opts.stars ?? 5, comment: opts.comment ?? "Fixed our water heater same day. Great work!" });
@@ -24,17 +24,8 @@ const draftRow = async (t: TestEnv, reviewName: string) =>
     [reviewName],
   )).rows[0];
 
-function failOnce(t: TestEnv, match: (sql: string, params?: unknown[]) => boolean) {
-  const orig = t.ctx.db.query.bind(t.ctx.db);
-  let done = false;
-  (t.ctx.db as { query: typeof orig }).query = (async (sql: string, params?: unknown[]) => {
-    if (!done && match(sql, params)) {
-      done = true;
-      throw new Error("connection reset");
-    }
-    return orig(sql, params);
-  }) as typeof orig;
-}
+/** The first matching query fails once, inside a transaction or not (state changes and their texts now commit together). */
+const failOnce = failQueryOnce;
 
 describe("audit: STOP handling", () => {
   it("audit-stop-retry: a STOP whose offboarding enqueue fails is still scheduled on the carrier's retry", async () => {

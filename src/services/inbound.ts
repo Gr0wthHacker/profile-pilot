@@ -1,5 +1,5 @@
 import type { InboundSms } from "../adapters/types.js";
-import type { AppContext } from "../context.js";
+import { type AppContext, inTx } from "../context.js";
 import { normalizeUsPhone } from "../lib/phone.js";
 import { isNo, isSkip, isStopPhrase, isTapback, isYes } from "../lib/replies.js";
 import { DAY, localParts, shortDate } from "../lib/time.js";
@@ -144,13 +144,15 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
 
 /** AUTO ON / AUTO OFF: the auto-reply choice from the consent screen, changed by text. */
 async function setAutoReply(ctx: AppContext, account: Account, on: boolean, messageId: string | null): Promise<void> {
-  await recordConsent(ctx, account.id, "auto_reply", on, AUTO_REPLY_TEXT, messageId ? `message:${messageId}` : "sms");
-  await ctx.db.query(`UPDATE accounts SET auto_reply_at = $2 WHERE id = $1`, [account.id, on ? ctx.clock.now() : null]);
-  await sendToOwner(ctx, account, {
+  await inTx(ctx, async (tc) => {
+    await recordConsent(tc, account.id, "auto_reply", on, AUTO_REPLY_TEXT, messageId ? `message:${messageId}` : "sms");
+    await tc.db.query(`UPDATE accounts SET auto_reply_at = $2 WHERE id = $1`, [account.id, on ? ctx.clock.now() : null]);
+    await sendToOwner(tc, account, {
     kind: "info",
     body: on
       ? "Auto-replies are on: 4 and 5 star reviews with no written comment get a short thank-you straight away, and I'll text you what was posted. Everything else still waits for your YES. Text AUTO OFF to stop."
       : "Auto-replies are off. Every review reply will wait for your YES. Text AUTO ON to turn them back on.",
+    });
   });
 }
 
@@ -191,38 +193,44 @@ async function ensureStopScheduled(ctx: AppContext, account: Account): Promise<v
 async function handleStop(ctx: AppContext, account: Account, messageId: string | null): Promise<void> {
   const now = ctx.clock.now();
   const at = stopDeadline(ctx, account);
-  await recordConsent(ctx, account.id, "sms_opt_out", false, OPT_IN_TEXT, messageId ? `message:${messageId}` : "sms");
-  await ctx.db.query(`UPDATE accounts SET sms_opted_out_at = COALESCE(sms_opted_out_at, $2) WHERE id = $1`, [account.id, now]);
-  if (account.status === "cancelled") {
-    // Already closing (cancelled on the web): confirm, and make sure it finishes now rather than pushing it back.
-    await sendToOwner(ctx, { ...account, sms_opted_out_at: now }, {
+  // Opt-out, confirmation and the scheduled closing commit together: a crash can't leave someone
+  // opted out with no confirmation (a second STOP would send none) or with no closing on the schedule.
+  await inTx(ctx, async (tc) => {
+    await recordConsent(tc, account.id, "sms_opt_out", false, OPT_IN_TEXT, messageId ? `message:${messageId}` : "sms");
+    await tc.db.query(`UPDATE accounts SET sms_opted_out_at = COALESCE(sms_opted_out_at, $2) WHERE id = $1`, [account.id, now]);
+    if (account.status === "cancelled") {
+      // Already closing (cancelled on the web): confirm, and make sure it finishes now rather than pushing it back.
+      await sendToOwner(tc, { ...account, sms_opted_out_at: now }, {
+        kind: "stop_confirm",
+        body: "Profile Pilot: you're unsubscribed and won't get more texts. Your account is already being closed.",
+      });
+      await requestCancellation(tc, account.id, "owner texted STOP after cancelling");
+      return;
+    }
+    const graceLeft = at.getTime() - now.getTime() > 3600_000;
+    const when = graceLeft ? ` on ${shortDate(localParts(at, account.timezone))}` : " now";
+    const undo = graceLeft ? " Changed your mind? Reply START before then." : "";
+    await sendToOwner(tc, { ...account, sms_opted_out_at: now }, {
       kind: "stop_confirm",
-      body: "Profile Pilot: you're unsubscribed and won't get more texts. Your account is already being closed.",
+      body: `Profile Pilot: you're unsubscribed and won't get more texts. Your account will be cancelled and our access to your Google profile removed${when}.${undo}`,
     });
-    await requestCancellation(ctx, account.id, "owner texted STOP after cancelling");
-    return;
-  }
-  const graceLeft = at.getTime() - now.getTime() > 3600_000;
-  const when = graceLeft ? ` on ${shortDate(localParts(at, account.timezone))}` : " now";
-  const undo = graceLeft ? " Changed your mind? Reply START before then." : "";
-  await sendToOwner(ctx, { ...account, sms_opted_out_at: now }, {
-    kind: "stop_confirm",
-    body: `Profile Pilot: you're unsubscribed and won't get more texts. Your account will be cancelled and our access to your Google profile removed${when}.${undo}`,
+    await scheduleCancellation(tc, account.id, "owner texted STOP", at);
   });
-  await scheduleCancellation(ctx, account.id, "owner texted STOP", at);
 }
 
 /** START during the STOP grace period: opted back in, nothing deleted. */
 async function handleStart(ctx: AppContext, account: Account, messageId: string | null): Promise<boolean> {
   if (account.status !== "active" || !account.offboard_at) return false;
-  if (!(await undoScheduledCancellation(ctx, account.id))) return false;
-  await recordConsent(ctx, account.id, "sms_opt_in", true, "START", messageId ? `message:${messageId}` : "sms");
-  await ctx.db.query(`UPDATE accounts SET sms_opted_out_at = NULL WHERE id = $1`, [account.id]);
-  await sendToOwner(ctx, { ...account, sms_opted_out_at: null }, {
-    kind: "start_confirm",
-    body: "Profile Pilot: you're back on. Your account stays open and review drafts will come here again. Reply HELP for help, STOP to cancel.",
+  return inTx(ctx, async (tc) => {
+    if (!(await undoScheduledCancellation(tc, account.id))) return false;
+    await recordConsent(tc, account.id, "sms_opt_in", true, "START", messageId ? `message:${messageId}` : "sms");
+    await tc.db.query(`UPDATE accounts SET sms_opted_out_at = NULL WHERE id = $1`, [account.id]);
+    await sendToOwner(tc, { ...account, sms_opted_out_at: null }, {
+      kind: "start_confirm",
+      body: "Profile Pilot: you're back on. Your account stays open and review drafts will come here again. Reply HELP for help, STOP to cancel.",
+    });
+    // Drafts that queued up meanwhile go out again.
+    await enqueue(tc, "review.prompt_next", { accountId: account.id });
+    return true;
   });
-  // Drafts that queued up meanwhile go out again.
-  await enqueue(ctx, "review.prompt_next", { accountId: account.id });
-  return true;
 }

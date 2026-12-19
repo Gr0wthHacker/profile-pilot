@@ -1,6 +1,6 @@
 import type { GoogleLocation, GoogleTokens } from "../adapters/types.js";
-import type { AppContext } from "../context.js";
-import { DAY, HOUR, nextSendableTime } from "../lib/time.js";
+import { type AppContext, inTx } from "../context.js";
+import { DAY, HOUR, isoDate, localParts, nextSendableTime } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
 import { type Account, billingLive, firstName, googleAccessToken, isServiceable, recordConsent, requireAccount } from "./accounts.js";
 import { sendToOwner } from "./messaging.js";
@@ -142,17 +142,22 @@ export async function sendOptInPrompt(ctx: AppContext, account: Account): Promis
   const now = ctx.clock.now();
   // At most one opt-in prompt a day, so a confused owner isn't spammed.
   if (account.opt_in_prompted_at && now.getTime() - account.opt_in_prompted_at.getTime() < 24 * HOUR) return;
-  await ctx.db.query(`UPDATE accounts SET opt_in_prompted_at = $2 WHERE id = $1`, [account.id, now]);
-  await sendToOwner(ctx, account, { kind: "opt_in_prompt", body: OPT_IN_TEXT });
+  await inTx(ctx, async (tc) => {
+    await tc.db.query(`UPDATE accounts SET opt_in_prompted_at = $2 WHERE id = $1`, [account.id, now]);
+    await sendToOwner(tc, account, { kind: "opt_in_prompt", body: OPT_IN_TEXT });
+  });
 }
 
 /** The owner texted YES to the opt-in prompt. That reply is the campaign's opt-in record. */
 export async function handleOptIn(ctx: AppContext, account: Account, inboundMessageId: string | null): Promise<void> {
   const now = ctx.clock.now();
-  await recordConsent(ctx, account.id, "sms_opt_in", true, OPT_IN_TEXT, inboundMessageId ? `message:${inboundMessageId}` : "sms");
-  await ctx.db.query(`UPDATE accounts SET sms_opt_in_at = $2, status = CASE WHEN status = 'pending' THEN 'active' ELSE status END WHERE id = $1`, [account.id, now]);
-  await enqueue(ctx, "onboarding.after_opt_in", { accountId: account.id }, { dedupeKey: `after_opt_in:${account.id}` });
-  await enqueue(ctx, "onboarding.day3", { accountId: account.id }, { dedupeKey: `day3:${account.id}`, runAt: nextSendableTime(new Date(now.getTime() + 3 * DAY), account.timezone) });
+  // The opt-in and the welcome it triggers commit together.
+  await inTx(ctx, async (tc) => {
+    await recordConsent(tc, account.id, "sms_opt_in", true, OPT_IN_TEXT, inboundMessageId ? `message:${inboundMessageId}` : "sms");
+    await tc.db.query(`UPDATE accounts SET sms_opt_in_at = $2, status = CASE WHEN status = 'pending' THEN 'active' ELSE status END WHERE id = $1`, [account.id, now]);
+    await enqueue(tc, "onboarding.after_opt_in", { accountId: account.id }, { dedupeKey: `after_opt_in:${account.id}` });
+    await enqueue(tc, "onboarding.day3", { accountId: account.id }, { dedupeKey: `day3:${account.id}`, runAt: nextSendableTime(new Date(now.getTime() + 3 * DAY), account.timezone) });
+  });
 }
 
 /** Welcome text, then a sample draft for the newest unanswered review (the tone check), then the first-win nudge. */
@@ -163,6 +168,7 @@ export async function afterOptIn(ctx: AppContext, accountId: string): Promise<vo
   const welcomed = await ctx.db.query(`SELECT 1 FROM messages WHERE account_id = $1 AND kind = 'welcome' LIMIT 1`, [accountId]);
   if (!welcomed.rowCount) await sendToOwner(ctx, account, {
     kind: "welcome",
+    once: `welcome:${accountId}`,
     body: `Profile Pilot: you're all set, ${name}. When a new review comes in I'll text you a reply to approve, and every Monday you'll get your Google numbers.\n\nFirst win: text me a photo from a recent job and I'll post it to your profile.\n\nReply HELP for help, STOP to cancel.`,
   });
   const token = await googleAccessToken(ctx, account);
@@ -187,6 +193,7 @@ export async function dayThreeCheckIn(ctx: AppContext, accountId: string): Promi
   await sendToOwner(ctx, account, {
     kind: "nudge",
     body: "No new reviews yet, so here's an easy win: text me a photo from today's job with a few words about it, and I'll post it to your Google profile.",
+    once: `day3:${accountId}`,
   });
 }
 
@@ -203,6 +210,7 @@ export async function sendNoPostNudge(ctx: AppContext, accountId: string): Promi
   await sendToOwner(ctx, account, {
     kind: "nudge",
     body: `Your Google profile hasn't had a new post in ${NO_POST_DAYS} days. Text me a picture from a recent job and I'll post it for you.`,
+    once: `no_post:${accountId}:${isoDate(localParts(ctx.clock.now(), account.timezone))}`,
   });
 }
 

@@ -57,19 +57,27 @@ const SUBJECTS: Record<OutboundKind, string> = {
   info: "Message",
 };
 
+/**
+ * Queue a text to the owner. Pass `db` to make it part of a transaction: a notice about a change
+ * should commit with the change, so a crash can neither lose it nor (on a retry) send it twice.
+ * `once` is for notices that don't ride on a state change (a day-3 check-in, a trial reminder):
+ * a second send with the same key, ever, is dropped. Returns the message id, or null if dropped.
+ */
 export async function sendToOwner(
   ctx: AppContext,
   account: Account,
-  input: { kind: OutboundKind; body: string; containsApiContent?: boolean; emailText?: string; db?: Db },
-): Promise<string> {
+  input: { kind: OutboundKind; body: string; containsApiContent?: boolean; emailText?: string; db?: Db; once?: string },
+): Promise<string | null> {
   const db = input.db ?? ctx.db;
   const body = toSmsText(input.body);
   const r = await db.query<{ id: string }>(
-    `INSERT INTO messages (account_id, direction, kind, body, email_text, contains_api_content, status, email_copy_status, created_at)
-     VALUES ($1, 'out', $2, $3, $4, $5, 'queued', 'queued', $6) RETURNING id`,
-    [account.id, input.kind, body, input.emailText ?? null, input.containsApiContent ?? false, ctx.clock.now()],
+    `INSERT INTO messages (account_id, direction, kind, body, email_text, contains_api_content, status, email_copy_status, created_at, dedupe_key)
+     VALUES ($1, 'out', $2, $3, $4, $5, 'queued', 'queued', $6, $7)
+     ON CONFLICT (account_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING RETURNING id`,
+    [account.id, input.kind, body, input.emailText ?? null, input.containsApiContent ?? false, ctx.clock.now(), input.once ?? null],
   );
-  const id = r.rows[0]!.id;
+  const id = r.rows[0]?.id;
+  if (!id) return null;
   await enqueue(ctx, "message.deliver", { messageId: id }, { db, maxAttempts: 6 });
   return id;
 }

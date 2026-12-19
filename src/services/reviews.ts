@@ -1,12 +1,12 @@
 import type { GoogleReview, StarRating } from "../adapters/types.js";
-import type { AppContext } from "../context.js";
+import { type AppContext, inTx } from "../context.js";
 import type { Db } from "../db/db.js";
 import { isNo, isSkip, isTapback, isYes } from "../lib/replies.js";
 import { clip, reviewerFirstName, reviewerShortName, stripContactsAndLinks, truncateBytes } from "../lib/text.js";
 import { DAY, HOUR, inQuietHours, nextSendableTime } from "../lib/time.js";
 import { enqueue, type Job } from "../queue/queue.js";
 import { type Account, businessName, firstName, getAccount, GoogleDisconnectedError, googleAccessToken, isServiceable, requireAccount, waitingOnGoogle } from "./accounts.js";
-import { sendToOwner } from "./messaging.js";
+import { type OutboundKind, sendToOwner } from "./messaging.js";
 
 /**
  * New review → LLM draft → texted to the owner → YES posts it, SKIP drops it, no answer
@@ -34,6 +34,7 @@ export type ReviewDraft = {
   prompted_at: Date | null;
   expires_at: Date | null;
   yes_confirm_asked_at: Date | null;
+  posted_at: Date | null;
 };
 
 export const MAX_REPLY_BYTES = 4096;
@@ -312,17 +313,22 @@ export async function handleOwnerDecision(ctx: AppContext, account: Account, tex
   if (skip || isNo(t)) {
     if (draft.pending_edit && !skip) {
       // "No" to the read-back means "not that wording", not "skip the review".
-      await ctx.db.query(`UPDATE review_drafts SET pending_edit = NULL WHERE id = $1`, [draft.id]);
       // Spell the draft out: it may have been rewritten since they saw it (the reviewer edited their review).
       const body = draft.draft_text
         ? `OK, I won't post that. Reply YES to post this draft instead: "${draft.draft_text}"\n\nOr reply SKIP to skip the review, or text a different reply.`
         : "OK, I won't post that. Text a different reply, or reply SKIP to skip the review.";
-      await sendToOwner(ctx, account, { kind: "info", body, containsApiContent: Boolean(draft.draft_text) });
+      await inTx(ctx, async (tc) => {
+        await tc.db.query(`UPDATE review_drafts SET pending_edit = NULL WHERE id = $1`, [draft.id]);
+        await sendToOwner(tc, account, { kind: "info", body, containsApiContent: Boolean(draft.draft_text) });
+      });
       return true;
     }
-    await ctx.db.query(`UPDATE review_drafts SET status = 'skipped', decision = 'skip', decided_at = $2 WHERE id = $1 AND status = 'awaiting'`, [draft.id, now]);
-    await sendToOwner(ctx, account, { kind: "info", body: "OK, skipped. That review won't get a reply from us." });
-    await enqueue(ctx, "review.prompt_next", { accountId: account.id });
+    await inTx(ctx, async (tc) => {
+      const upd = await tc.db.query(`UPDATE review_drafts SET status = 'skipped', decision = 'skip', decided_at = $2 WHERE id = $1 AND status = 'awaiting'`, [draft.id, now]);
+      if (!upd.rowCount) return;
+      await sendToOwner(tc, account, { kind: "info", body: "OK, skipped. That review won't get a reply from us." });
+      await enqueue(tc, "review.prompt_next", { accountId: account.id });
+    });
     return true;
   }
 
@@ -344,13 +350,16 @@ export async function handleOwnerDecision(ctx: AppContext, account: Account, tex
     }
     // Read the wording from the row as it is now, not as it was when this text arrived: their own
     // reply may have been read back a moment ago, and that is what YES then means.
-    const upd = await ctx.db.query(
-      `UPDATE review_drafts SET status = 'approved', decision = CASE WHEN pending_edit IS NOT NULL THEN 'edit' ELSE 'yes' END,
-         final_text = COALESCE(pending_edit, draft_text), decided_at = $2, pending_edit = NULL
-       WHERE id = $1 AND status = 'awaiting' AND COALESCE(pending_edit, draft_text) IS NOT NULL`,
-      [draft.id, now],
-    );
-    if (upd.rowCount) await enqueue(ctx, "review.post_reply", { draftId: draft.id });
+    // The approval and the job that posts it commit together: an approved reply is never left unposted.
+    await inTx(ctx, async (tc) => {
+      const upd = await tc.db.query(
+        `UPDATE review_drafts SET status = 'approved', decision = CASE WHEN pending_edit IS NOT NULL THEN 'edit' ELSE 'yes' END,
+           final_text = COALESCE(pending_edit, draft_text), decided_at = $2, pending_edit = NULL
+         WHERE id = $1 AND status = 'awaiting' AND COALESCE(pending_edit, draft_text) IS NOT NULL`,
+        [draft.id, now],
+      );
+      if (upd.rowCount) await enqueue(tc, "review.post_reply", { draftId: draft.id });
+    });
     return true;
   }
 
@@ -363,16 +372,21 @@ export async function handleOwnerDecision(ctx: AppContext, account: Account, tex
     return true;
   }
   // Their own wording: read it back and wait for YES. It is posted exactly as written.
-  const set = await ctx.db.query(`UPDATE review_drafts SET pending_edit = $2 WHERE id = $1 AND status = 'awaiting'`, [draft.id, t]);
-  if (!set.rowCount) {
-    // A YES got there first: never promise to post words that won't be posted.
-    await sendToOwner(ctx, account, { kind: "info", body: `Your YES came in first, so I'm posting the draft reply to ${who}'s review. You can change it later in the Google Maps app.`, containsApiContent: true });
-    return true;
-  }
-  await sendToOwner(ctx, account, {
-    kind: "info",
-    body: `I'll post this as your reply to ${who}: "${t}"\n\nReply YES to post it, NO to keep the original draft, or text a different reply.`,
-    containsApiContent: who !== "the customer" && who !== "a customer",
+  // Reading their words back is a new question to them, so it gets its own 48 hours.
+  const expiresAt = new Date(now.getTime() + ctx.config.APPROVAL_WINDOW_HOURS * HOUR);
+  await inTx(ctx, async (tc) => {
+    const set = await tc.db.query(`UPDATE review_drafts SET pending_edit = $2, expires_at = GREATEST(expires_at, $3) WHERE id = $1 AND status = 'awaiting'`, [draft.id, t, expiresAt]);
+    if (!set.rowCount) {
+      // A YES got there first: never promise to post words that won't be posted.
+      await sendToOwner(tc, account, { kind: "info", body: `Your YES came in first, so I'm posting the draft reply to ${who}'s review. You can change it later in the Google Maps app.`, containsApiContent: true });
+      return;
+    }
+    await sendToOwner(tc, account, {
+      kind: "info",
+      body: `I'll post this as your reply to ${who}: "${t}"\n\nReply YES to post it, NO to keep the original draft, or text a different reply.`,
+      containsApiContent: who !== "the customer" && who !== "a customer",
+    });
+    if (!draft.expires_at || draft.expires_at.getTime() < expiresAt.getTime()) await enqueue(tc, "review.expire", { draftId: draft.id }, { runAt: expiresAt });
   });
   return true;
 }
@@ -422,18 +436,14 @@ export async function postReply(ctx: AppContext, draftId: string, job: Job): Pro
       current = await ctx.adapters.google.getReview(token, draft.review_name);
     } catch (e) {
       if ((e as { status?: number }).status !== 404) throw e;
-      await ctx.db.query(`UPDATE review_drafts SET status = 'skipped', error = 'review removed' WHERE id = $1`, [draftId]);
-      await sendToOwner(ctx, account, { kind: "info", body: `${capitalize(who)}'s review was removed from Google, so there's nothing to reply to.`, containsApiContent: true });
-      await enqueue(ctx, "review.prompt_next", { accountId: account.id });
+      await settleDraft(ctx, account, draftId, `status = 'skipped', error = 'review removed'`, { kind: "info", body: `${capitalize(who)}'s review was removed from Google, so there's nothing to reply to.` });
       return;
     }
     const ours = current.reply?.comment?.trim() === draft.final_text.trim();
     // Google's live state decides: if the owner replaced a rejected reply in Google's app, theirs stands.
     if (current.reply && !ours && current.reply.state !== "REJECTED") {
       // Someone replied in Google's own app meanwhile; never overwrite it.
-      await ctx.db.query(`UPDATE review_drafts SET status = 'skipped', error = 'already replied on Google' WHERE id = $1`, [draftId]);
-      await sendToOwner(ctx, account, { kind: "info", body: `${capitalize(who)}'s review already has a reply on Google, so I left it as it is.`, containsApiContent: true });
-      await enqueue(ctx, "review.prompt_next", { accountId: account.id });
+      await settleDraft(ctx, account, draftId, `status = 'skipped', error = 'already replied on Google'`, { kind: "info", body: `${capitalize(who)}'s review already has a reply on Google, so I left it as it is.` });
       return;
     }
     let state = current.reply?.state;
@@ -441,26 +451,40 @@ export async function postReply(ctx: AppContext, draftId: string, job: Job): Pro
       await ctx.db.query(`UPDATE review_drafts SET status = 'posting' WHERE id = $1`, [draftId]);
       state = (await ctx.adapters.google.updateReply(token, draft.review_name, draft.final_text)).state;
     }
-    const upd = await ctx.db.query(
-      `UPDATE review_drafts SET status = 'posted', posted_at = $2, reply_state = $3, reply_state_reason = NULL, error = NULL WHERE id = $1 AND status IN ('approved', 'posting')`,
-      [draftId, ctx.clock.now(), state ?? "PENDING"],
-    );
-    if (!upd.rowCount) return; // another attempt already finished it
+    // Google policy: tell the owner about every change we make, in its own notice. The notice commits
+    // with the status change, so a crash right after posting can't lose it or send it twice.
+    const body =
+      draft.decision === "auto"
+        ? `Auto-reply: posted "${draft.final_text}" on ${who}'s ${draft.star_rating ?? 5}-star review (stars only, no comment). Text AUTO OFF to stop auto-replies.`
+        : `Posted your reply to ${who}'s review on Google.`;
+    const now = ctx.clock.now();
+    await inTx(ctx, async (tc) => {
+      const upd = await tc.db.query(
+        `UPDATE review_drafts SET status = 'posted', posted_at = $2, reply_state = $3, reply_state_reason = NULL, error = NULL WHERE id = $1 AND status IN ('approved', 'posting')`,
+        [draftId, now, state ?? "PENDING"],
+      );
+      if (!upd.rowCount) return; // another attempt already finished it
+      await sendToOwner(tc, account, { kind: "reply_posted", body, containsApiContent: true });
+      await enqueue(tc, "review.check_state", { draftId, attempt: 1 }, { runAt: new Date(now.getTime() + 15 * 60_000) });
+      await enqueue(tc, "review.prompt_next", { accountId: account.id });
+    });
   } catch (e) {
     if (job.attempts < job.max_attempts || e instanceof GoogleDisconnectedError) throw e; // retry, or wait for a reconnect
-    await ctx.db.query(`UPDATE review_drafts SET status = 'failed', error = $2 WHERE id = $1`, [draftId, (e as Error).message.slice(0, 500)]);
-    await sendToOwner(ctx, account, { kind: "reply_failed", body: `I couldn't post your reply to ${who}'s review because Google kept returning an error. You can reply to it in the Google Maps app instead.`, containsApiContent: true });
-    await enqueue(ctx, "review.prompt_next", { accountId: account.id });
-    return;
+    await settleDraft(ctx, account, draftId, `status = 'failed', error = $2`, {
+      kind: "reply_failed",
+      body: `I couldn't post your reply to ${who}'s review because Google kept returning an error. You can reply to it in the Google Maps app instead.`,
+    }, [(e as Error).message.slice(0, 500)]);
   }
-  // Google policy: tell the owner about every change we make, in its own notice.
-  const body =
-    draft.decision === "auto"
-      ? `Auto-reply: posted "${draft.final_text}" on ${who}'s ${draft.star_rating ?? 5}-star review (stars only, no comment). Text AUTO OFF to stop auto-replies.`
-      : `Posted your reply to ${who}'s review on Google.`;
-  await sendToOwner(ctx, account, { kind: "reply_posted", body, containsApiContent: true });
-  await enqueue(ctx, "review.check_state", { draftId, attempt: 1 }, { runAt: new Date(ctx.clock.now().getTime() + 15 * 60_000) });
-  await enqueue(ctx, "review.prompt_next", { accountId: account.id });
+}
+
+/** End a draft that was on its way to Google, tell the owner why, and move on to the next: all in one transaction. */
+async function settleDraft(ctx: AppContext, account: Account, draftId: string, set: string, notice: { kind: OutboundKind; body: string }, params: unknown[] = []): Promise<void> {
+  await inTx(ctx, async (tc) => {
+    const upd = await tc.db.query(`UPDATE review_drafts SET ${set} WHERE id = $1 AND status IN ('approved', 'posting')`, [draftId, ...params]);
+    if (!upd.rowCount) return;
+    await sendToOwner(tc, account, { ...notice, containsApiContent: true });
+    await enqueue(tc, "review.prompt_next", { accountId: account.id });
+  });
 }
 
 /** Google moderates replies (usually within 10 minutes). Watch for a rejection and tell the owner. */
@@ -483,12 +507,18 @@ export async function checkReplyState(ctx: AppContext, draftId: string, attempt:
     return;
   }
   if (state === "REJECTED") {
-    // Put it back in line so the owner can text new wording (or SKIP).
-    await ctx.db.query(
-      `UPDATE review_drafts SET status = 'queued', reply_state = 'REJECTED', reply_state_reason = $2, decision = NULL, final_text = NULL WHERE id = $1`,
-      [draftId, review.reply?.policyReason ?? null],
-    );
-    await enqueue(ctx, "review.prompt_next", { accountId: account.id });
+    const now = ctx.clock.now();
+    await inTx(ctx, async (tc) => {
+      // Put it back in line so the owner can text new wording (or SKIP). If nothing else is waiting on them,
+      // the next prompt is the rejection text. If another draft is, they hear about the rejection now.
+      const upd = await tc.db.query(
+        `UPDATE review_drafts SET status = 'queued', reply_state = 'REJECTED', reply_state_reason = $2, decision = NULL, final_text = NULL WHERE id = $1 AND status = 'posted'`,
+        [draftId, review.reply?.policyReason ?? null],
+      );
+      if (!upd.rowCount) return;
+      await enqueue(tc, "review.rejected_notice", { draftId }, { runAt: inQuietHours(now, account.timezone) ? nextSendableTime(now, account.timezone) : now });
+      await enqueue(tc, "review.prompt_next", { accountId: account.id });
+    });
     return;
   }
   // Still pending (or Google didn't say): check again with growing gaps, for about a day.
@@ -523,13 +553,40 @@ export async function reconcileReviews(ctx: AppContext, accountId: string): Prom
 
 export async function expireDraft(ctx: AppContext, draftId: string): Promise<void> {
   const now = ctx.clock.now();
-  const r = await ctx.db.query<{ account_id: string }>(
-    `UPDATE review_drafts SET status = 'expired', decision = 'timeout', decided_at = $2, pending_edit = NULL
-     WHERE id = $1 AND status = 'awaiting' AND expires_at <= $2 RETURNING account_id`,
-    [draftId, now],
-  );
-  // No nagging: an unanswered draft is dropped quietly, and the next one (if any) goes out.
-  if (r.rows[0]) await enqueue(ctx, "review.prompt_next", { accountId: r.rows[0].account_id });
+  await inTx(ctx, async (tc) => {
+    const r = await tc.db.query<{ account_id: string }>(
+      `UPDATE review_drafts SET status = 'expired', decision = 'timeout', decided_at = $2, pending_edit = NULL
+       WHERE id = $1 AND status = 'awaiting' AND expires_at <= $2 RETURNING account_id`,
+      [draftId, now],
+    );
+    // No nagging: an unanswered draft is dropped quietly, and the next one (if any) goes out.
+    if (r.rows[0]) await enqueue(tc, "review.prompt_next", { accountId: r.rows[0].account_id });
+  });
+}
+
+/**
+ * Google rejected a posted reply while another draft was waiting on the owner. Tell them now, so the
+ * rejection doesn't sit unseen behind that draft for up to two days. If nothing else is waiting by now,
+ * the re-ask itself carries the news, and this sends nothing.
+ */
+export async function sendRejectedNotice(ctx: AppContext, draftId: string): Promise<void> {
+  const draft = await loadDraft(ctx, draftId);
+  if (!draft || draft.status !== "queued" || draft.reply_state !== "REJECTED") return;
+  const account = await requireAccount(ctx, draft.account_id);
+  if (!isServiceable(account)) return;
+  const stored = await loadStoredReview(ctx, account.id, draft.review_name);
+  const who = stored ? reviewerShortName(stored.reviewerName) : "a customer";
+  const reason = draft.reply_state_reason ? ` (${draft.reply_state_reason})` : "";
+  await inTx(ctx, async (tc) => {
+    const waiting = await tc.db.query(`SELECT 1 FROM review_drafts WHERE account_id = $1 AND status = 'awaiting' AND id <> $2`, [account.id, draftId]);
+    if (!waiting.rowCount) return;
+    await sendToOwner(tc, account, {
+      kind: "reply_rejected",
+      body: `Google didn't accept your reply to ${who}'s review${reason}, so it isn't showing. I'll ask you for new wording after you answer the draft I sent before.`,
+      containsApiContent: true,
+      once: `rejected:${draftId}:${draft.posted_at?.getTime() ?? 0}`,
+    });
+  });
 }
 
 /** Safety net for the scheduler: expire anything past its window even if its job was lost. */

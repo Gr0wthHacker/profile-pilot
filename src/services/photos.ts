@@ -1,4 +1,4 @@
-import type { AppContext } from "../context.js";
+import { type AppContext, inTx } from "../context.js";
 import { photoProblem, sniffImage } from "../lib/image.js";
 import { clip, stripContactsAndLinks } from "../lib/text.js";
 import { enqueue, type Job } from "../queue/queue.js";
@@ -133,8 +133,10 @@ export async function processPhoto(ctx: AppContext, photoId: string, job: Job): 
       const info = sniffImage(dl.data);
       const problem = photoProblem(info);
       if (problem || !info) {
-        await ctx.db.query(`UPDATE photos SET status = 'rejected', error = $2 WHERE id = $1`, [photoId, problem]);
-        await sendToOwner(ctx, account, { kind: "photo_problem", body: `${problem} Nothing was posted.` });
+        await inTx(ctx, async (tc) => {
+          const upd = await tc.db.query(`UPDATE photos SET status = 'rejected', error = $2 WHERE id = $1 AND status = 'received'`, [photoId, problem]);
+          if (upd.rowCount) await sendToOwner(tc, account, { kind: "photo_problem", body: `${problem} Nothing was posted.` });
+        });
         return;
       }
       contentType = info.type;
@@ -187,16 +189,21 @@ export async function processPhoto(ctx: AppContext, photoId: string, job: Job): 
       postUrl = safeGoogleUrl(post.searchUrl);
       await ctx.db.query(`UPDATE photos SET post_name = $2, post_url = $3 WHERE id = $1`, [photoId, post.name, postUrl]);
     }
-    await ctx.db.query(`UPDATE photos SET status = 'posted', posted_at = $2, error = NULL WHERE id = $1`, [photoId, ctx.clock.now()]);
+    // The status change and the owner's notice (Google policy: every change gets one) commit together.
     const link = postUrl ? `\n\nSee it: ${postUrl}` : "";
-    await sendToOwner(ctx, account, { kind: "photo_posted", body: `Posted your photo to Google with this caption: "${caption}"${link}` });
+    await inTx(ctx, async (tc) => {
+      const upd = await tc.db.query(`UPDATE photos SET status = 'posted', posted_at = $2, error = NULL WHERE id = $1 AND status = 'received'`, [photoId, ctx.clock.now()]);
+      if (upd.rowCount) await sendToOwner(tc, account, { kind: "photo_posted", body: `Posted your photo to Google with this caption: "${caption}"${link}` });
+    });
   } catch (e) {
     if (job.attempts < job.max_attempts || e instanceof GoogleDisconnectedError) throw e;
-    await ctx.db.query(`UPDATE photos SET status = 'failed', error = $2 WHERE id = $1`, [photoId, (e as Error).message.slice(0, 500)]);
     // Google policy: tell the owner about every change we made, including a half-done one.
     const body = mediaAdded
       ? "Your photo was added to the photos on your Google profile, but the post with it didn't go up. Try sending it again later."
       : "I couldn't post that photo just now. Try sending it again later.";
-    await sendToOwner(ctx, account, { kind: "photo_problem", body });
+    await inTx(ctx, async (tc) => {
+      const upd = await tc.db.query(`UPDATE photos SET status = 'failed', error = $2 WHERE id = $1 AND status = 'received'`, [photoId, (e as Error).message.slice(0, 500)]);
+      if (upd.rowCount) await sendToOwner(tc, account, { kind: "photo_problem", body });
+    });
   }
 }

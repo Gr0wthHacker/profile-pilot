@@ -169,17 +169,21 @@ export class GoogleDisconnectedError extends Error {
  */
 export async function markGoogleDisconnected(ctx: AppContext, account: Account): Promise<void> {
   const now = ctx.clock.now();
-  const r = await ctx.db.query<{ id: string }>(
-    `UPDATE accounts SET google_disconnected_at = COALESCE(google_disconnected_at, $2), google_refresh_token_enc = NULL, google_access_token_enc = NULL,
-       google_token_expires_at = NULL, google_reconnect_texted_at = COALESCE(google_reconnect_texted_at, $2)
-     WHERE id = $1 AND google_reconnect_texted_at IS NULL RETURNING id`,
-    [account.id, now],
-  );
-  if (!r.rowCount || account.status !== "active" || account.sms_opted_out_at) return;
   const { sendToOwner } = await import("./messaging.js");
-  await sendToOwner(ctx, account, {
-    kind: "google_disconnected",
-    body: `Profile Pilot lost access to your Google profile, so new reviews and photos are on hold. Reconnect here: ${ctx.config.PUBLIC_BASE_URL}/onboarding`,
+  // "Texted" is recorded in the same transaction as the text, so a crash can't mark it sent without sending it.
+  await ctx.db.tx(async (t) => {
+    const r = await t.query<{ id: string }>(
+      `UPDATE accounts SET google_disconnected_at = COALESCE(google_disconnected_at, $2), google_refresh_token_enc = NULL, google_access_token_enc = NULL,
+         google_token_expires_at = NULL, google_reconnect_texted_at = COALESCE(google_reconnect_texted_at, $2)
+       WHERE id = $1 AND google_reconnect_texted_at IS NULL RETURNING id`,
+      [account.id, now],
+    );
+    if (!r.rowCount || account.status !== "active" || account.sms_opted_out_at) return;
+    await sendToOwner(ctx, account, {
+      kind: "google_disconnected",
+      body: `Profile Pilot lost access to your Google profile, so new reviews and photos are on hold. Reconnect here: ${ctx.config.PUBLIC_BASE_URL}/onboarding`,
+      db: t,
+    });
   });
 }
 
