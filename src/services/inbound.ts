@@ -187,7 +187,9 @@ async function handleStop(ctx: AppContext, account: Account, messageId: string |
   const now = ctx.clock.now();
   const at = stopDeadline(ctx, account);
   await recordConsent(ctx, account.id, "sms_opt_out", false, OPT_IN_TEXT, messageId ? `message:${messageId}` : "sms");
-  await ctx.db.query(`UPDATE accounts SET sms_opted_out_at = COALESCE(sms_opted_out_at, $2) WHERE id = $1`, [account.id, now]);
+  const first = await ctx.db.query(`UPDATE accounts SET sms_opted_out_at = $2 WHERE id = $1 AND sms_opted_out_at IS NULL RETURNING id`, [account.id, now]);
+  // Another STOP sent at the same moment got there first: it sends the one confirmation and schedules the closing.
+  if (!first.rowCount) return;
   if (account.status === "cancelled") {
     // Already closing (cancelled on the web): confirm, and make sure it finishes now rather than pushing it back.
     await sendToOwner(ctx, { ...account, sms_opted_out_at: now }, {
