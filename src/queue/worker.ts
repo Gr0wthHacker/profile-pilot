@@ -1,5 +1,5 @@
 import type { AppContext } from "../context.js";
-import { offboard, purgeExpired } from "../services/offboarding.js";
+import { offboard, purgeExpired, sweepOffboarding } from "../services/offboarding.js";
 import { sendCheckoutReminder, sendTrialEndingText } from "../services/billing.js";
 import { afterOptIn, dayThreeCheckIn, dueForNoPostNudge, enableReviewNotifications, sendNoPostNudge } from "../services/onboarding.js";
 import { deliverMessage, sendEmailCopy } from "../services/messaging.js";
@@ -38,6 +38,10 @@ const handlers: { [T in JobType]: Handler<T> } = {
     const r = await purgeExpired(ctx);
     ctx.log.info("retention purge", r);
   },
+  "retention.offboard_sweep": async (ctx) => {
+    const r = await sweepOffboarding(ctx);
+    ctx.log.info("offboarding sweep", r);
+  },
   "scheduler.tick": (ctx) => schedulerTick(ctx),
   "google.enable_notifications": (ctx, p) => enableReviewNotifications(ctx, p.accountId),
   "account.signup_email": (ctx, p) => sendSignupEmail(ctx, p.accountId, p.kind),
@@ -50,6 +54,7 @@ export async function schedulerTick(ctx: AppContext): Promise<void> {
   const steps: Array<[string, () => Promise<unknown>]> = [
     ["expire", () => expireOverdue(ctx)],
     ["purge", () => enqueue(ctx, "retention.purge", {}, { dedupeKey: `purge:${day}`, reviveFailed: false })],
+    ["closings", () => enqueue(ctx, "retention.offboard_sweep", {}, { dedupeKey: `offboard_sweep:${day}`, reviveFailed: false })],
     ["summaries", () => queueDueSummaries(ctx)],
     ["daily checks", () => queueDailyAccountChecks(ctx, day)],
   ];

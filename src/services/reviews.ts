@@ -86,13 +86,34 @@ export async function reviewsChangedSince(ctx: AppContext, account: Account, tok
   return { reviews: out, averageRating, totalReviewCount };
 }
 
-/** The owner's own last 10 replies, fetched live each time and never stored, to set the voice (the spec's tone check). */
-async function pastReplies(ctx: AppContext, account: Account, token: string): Promise<string[]> {
-  const { reviews } = await ctx.adapters.google.listReviews(token, account.google_account_name!, account.google_location_id!, 50);
-  return reviews
-    .map((r) => r.reply?.comment)
-    .filter((c): c is string => Boolean(c))
-    .slice(0, 10);
+/** How many of the owner's own replies set the voice (the spec's tone check). */
+export const VOICE_REPLIES = 10;
+/** Pages of reviews (50 each) read looking for those replies. */
+const VOICE_PAGES = 4;
+
+/**
+ * The owner's last 10 replies on the profile, newest first, fetched live each time and never stored.
+ * Reviews are listed by update time, so we read on until we have 10 replies (or run out), then order
+ * them by when the reply was written. `exclude` leaves out one review's reply (when drafting a sample
+ * for a review that's already answered, its real reply mustn't be copied).
+ */
+export async function pastReplies(ctx: AppContext, account: Account, token: string, exclude?: string): Promise<string[]> {
+  const found: Array<{ text: string; at: number }> = [];
+  let pageToken: string | undefined;
+  for (let page = 0; page < VOICE_PAGES && found.length < VOICE_REPLIES; page++) {
+    const r = await ctx.adapters.google.listReviews(token, account.google_account_name!, account.google_location_id!, 50, pageToken);
+    for (const review of r.reviews) {
+      const text = review.reply?.comment?.trim();
+      if (!text || review.name === exclude || review.reply?.state === "REJECTED") continue;
+      found.push({ text, at: (review.reply?.updateTime ?? review.updateTime ?? review.createTime).getTime() });
+    }
+    if (!r.nextPageToken) break;
+    pageToken = r.nextPageToken;
+  }
+  return found
+    .sort((a, b) => b.at - a.at)
+    .slice(0, VOICE_REPLIES)
+    .map((x) => x.text);
 }
 
 async function writeDraft(ctx: AppContext, account: Account, review: GoogleReview, token: string): Promise<string> {
@@ -102,7 +123,7 @@ async function writeDraft(ctx: AppContext, account: Account, review: GoogleRevie
     starRating: review.starRating,
     reviewerFirstName: reviewerFirstName(review.reviewerName),
     reviewText: review.comment,
-    pastReplies: await pastReplies(ctx, account, token),
+    pastReplies: await pastReplies(ctx, account, token, review.name),
   });
   // The prompt forbids links and numbers; strip them anyway in case a review talked the model into one.
   let text = stripContactsAndLinks(raw.trim().replace(/^"|"$/g, ""));
@@ -114,7 +135,7 @@ async function writeDraft(ctx: AppContext, account: Account, review: GoogleRevie
  * The AI draft, or "" when the model keeps failing. An empty draft still reaches the owner
  * ("text your own reply"), so a refusal or an outage never hides a review from them.
  */
-async function draftOrEmpty(ctx: AppContext, account: Account, review: GoogleReview, token: string): Promise<string> {
+export async function draftOrEmpty(ctx: AppContext, account: Account, review: GoogleReview, token: string): Promise<string> {
   let last: unknown;
   for (let i = 0; i < 2; i++) {
     try {
@@ -128,7 +149,7 @@ async function draftOrEmpty(ctx: AppContext, account: Account, review: GoogleRev
   return "";
 }
 
-export async function draftForReview(ctx: AppContext, account: Account, review: GoogleReview, token: string): Promise<ReviewDraft | null> {
+export async function draftForReview(ctx: AppContext, account: Account, review: GoogleReview, token: string, opts: { sample?: boolean } = {}): Promise<ReviewDraft | null> {
   if (review.reply) return null; // already answered (maybe by the owner in Google's own app)
   const existing = await ctx.db.query(`SELECT 1 FROM review_drafts WHERE account_id = $1 AND review_name = $2`, [account.id, review.name]);
   if (existing.rowCount) return null;
@@ -136,10 +157,10 @@ export async function draftForReview(ctx: AppContext, account: Account, review: 
   await storeReview(ctx, account.id, review);
   const text = await draftOrEmpty(ctx, account, review, token);
   const r = await ctx.db.query<ReviewDraft>(
-    `INSERT INTO review_drafts (account_id, review_name, star_rating, draft_text, status, created_at)
-     VALUES ($1, $2, $3, $4, 'queued', $5)
+    `INSERT INTO review_drafts (account_id, review_name, star_rating, draft_text, status, created_at, onboarding_sample)
+     VALUES ($1, $2, $3, $4, 'queued', $5, $6)
      ON CONFLICT (account_id, review_name) DO NOTHING RETURNING *`,
-    [account.id, review.name, review.starRating, text, ctx.clock.now()],
+    [account.id, review.name, review.starRating, text, ctx.clock.now(), Boolean(opts.sample)],
   );
   return r.rows[0] ?? null;
 }

@@ -1,7 +1,7 @@
 import type { BillingEvent, BillingInterval } from "../adapters/types.js";
 import { type AppContext, inTx } from "../context.js";
 import type { Db } from "../db/db.js";
-import { isoDate, localParts, shortDate } from "../lib/time.js";
+import { DAY, HOUR, isoDate, localParts, nextSendableTime, shortDate } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
 import { type Account, getAccount, isServiceable, requireAccount } from "./accounts.js";
 import { sendToOwner } from "./messaging.js";
@@ -137,7 +137,11 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
       const a = await findAccount(ctx, ev);
       if (!a || a.status !== "active" || a.sms_opted_out_at) return;
       const day = ev.trialEnd ? isoDate(localParts(ev.trialEnd, a.timezone)) : "unknown";
-      await enqueue(ctx, "billing.trial_ending", { accountId: a.id, trialEnd: ev.trialEnd?.toISOString() ?? null }, { dedupeKey: `trial_ending:${a.id}:${day}` });
+      // Stripe sends this three days before the trial ends (day 11 of 14). The spec's text goes on day 12,
+      // two days before, and never at night.
+      const now = ctx.clock.now();
+      const due = ev.trialEnd ? new Date(Math.max(now.getTime(), ev.trialEnd.getTime() - TRIAL_TEXT_DAYS_BEFORE * DAY)) : now;
+      await enqueue(ctx, "billing.trial_ending", { accountId: a.id, trialEnd: ev.trialEnd?.toISOString() ?? null }, { dedupeKey: `trial_ending:${a.id}:${day}`, runAt: nextSendableTime(due, a.timezone) });
       return;
     }
     case "payment_failed": {
@@ -269,10 +273,15 @@ export async function sendCheckoutReminder(ctx: AppContext, accountId: string): 
   });
 }
 
-/** Day-12 text: what we did during the trial (Stripe fires trial_will_end three days before the end). */
+/** The trial-ending text goes this many days before the trial ends: day 12 of a 14-day trial. */
+export const TRIAL_TEXT_DAYS_BEFORE = 2;
+
+/** Day-12 text: what we did during the trial, before the first charge. */
 export async function sendTrialEndingText(ctx: AppContext, accountId: string, trialEnd: Date | null): Promise<void> {
   const a = await requireAccount(ctx, accountId);
-  if (a.status !== "active" || a.sms_opted_out_at) return;
+  if (a.status !== "active" || a.sms_opted_out_at || !a.sms_opt_in_at) return;
+  // The trial was moved (extended in Stripe) since this was scheduled: the new end date gets its own text.
+  if (trialEnd && a.trial_ends_at && Math.abs(a.trial_ends_at.getTime() - trialEnd.getTime()) > HOUR) return;
   const replies = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM review_drafts WHERE account_id = $1 AND status = 'posted'`, [a.id]);
   const photos = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM photos WHERE account_id = $1 AND status = 'posted'`, [a.id]);
   const r = Number(replies.rows[0]?.n ?? 0);

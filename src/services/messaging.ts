@@ -33,6 +33,7 @@ export type OutboundKind =
   | "billing_paused"
   | "billing_resumed"
   | "nudge"
+  | "checkin"
   | "info";
 
 const SUBJECTS: Record<OutboundKind, string> = {
@@ -54,6 +55,7 @@ const SUBJECTS: Record<OutboundKind, string> = {
   billing_paused: "Profile Pilot is paused",
   billing_resumed: "Profile Pilot is back on",
   nudge: "Time for a new photo?",
+  checkin: "Your first few days",
   info: "Message",
 };
 

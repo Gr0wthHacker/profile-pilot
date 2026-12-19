@@ -26,6 +26,7 @@ export type JobPayloads = {
   "nudge.no_post": { accountId: string };
   "account.offboard": { accountId: string; reason: string };
   "retention.purge": Record<string, never>;
+  "retention.offboard_sweep": Record<string, never>;
   "scheduler.tick": Record<string, never>;
   "google.enable_notifications": { accountId: string };
   "account.signup_email": { accountId: string; kind: "confirm" | "existing" };
