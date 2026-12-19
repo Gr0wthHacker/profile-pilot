@@ -197,6 +197,22 @@ export class LiveGoogle implements GoogleBusinessAdapter {
     return { state: toReplyState(j.state) };
   }
 
+  async listMedia(token: string, accountName: string, locationId: string, pageToken?: string) {
+    const qs = new URLSearchParams({ pageSize: "100" });
+    if (pageToken) qs.set("pageToken", pageToken);
+    // VERIFY: that a media item made from a sourceUrl reports that sourceUrl back when listed, and that
+    // the list holds only the owner's own photos (customer photos are under media/customers).
+    const j = await this.call<{ mediaItems?: Array<{ name: string; sourceUrl?: string; createTime?: string; locationAssociation?: { category?: string } }>; nextPageToken?: string }>(
+      token,
+      "GET",
+      `${V4}/${accountName}/locations/${locationId}/media?${qs}`,
+    );
+    return {
+      items: (j.mediaItems ?? []).map((m) => ({ name: m.name, sourceUrl: m.sourceUrl, createTime: m.createTime ? new Date(m.createTime) : undefined, category: m.locationAssociation?.category })),
+      nextPageToken: j.nextPageToken || undefined,
+    };
+  }
+
   async createMedia(token: string, accountName: string, locationId: string, sourceUrl: string) {
     return this.call<{ name: string }>(token, "POST", `${V4}/${accountName}/locations/${locationId}/media`, {
       mediaFormat: "PHOTO",

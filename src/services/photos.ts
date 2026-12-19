@@ -22,8 +22,30 @@ type PhotoRow = {
   post_name: string | null;
   post_url: string | null;
   post_started_at: Date | null;
+  media_started_at: Date | null;
   status: string;
 };
+
+/** Most gallery pages we read looking for our own photo (100 a page). */
+const MAX_MEDIA_PAGES = 5;
+
+/**
+ * Our photo in the profile's gallery: the one added from this photo's stored copy (the link's path is
+ * the same on every attempt; only the signature in its query changes), around the time we tried.
+ */
+async function findOurMedia(ctx: AppContext, account: Account, token: string, url: string, startedAt: Date): Promise<{ name: string } | null> {
+  const path = (u: string) => u.split("?")[0];
+  const from = startedAt.getTime() - 10 * 60_000;
+  let pageToken: string | undefined;
+  for (let i = 0; i < MAX_MEDIA_PAGES; i++) {
+    const page = await ctx.adapters.google.listMedia(token, account.google_account_name!, account.google_location_id!, pageToken);
+    const hit = page.items.find((m) => m.sourceUrl && path(m.sourceUrl) === path(url) && (!m.createTime || m.createTime.getTime() >= from));
+    if (hit) return { name: hit.name };
+    if (!page.nextPageToken) break;
+    pageToken = page.nextPageToken;
+  }
+  return null;
+}
 
 /** A post on the profile with exactly our caption, made around the time we tried. */
 async function findOurPost(ctx: AppContext, account: Account, token: string, caption: string, startedAt: Date): Promise<{ name: string; searchUrl?: string } | null> {
@@ -142,7 +164,13 @@ export async function processPhoto(ctx: AppContext, photoId: string, job: Job): 
     const url = await ctx.adapters.storage.signedUrl(storageKey, ctx.config.PHOTO_LINK_TTL_SECONDS);
 
     if (!photo.media_name) {
-      const media = await ctx.adapters.google.createMedia(token, account.google_account_name!, account.google_location_id!, url);
+      // Like posts, the gallery has no idempotency key: if an earlier attempt asked Google to add
+      // this photo, look for it before adding it again.
+      let media = photo.media_started_at ? await findOurMedia(ctx, account, token, url, photo.media_started_at) : null;
+      if (!media) {
+        await ctx.db.query(`UPDATE photos SET media_started_at = $2 WHERE id = $1`, [photoId, ctx.clock.now()]);
+        media = await ctx.adapters.google.createMedia(token, account.google_account_name!, account.google_location_id!, url);
+      }
       await ctx.db.query(`UPDATE photos SET media_name = $2 WHERE id = $1`, [photoId, media.name]);
     }
     let postUrl = photo.post_url;

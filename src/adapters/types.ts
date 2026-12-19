@@ -35,6 +35,8 @@ export type GoogleReview = {
   reply?: { comment: string; updateTime?: Date; state?: ReplyState; policyReason?: string };
 };
 
+export type GoogleMediaItem = { name: string; sourceUrl?: string; createTime?: Date; category?: string };
+
 export type GoogleLocalPost = { name: string; summary: string; createTime: Date; searchUrl?: string };
 
 export type ReplyState = "PENDING" | "APPROVED" | "REJECTED";
@@ -65,6 +67,8 @@ export interface GoogleBusinessAdapter {
   ): Promise<{ reviews: GoogleReview[]; averageRating?: number; totalReviewCount?: number; nextPageToken?: string }>;
   updateReply(accessToken: string, reviewName: string, comment: string): Promise<{ state?: ReplyState }>;
 
+  /** One page of the location's own photos (not customers'). Order isn't promised. */
+  listMedia(accessToken: string, accountName: string, locationId: string, pageToken?: string): Promise<{ items: GoogleMediaItem[]; nextPageToken?: string }>;
   /** Add a photo to the gallery (category AT_WORK). */
   createMedia(accessToken: string, accountName: string, locationId: string, sourceUrl: string): Promise<{ name: string }>;
   /** Publish a STANDARD local post with a CALL button. */
