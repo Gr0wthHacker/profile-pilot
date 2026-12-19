@@ -438,7 +438,9 @@ export async function postReply(ctx: AppContext, draftId: string, job: Job): Pro
     }
     let state = current.reply?.state;
     if (!ours) {
-      await ctx.db.query(`UPDATE review_drafts SET status = 'posting' WHERE id = $1`, [draftId]);
+      // Only from approved or posting: a second run of this job that finished meanwhile must not be undone and announced again.
+      const mark = await ctx.db.query(`UPDATE review_drafts SET status = 'posting' WHERE id = $1 AND status IN ('approved', 'posting')`, [draftId]);
+      if (!mark.rowCount) return;
       state = (await ctx.adapters.google.updateReply(token, draft.review_name, draft.final_text)).state;
     }
     const upd = await ctx.db.query(
