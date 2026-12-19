@@ -287,4 +287,15 @@ ALTER TABLE calls ADD COLUMN repeat_count int NOT NULL DEFAULT 0;   -- repeat ha
 CREATE INDEX calls_account_caller ON calls (account_id, caller, started_at);
 `,
   },
+  {
+    id: "006_calls_finish",
+    sql: `
+-- Missed-call work jumps the queue: the alert is promised within a minute, even on a Monday morning
+-- when every summary is due at once. Everything else keeps priority 0 and the old order.
+ALTER TABLE jobs ADD COLUMN priority smallint NOT NULL DEFAULT 0;
+CREATE INDEX jobs_runnable_priority ON jobs (status, priority DESC, run_at, seq);
+-- The owner picked their carrier on the setup page; a later lookup doesn't overwrite it.
+ALTER TABLE accounts ADD COLUMN carrier_chosen_at timestamptz;
+`,
+  },
 ];

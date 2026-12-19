@@ -1,4 +1,5 @@
 import type { BillingEvent, BillingInterval, Plan } from "../adapters/types.js";
+import { callsCaughtSoFar } from "../calls/service.js";
 import type { AppContext } from "../context.js";
 import { isoDate, localParts, shortDate } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
@@ -210,7 +211,14 @@ export async function sendTrialEndingText(ctx: AppContext, accountId: string, tr
   const r = Number(replies.rows[0]?.n ?? 0);
   const p = Number(photos.rows[0]?.n ?? 0);
   const when = trialEnd ? ` on ${shortDate(localParts(trialEnd, a.timezone))}` : " soon";
-  const did = r || p ? `So far we've posted ${r} ${r === 1 ? "reply" : "replies"} and ${p} ${p === 1 ? "photo" : "photos"} for you.` : "Text a job photo any time and I'll post it.";
+  const c = await callsCaughtSoFar(ctx, a); // Pilot + Calls only: the spec's day-12 text names calls caught
+  const posted = `${r} ${r === 1 ? "reply" : "replies"} and ${p} ${p === 1 ? "photo" : "photos"}`;
+  const did =
+    c !== null && (r || p || c)
+      ? `So far we've posted ${posted} and caught ${c} missed ${c === 1 ? "call" : "calls"} for you.`
+      : r || p
+        ? `So far we've posted ${posted} for you.`
+        : "Text a job photo any time and I'll post it.";
   await sendToOwner(ctx, a, {
     kind: "trial_ending",
     body: `Your Profile Pilot trial ends${when}, then it's ${priceLabel(a.billing_interval, a.plan)}. ${did} To cancel, reply CANCEL.`,

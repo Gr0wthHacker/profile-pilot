@@ -5,7 +5,7 @@ import { type Account, getAccount } from "../services/accounts.js";
 import { hitRateLimit } from "../services/ratelimit.js";
 import { checkCsrf, csrfToken, readSession } from "../web/session.js";
 import { html, page } from "../web/views.js";
-import { forwardingSteps } from "./forwarding.js";
+import { CARRIER_CHOICES, forwardingSteps } from "./forwarding.js";
 import { callsEnabled, displayPhone, handleVoiceEvent, latestForwardingTest, startForwardingTest } from "./service.js";
 
 /** Calls tier pages and the voice webhook. Everything here 404s unless CALLS_TIER_ENABLED=true. */
@@ -41,8 +41,14 @@ export function registerCallsRoutes(app: FastifyInstance, ctx: AppContext): void
     }
     const s = forwardingSteps(a.carrier, a.voice_number);
     const test = await latestForwardingTest(ctx, a.id);
+    const q = req.query as Record<string, string | undefined>;
+    const csrf = csrfToken(ctx, a.id, a.session_version);
     const status =
-      a.forwarding_verified_at
+      q.test === "limit"
+        ? html`<p class="error">That's the most test calls for today. Try again tomorrow.</p>`
+        : q.test === "error" || test?.status === "error"
+          ? html`<p class="error">We couldn't place the test call just now. Try again in a few minutes.</p>`
+          : a.forwarding_verified_at
         ? html`<p><strong>Forwarding works.</strong> Missed calls reach you as a text within a minute.</p>`
         : test?.status === "calling"
           ? html`<p><strong>Calling you now.</strong> Don't answer. Let it ring until it stops, then reload this page.</p>`
@@ -58,14 +64,18 @@ export function registerCallsRoutes(app: FastifyInstance, ctx: AppContext): void
         html`<h1>Turn on missed-call catching</h1>
 <div class="card">
 <p>Your Profile Pilot number: <strong>${displayPhone(a.voice_number)}</strong></p>
-<p>Carrier: ${s.carrierLabel}</p>
-<h2>1. Dial this on your phone</h2>
+<form method="post" action="/calls/carrier"><input type="hidden" name="csrf" value="${csrf}">
+<label>Your phone carrier <select name="carrier">
+${(CARRIER_CHOICES as readonly string[]).includes(s.carrierLabel) ? "" : html`<option value="" selected>${a.carrier ? s.carrierLabel : "Not sure"}</option>`}
+${CARRIER_CHOICES.map((c) => (c === s.carrierLabel ? html`<option selected>${c}</option>` : html`<option>${c}</option>`))}
+</select></label> <button class="btn-quiet btn" type="submit">Show my codes</button></form>
+<h2>1. ${s.pickOne ? "Dial the code for your carrier" : "Dial this on your phone"}</h2>
 <ul class="log">${s.dial.map((d) => html`<li><strong>${d.code}</strong> then Call<br><span class="muted">${d.what}</span></li>`)}</ul>
 ${s.turnOff ? html`<p class="muted">To turn it off later, dial ${s.turnOff}.</p>` : ""}
 ${s.tips.map((t) => html`<p class="muted">${t}</p>`)}
 <h2>2. Test it</h2>
 ${status}
-<form method="post" action="/calls/test"><input type="hidden" name="csrf" value="${csrfToken(ctx, a.id, a.session_version)}"><button type="submit">Place a test call</button></form>
+<form method="post" action="/calls/test"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Place a test call</button></form>
 </div>
 <p class="muted">Callers hear a short greeting and three questions. We text and email you their name, the job and how urgent it is. We never text your callers.</p>`,
       ),
@@ -77,8 +87,27 @@ ${status}
     const a = await current(req);
     const b = req.body as Record<string, string | undefined>;
     if (!a || !checkCsrf(ctx, a.id, a.session_version, b.csrf)) return reply.redirect("/login");
+    if (a.plan !== "calls" || !a.voice_number) return reply.redirect("/calls/setup");
     // Each test is a real outbound call we pay for: a few a day is plenty.
-    if (a.plan === "calls" && a.voice_number && !(await hitRateLimit(ctx, `calls_test:${a.id}`, 6, 24 * 3600_000))) await startForwardingTest(ctx, a);
+    if (await hitRateLimit(ctx, `calls_test:${a.id}`, 6, 24 * 3600_000)) return reply.redirect("/calls/setup?test=limit");
+    try {
+      await startForwardingTest(ctx, a);
+    } catch (e) {
+      ctx.log.warn("forwarding test call failed to start", { accountId: a.id, error: (e as Error).message });
+      return reply.redirect("/calls/setup?test=error");
+    }
+    return reply.redirect("/calls/setup");
+  });
+
+  // The owner corrects the carrier we looked up (or picks one when the lookup found none): the codes,
+  // the test-call fix and the turn-off code all follow it.
+  app.post("/calls/carrier", async (req, reply) => {
+    if (!callsEnabled(ctx)) return reply.code(404).send("Not found");
+    const a = await current(req);
+    const b = req.body as Record<string, string | undefined>;
+    if (!a || !checkCsrf(ctx, a.id, a.session_version, b.csrf)) return reply.redirect("/login");
+    const choice = (CARRIER_CHOICES as readonly string[]).find((c) => c === b.carrier);
+    if (choice && a.plan === "calls") await ctx.db.query(`UPDATE accounts SET carrier = $2, carrier_chosen_at = $3 WHERE id = $1`, [a.id, choice, ctx.clock.now()]);
     return reply.redirect("/calls/setup");
   });
 }

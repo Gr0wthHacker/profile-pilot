@@ -1,5 +1,5 @@
 import type { AppContext } from "../context.js";
-import { DAY } from "../lib/time.js";
+import { DAY, localParts, localTime, nextSendableTime, shortDate } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
 import { type Account, businessName, firstName, getAccount, isServiceable, requireAccount } from "../services/accounts.js";
 import { sendToOwner } from "../services/messaging.js";
@@ -34,6 +34,8 @@ const HANGUP_ALERTS_PER_HOUR = 15;
 /** How long we keep a number after the owner stops using it, because their phone may still forward to it. */
 export const HOLD_AFTER_PLAN_CHANGE_DAYS = 30;
 export const HOLD_AFTER_CLOSE_DAYS = 60;
+/** The alert is promised within a minute: after-call jobs run ahead of routine work (summaries, photos) in the queue. */
+const CALL_JOB_PRIORITY = 10;
 const NOTICE = "Sorry, this line can't take a message right now. Please call back later. Goodbye.";
 
 export function callsEnabled(ctx: AppContext): boolean {
@@ -106,7 +108,11 @@ export async function provisionNumber(ctx: AppContext, accountId: string): Promi
   const phoneNumber = await orderedOrNewNumber(ctx, a);
   const carrier = await ctx.adapters.voice.lookupCarrier(a.mobile);
   const saved = await ctx.db.tx(async (t) => {
-    const r = await t.query(`UPDATE accounts SET voice_number = $2, carrier = $3 WHERE id = $1 AND voice_number IS NULL AND status = 'active' AND plan = 'calls'`, [a.id, phoneNumber, carrier]);
+    // A carrier the owner picked on the setup page (an earlier Calls stint) beats the lookup.
+    const r = await t.query(
+      `UPDATE accounts SET voice_number = $2, carrier = CASE WHEN carrier_chosen_at IS NULL THEN $3 ELSE carrier END WHERE id = $1 AND voice_number IS NULL AND status = 'active' AND plan = 'calls'`,
+      [a.id, phoneNumber, carrier],
+    );
     if (r.rowCount) await t.query(`UPDATE voice_numbers SET status = 'active', updated_at = $2 WHERE phone_number = $1`, [phoneNumber, now]);
     return r.rowCount > 0;
   });
@@ -269,19 +275,25 @@ async function onIncoming(ctx: AppContext, ev: VoiceEvent): Promise<void> {
   const a = r.rows[0];
 
   // The forwarding test call: we rang the owner from our test line, they didn't answer, and it forwarded here.
-  if (a && ev.from === ctx.config.CALLS_TEST_FROM_NUMBER) {
-    const t = await ctx.db.query<{ id: string }>(
+  // Forwarded calls normally keep the original caller id (our test line), but some carriers show the forwarding
+  // phone's own number instead, so that counts too while a test is ringing.
+  const fromTestLine = ev.from === ctx.config.CALLS_TEST_FROM_NUMBER;
+  if (a && (fromTestLine || (ev.from === a.mobile && (await ringingTest(ctx, a.id))))) {
+    const t = await ctx.db.query<{ id: string; call_control_id: string | null }>(
       `UPDATE forwarding_tests SET status = 'verified', finished_at = $2
        WHERE id = (SELECT id FROM forwarding_tests WHERE account_id = $1 AND status = 'calling' AND started_at > $3 ORDER BY started_at DESC LIMIT 1)
-       RETURNING id`,
+       RETURNING id, call_control_id`,
       [a.id, ctx.clock.now(), new Date(ctx.clock.now().getTime() - TEST_WINDOW_MS)],
     );
-    await ctx.adapters.voice.hangup(ev.callControlId);
+    if (t.rowCount || fromTestLine) await ctx.adapters.voice.hangup(ev.callControlId);
     if (t.rowCount) {
+      // Our own outbound leg may still be up (the owner's carrier can send it on to its voicemail): end it.
+      const outbound = t.rows[0]!.call_control_id;
+      if (outbound) await ctx.adapters.voice.hangup(outbound).catch(() => undefined);
       await ctx.db.query(`UPDATE accounts SET forwarding_verified_at = $2 WHERE id = $1`, [a.id, ctx.clock.now()]);
       await sendToOwner(ctx, a, { kind: "calls_verified", body: "Call forwarding works. From now on, a missed call reaches you here as a text within a minute." });
     }
-    return;
+    if (fromTestLine || t.rowCount) return;
   }
 
   if (!callsEnabled(ctx)) return ctx.adapters.voice.hangup(ev.callControlId);
@@ -311,7 +323,15 @@ async function onIncoming(ctx: AppContext, ev: VoiceEvent): Promise<void> {
   await ctx.adapters.voice.answer(ev.callControlId, { kind: "voicemail", callId, step: "name" });
   await ctx.db.query(`UPDATE calls SET answered_at = $2 WHERE id = $1`, [callId, ctx.clock.now()]);
   // If the hangup webhook never reaches us, this still ends the call and tells the owner.
-  await enqueue(ctx, "call.sweep", { callId }, { dedupeKey: `call:${callId}:sweep`, runAt: new Date(ctx.clock.now().getTime() + SWEEP_AFTER_MS) });
+  await enqueue(ctx, "call.sweep", { callId }, { dedupeKey: `call:${callId}:sweep`, runAt: new Date(ctx.clock.now().getTime() + SWEEP_AFTER_MS), priority: CALL_JOB_PRIORITY });
+}
+
+async function ringingTest(ctx: AppContext, accountId: string): Promise<boolean> {
+  const r = await ctx.db.query(`SELECT 1 FROM forwarding_tests WHERE account_id = $1 AND status = 'calling' AND started_at > $2 LIMIT 1`, [
+    accountId,
+    new Date(ctx.clock.now().getTime() - TEST_WINDOW_MS),
+  ]);
+  return (r.rowCount ?? 0) > 0;
 }
 
 /** Someone rang the number we're holding: the owner's phone still forwards there. Tell them, at most weekly. */
@@ -393,7 +413,7 @@ async function onHangup(ctx: AppContext, ev: VoiceEvent): Promise<void> {
   }
   if (!id) return;
   // The last recording is often saved a moment after hangup; give it a few seconds.
-  await enqueue(ctx, "call.process", { callId: id, wait: 0 }, { dedupeKey: `call:${id}:process`, runAt: new Date(ctx.clock.now().getTime() + 5_000) });
+  await enqueue(ctx, "call.process", { callId: id, wait: 0 }, { dedupeKey: `call:${id}:process`, runAt: new Date(ctx.clock.now().getTime() + 5_000), priority: CALL_JOB_PRIORITY });
 }
 
 /** The watchdog: a call still in progress long after we answered lost its hangup webhook. End it and alert. */
@@ -410,7 +430,7 @@ export async function sweepCall(ctx: AppContext, callId: string): Promise<void> 
   } catch {
     /* usually already gone */
   }
-  await enqueue(ctx, "call.process", { callId, wait: 0 }, { dedupeKey: `call:${callId}:process` });
+  await enqueue(ctx, "call.process", { callId, wait: 0 }, { dedupeKey: `call:${callId}:process`, priority: CALL_JOB_PRIORITY });
 }
 
 // ---------- After the call ----------
@@ -433,7 +453,7 @@ export async function processCall(ctx: AppContext, callId: string, wait: number)
 
   // A recording we started may not be saved yet. Wait up to ~30 seconds for it, then go with what we have.
   if (recs.length < c.recordings_started && wait < 5) {
-    await enqueue(ctx, "call.process", { callId, wait: wait + 1 }, { dedupeKey: `call:${callId}:wait:${wait + 1}`, runAt: new Date(ctx.clock.now().getTime() + 6_000) });
+    await enqueue(ctx, "call.process", { callId, wait: wait + 1 }, { dedupeKey: `call:${callId}:wait:${wait + 1}`, runAt: new Date(ctx.clock.now().getTime() + 6_000), priority: CALL_JOB_PRIORITY });
     return;
   }
 
@@ -640,10 +660,114 @@ export async function latestForwardingTest(ctx: AppContext, accountId: string): 
   return r.rows[0] ?? null;
 }
 
-// ---------- Monday summary and retention ----------
+// ---------- Weekly check that calls arrive ----------
+
+/** A line that worked but went this long without a call gets at most one "check forwarding" text in this many days. */
+const QUIET_NUDGE_EVERY_DAYS = 30;
+/** A line never tested: first nudge this long after it was ready, then weekly, at most this many times. */
+const SETUP_NUDGE_AFTER_DAYS = 2;
+const MAX_SETUP_NUDGES = 2;
+
+/**
+ * Daily, from the scheduler: queue one forwarding check per Calls line per week, in the owner's waking hours.
+ * The spec's guard against "forwarding setup fails": a line nobody forwards to catches nothing, and the owner
+ * won't notice, because a missed call that never reaches us looks exactly like no missed call at all.
+ */
+export async function queueForwardingChecks(ctx: AppContext): Promise<void> {
+  if (!callsEnabled(ctx)) return;
+  const now = ctx.clock.now();
+  const week = Math.floor(now.getTime() / (7 * DAY));
+  const r = await ctx.db.query<Account>(`SELECT * FROM accounts WHERE status = 'active' AND plan = 'calls' AND voice_number IS NOT NULL AND sms_opted_out_at IS NULL`);
+  for (const a of r.rows) {
+    if (!callsServiceable(a) || !isServiceable(a)) continue;
+    await enqueue(ctx, "calls.check", { accountId: a.id }, { dedupeKey: `calls_check:${a.id}:${week}`, reviveFailed: false, maxAttempts: 3, runAt: nextSendableTime(now, a.timezone) });
+  }
+}
+
+/**
+ * The weekly check itself. It never places a call on its own (a surprise call to the owner's phone mid-job is worse
+ * than a text); it texts the owner the setup link, where one tap re-runs the test call:
+ *  - a line that was never tested, from 2 days after it was ready, at most twice;
+ *  - a tested line that has had no call (and no passing test) for CALLS_QUIET_DAYS, at most once a month.
+ */
+export async function checkForwarding(ctx: AppContext, accountId: string): Promise<"setup_nudge" | "quiet_nudge" | null> {
+  if (!callsEnabled(ctx)) return null;
+  const a = await getAccount(ctx, accountId);
+  if (!a || !callsServiceable(a) || !isServiceable(a) || !a.voice_number) return null;
+  const now = ctx.clock.now();
+  const setup = `${ctx.config.PUBLIC_BASE_URL}/calls/setup`;
+  const lastCall = (await ctx.db.query<{ at: Date | null }>(`SELECT max(started_at) AS at FROM calls WHERE account_id = $1`, [a.id])).rows[0]?.at ?? null;
+
+  if (!a.forwarding_verified_at) {
+    const ready = (await ctx.db.query<{ updated_at: Date }>(`SELECT updated_at FROM voice_numbers WHERE phone_number = $1 AND account_id = $2`, [a.voice_number, a.id])).rows[0]?.updated_at;
+    if (!ready || now.getTime() - new Date(ready).getTime() < SETUP_NUDGE_AFTER_DAYS * DAY) return null;
+    // Calls are arriving, so forwarding is on even though the test was never run.
+    if (lastCall && new Date(lastCall) >= new Date(ready)) return null;
+    const sent = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM messages WHERE account_id = $1 AND kind = 'calls_check'`, [a.id]);
+    if (Number(sent.rows[0]?.n ?? 0) >= MAX_SETUP_NUDGES) return null;
+    await sendToOwner(ctx, a, {
+      kind: "calls_check",
+      body: `Missed-call catching isn't on yet: no call has reached your Profile Pilot line ${displayPhone(a.voice_number)}. Open ${setup}, dial the code for your phone, then tap "Place a test call". It takes 2 minutes.`,
+    });
+    return "setup_nudge";
+  }
+
+  const lastSeen = Math.max(new Date(a.forwarding_verified_at).getTime(), lastCall ? new Date(lastCall).getTime() : 0);
+  const quietDays = ctx.config.CALLS_QUIET_DAYS;
+  if (now.getTime() - lastSeen < quietDays * DAY) return null;
+  const recent = await ctx.db.query(`SELECT 1 FROM messages WHERE account_id = $1 AND kind = 'calls_check' AND created_at > $2 LIMIT 1`, [
+    a.id,
+    new Date(now.getTime() - QUIET_NUDGE_EVERY_DAYS * DAY),
+  ]);
+  if (recent.rowCount) return null;
+  await sendToOwner(ctx, a, {
+    kind: "calls_check",
+    body: `No missed calls have reached your Profile Pilot line in ${quietDays} days. If you answered them all, great. If you changed phones or carriers, forwarding may be off: test it at ${setup}`,
+  });
+  return "quiet_nudge";
+}
+
+// ---------- Monday summary, trial text and retention ----------
 
 export async function missedCallsBetween(ctx: AppContext, accountId: string, from: Date, to: Date): Promise<number> {
   const r = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM calls WHERE account_id = $1 AND started_at >= $2 AND started_at < $3`, [accountId, from, to]);
+  return Number(r.rows[0]?.n ?? 0);
+}
+
+export type MissedCallsWeek = {
+  total: number;
+  /** Calls where the caller answered at least one question. */
+  withMessage: number;
+  /** Forwarding has never been shown to work (no passing test, no call). */
+  notSetUp: boolean;
+  /** One line per call for the summary email, oldest first. */
+  lines: string[];
+};
+
+/** The Calls part of the Monday summary: how many missed calls we caught, and a list of them for the email. */
+export async function missedCallsWeek(ctx: AppContext, a: Account, from: Date, to: Date): Promise<MissedCallsWeek> {
+  const r = await ctx.db.query<{ caller: string; started_at: Date; caller_name: string | null; summary: string | null; urgency: string | null; heard: number }>(
+    `SELECT c.caller, c.started_at, c.caller_name, c.summary, c.urgency,
+            (SELECT count(*)::int FROM call_recordings r WHERE r.call_id = c.id) AS heard
+     FROM calls c WHERE c.account_id = $1 AND c.started_at >= $2 AND c.started_at < $3 ORDER BY c.started_at`,
+    [a.id, from, to],
+  );
+  const withMessage = r.rows.filter((c) => Number(c.heard) > 0).length;
+  const lines = r.rows.slice(0, 50).map((c) => {
+    const when = `${shortDate(localParts(new Date(c.started_at), a.timezone))}, ${localTime(new Date(c.started_at), a.timezone)}`;
+    const who = [c.caller_name, callbackNumber(c.caller) ?? "a private number"].filter(Boolean).join(", ");
+    const what = Number(c.heard) > 0 ? (c.summary ?? "left a message") : "hung up without a message";
+    return `- ${when}: ${who}: ${c.urgency === "urgent" ? "URGENT. " : ""}${what}`;
+  });
+  if (r.rows.length > 50) lines.push(`- and ${r.rows.length - 50} more`);
+  const notSetUp = !a.forwarding_verified_at && r.rows.length === 0 && !(await ctx.db.query(`SELECT 1 FROM calls WHERE account_id = $1 LIMIT 1`, [a.id])).rowCount;
+  return { total: r.rows.length, withMessage, notSetUp, lines };
+}
+
+/** For the day-12 trial text: missed calls we caught so far, or null when the account isn't on Calls. */
+export async function callsCaughtSoFar(ctx: AppContext, a: Account): Promise<number | null> {
+  if (!callsEnabled(ctx) || a.plan !== "calls") return null;
+  const r = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM calls WHERE account_id = $1`, [a.id]);
   return Number(r.rows[0]?.n ?? 0);
 }
 

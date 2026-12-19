@@ -1,4 +1,4 @@
-import { forwardingTestTimeout, processCall, provisionNumber, releaseNumber, sweepCall } from "../calls/service.js";
+import { checkForwarding, forwardingTestTimeout, processCall, provisionNumber, queueForwardingChecks, releaseNumber, sweepCall } from "../calls/service.js";
 import type { AppContext } from "../context.js";
 import { offboard, purgeExpired } from "../services/offboarding.js";
 import { sendCheckoutReminder, sendTrialEndingText } from "../services/billing.js";
@@ -43,6 +43,9 @@ const handlers: { [T in JobType]: Handler<T> } = {
   "call.process": (ctx, p) => processCall(ctx, p.callId, p.wait),
   "call.sweep": (ctx, p) => sweepCall(ctx, p.callId),
   "call.test_timeout": (ctx, p) => forwardingTestTimeout(ctx, p.testId),
+  "calls.check": async (ctx, p) => {
+    await checkForwarding(ctx, p.accountId);
+  },
   "google.enable_notifications": (ctx, p) => enableReviewNotifications(ctx, p.accountId),
 };
 
@@ -55,6 +58,7 @@ export async function schedulerTick(ctx: AppContext): Promise<void> {
     ["purge", () => enqueue(ctx, "retention.purge", {}, { dedupeKey: `purge:${day}`, reviveFailed: false })],
     ["summaries", () => queueDueSummaries(ctx)],
     ["daily checks", () => queueDailyAccountChecks(ctx, day)],
+    ["call forwarding checks", () => queueForwardingChecks(ctx)],
   ];
   for (const [name, run] of steps) {
     try {

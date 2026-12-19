@@ -1,5 +1,5 @@
 import type { DailyMetric, MetricSeries } from "../adapters/types.js";
-import { missedCallsBetween } from "../calls/service.js";
+import { type MissedCallsWeek, missedCallsWeek } from "../calls/service.js";
 import type { AppContext } from "../context.js";
 import { reviewsChangedSince } from "./reviews.js";
 import { addDays, compareDate, isoDate, isoWeekKey, type LocalDate, localParts, shortDate } from "../lib/time.js";
@@ -30,6 +30,8 @@ export type WeekNumbers = {
   incomplete?: DailyMetric[];
   /** Calls tier only: missed calls we caught over the last 7 days (our own records). */
   missedCalls?: number;
+  /** Calls tier only: how many left a message, whether forwarding was ever shown to work, and the list for the email. */
+  calls?: Omit<MissedCallsWeek, "total">;
 };
 
 export function summaryWindow(today: LocalDate) {
@@ -77,6 +79,7 @@ export async function computeWeek(ctx: AppContext, account: Account, token: stri
   const since = new Date(now.getTime() - 7 * 24 * 3600_000);
   const replies = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM review_drafts WHERE account_id = $1 AND posted_at >= $2 AND status = 'posted' AND reply_state IS DISTINCT FROM 'REJECTED'`, [account.id, since]);
   const photos = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM photos WHERE account_id = $1 AND posted_at >= $2`, [account.id, since]);
+  const calls = ctx.config.CALLS_TIER_ENABLED && account.plan === "calls" && account.voice_number ? await missedCallsWeek(ctx, account, since, now) : undefined;
 
   return {
     range: w.current,
@@ -88,7 +91,8 @@ export async function computeWeek(ctx: AppContext, account: Account, token: stri
     repliesPosted: Number(replies.rows[0]?.n ?? 0),
     photosPosted: Number(photos.rows[0]?.n ?? 0),
     incomplete: incompleteMetrics(series, w.current.start, w.current.end),
-    missedCalls: ctx.config.CALLS_TIER_ENABLED && account.plan === "calls" && account.voice_number ? await missedCallsBetween(ctx, account.id, since, now) : undefined,
+    missedCalls: calls?.total,
+    calls: calls ? { withMessage: calls.withMessage, notSetUp: calls.notSetUp, lines: calls.lines } : undefined,
   };
 }
 
@@ -113,7 +117,7 @@ export function formatSummary(w: WeekNumbers): { text: string; email: string } {
   const lines = [
     `Your Google week, ${shortDate(w.range.start)} to ${shortDate(w.range.end)}:`,
     `Call taps: ${c.CALL_CLICKS} (${cmp("CALL_CLICKS")})`,
-    ...(w.missedCalls !== undefined ? [`Missed calls we caught (last 7 days): ${w.missedCalls}`] : []),
+    ...(w.missedCalls !== undefined ? [missedCallsLine(w)] : []),
     `Website clicks: ${c.WEBSITE_CLICKS} (${cmp("WEBSITE_CLICKS")})`,
     `Directions: ${c.BUSINESS_DIRECTION_REQUESTS} (${cmp("BUSINESS_DIRECTION_REQUESTS")})`,
     `New reviews: ${w.newReviews}${rating}`,
@@ -121,7 +125,8 @@ export function formatSummary(w: WeekNumbers): { text: string; email: string } {
     ours,
   ];
   const text = lines.join("\n");
-  const email = `${text}
+  const callList = w.calls?.lines.length ? `\n\nMissed calls we caught:\n${w.calls.lines.join("\n")}` : "";
+  const email = `${text}${callList}
 
 Notes:
 - Call taps are how many people tapped Call on your Google listing. Google doesn't report whether the call connected.
@@ -130,6 +135,13 @@ Notes:
 --
 To answer, reply to the text, not this email.`;
   return { text, email };
+}
+
+function missedCallsLine(w: WeekNumbers): string {
+  const n = w.missedCalls ?? 0;
+  if (n === 0 && w.calls?.notSetUp) return "Missed calls: none yet, call forwarding isn't set up";
+  const left = w.calls && n > 0 ? `, ${w.calls.withMessage} left a message` : "";
+  return `Missed calls we caught (last 7 days): ${n}${left}`;
 }
 
 export async function sendWeeklySummary(ctx: AppContext, accountId: string, weekKey: string): Promise<void> {

@@ -10,19 +10,51 @@ export type ForwardingSteps = {
   carrierLabel: string;
   /** Codes to dial, in order, each with what it does. */
   dial: Array<{ code: string; what: string }>;
+  /** True when we don't know the carrier: `dial` lists alternatives, and the owner dials the one for theirs. */
+  pickOne: boolean;
   turnOff: string | null;
   tips: string[];
 };
 
-const GSM = /\b(at&t|att|t-mobile|tmobile|cricket|mint|metro|ultra|h2o|straight talk|tracfone|google fi)\b/i;
-const VERIZON = /\b(verizon|visible|cellco|total wireless|xfinity|spectrum)\b/i;
+// Number lookups name the network that owns the number, often by its legal name: AT&T numbers come back as
+// "New Cingular Wireless", T-Mobile as "Omnipoint" or (after the merger) "Sprint", Verizon as "Cellco Partnership".
+// MVNOs that ride one network take that network's codes. Tracfone brands (Straight Talk, Tracfone, Walmart Family
+// Mobile) ride any of the three, so they stay "unknown" and the owner sees both sets of codes.
+const GSM = /\b(at&t|att|cingular|t-mobile|tmobile|omnipoint|sprint|cricket|mint|metro(?:pcs)?|ultra|h2o|google fi|consumer cellular)\b/i;
+const VERIZON = /\b(verizon|visible|cellco|total wireless|xfinity|spectrum mobile|charter)\b/i; // not bare "spectrum": T-Mobile numbers can read "Sprint Spectrum"
+/** The spec: Boost and Xfinity support little conditional forwarding. */
 const LIMITED = /\b(boost|xfinity)\b/i;
+
+/** Carriers the owner can pick on the setup page when the lookup is wrong or empty. Each maps to its group by name. */
+export const CARRIER_CHOICES = [
+  "AT&T",
+  "T-Mobile",
+  "Verizon",
+  "Cricket",
+  "Mint Mobile",
+  "Metro by T-Mobile",
+  "Visible",
+  "Xfinity Mobile",
+  "Spectrum Mobile",
+  "Boost Mobile",
+  "Google Fi",
+  "Other carrier",
+] as const;
 
 export function carrierGroup(name: string | null): CarrierGroup {
   if (!name) return "unknown";
   if (VERIZON.test(name)) return "verizon";
   if (GSM.test(name)) return "gsm";
   return "unknown";
+}
+
+/** A name the owner recognises, from a lookup's legal name ("Cellco Partnership dba Verizon Wireless" reads "Verizon"). */
+export function carrierLabel(name: string | null): string | null {
+  if (!name) return null;
+  if (/\b(cellco|verizon)\b/i.test(name) && !/\b(visible|total wireless|xfinity|spectrum mobile)\b/i.test(name)) return "Verizon";
+  if (/\b(new cingular|cingular|at&t|att)\b/i.test(name) && !/\bcricket\b/i.test(name)) return "AT&T";
+  if (/\b(omnipoint|t-mobile|tmobile)\b/i.test(name) && !/metro|\bmint\b/i.test(name)) return "T-Mobile";
+  return name;
 }
 
 /** Digits of the Profile Pilot number without +1, as carriers expect when dialing a code. */
@@ -33,17 +65,21 @@ function local(e164: string): string {
 export function forwardingSteps(carrierName: string | null, voiceNumber: string): ForwardingSteps {
   const n = local(voiceNumber);
   const group = carrierGroup(carrierName);
+  const label = carrierLabel(carrierName);
   const tips = [
     "On an iPhone, turn off Live Voicemail first (Settings > Apps > Phone > Live Voicemail), or it answers before forwarding.",
+    "On a Google Pixel, turn off automatic Call Screen for unknown callers, or it can pick up before forwarding.",
   ];
-  if (carrierName && LIMITED.test(carrierName)) tips.push(`${carrierName} supports little conditional forwarding. If the test call fails, call their support and ask for "forward when unanswered".`);
+  if (carrierName && LIMITED.test(carrierName)) tips.push(`${label} supports little conditional forwarding. If the test call fails, call their support and ask for "forward when unanswered".`);
 
   if (group === "verizon") {
     tips.push("Verizon forwards after 3 to 4 rings and the ring time can't be changed.");
+    tips.push("Verizon can't forward calls while your phone is off or has no signal; those still go to Verizon voicemail.");
     return {
       group,
-      carrierLabel: carrierName ?? "Verizon",
+      carrierLabel: label ?? "Verizon",
       dial: [{ code: `*71${n}`, what: "forwards calls you don't answer or that come in while you're busy" }],
+      pickOne: false,
       turnOff: "*73",
       tips,
     };
@@ -51,23 +87,25 @@ export function forwardingSteps(carrierName: string | null, voiceNumber: string)
   if (group === "gsm") {
     return {
       group,
-      carrierLabel: carrierName ?? "AT&T or T-Mobile",
+      carrierLabel: label ?? "AT&T or T-Mobile",
       dial: [
         { code: `**61*${n}**20#`, what: "forwards calls you don't answer after 20 seconds" },
         { code: `**67*${n}#`, what: "forwards calls while you're busy" },
         { code: `**62*${n}#`, what: "forwards calls when your phone is off or has no signal" },
       ],
+      pickOne: false,
       turnOff: "##004#",
       tips,
     };
   }
   return {
     group,
-    carrierLabel: carrierName ?? "your carrier",
+    carrierLabel: label ?? "your carrier",
     dial: [
-      { code: `**61*${n}**20#`, what: "AT&T, T-Mobile, Cricket, Mint: forwards unanswered calls" },
-      { code: `*71${n}`, what: "Verizon: forwards unanswered and busy calls" },
+      { code: `**61*${n}**20#`, what: "AT&T, T-Mobile, Cricket, Mint, Metro: forwards unanswered calls" },
+      { code: `*71${n}`, what: "Verizon, Visible, Xfinity, Spectrum: forwards unanswered and busy calls" },
     ],
+    pickOne: true,
     turnOff: null,
     tips,
   };

@@ -468,6 +468,7 @@ ${error ? html`<p class="error">${error}</p>` : ""}
 ${banners(a, csrf)}
 <p class="muted">${billing} · ${replies.rows[0]?.n ?? 0} replies posted · ${photoCount.rows[0]?.n ?? 0} photos posted</p>
 <p class="muted">Your texting line: <strong>${formatUsPhone(a.texting_line)}</strong>. Text it a job photo any time.</p>
+${ctx.config.CALLS_TIER_ENABLED && a.plan === "calls" ? html`<p class="muted">Missed-call line: ${a.voice_number ? html`<strong>${formatUsPhone(a.voice_number)}</strong>. ${a.forwarding_verified_at ? "Call forwarding works." : "Call forwarding isn't on yet."} <a href="/calls/setup">Call forwarding setup</a>` : "being set up."}</p>` : ""}
 <h2>Texts</h2><div class="card"><ul class="log">
 ${msgs.rows.length ? msgs.rows.map((m) => html`<li><div class="tag">${m.direction === "out" ? "Profile Pilot" : "You"} · ${when(m.created_at)}${m.status === "failed" ? " · not delivered" : ""}</div><div>${m.body}</div></li>`) : html`<li class="muted">No texts yet.</li>`}
 </ul></div>

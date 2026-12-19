@@ -42,6 +42,7 @@ export type OutboundKind =
   | "calls_test_failed"
   | "calls_released"
   | "calls_still_forwarding"
+  | "calls_check"
   | "missed_call";
 
 const SUBJECTS: Record<OutboundKind, string> = {
@@ -67,6 +68,7 @@ const SUBJECTS: Record<OutboundKind, string> = {
   calls_test_failed: "Call forwarding isn't on yet",
   calls_released: "Turn off call forwarding",
   calls_still_forwarding: "Call forwarding is still on",
+  calls_check: "Is call forwarding still on?",
   missed_call: "Missed call",
 };
 
@@ -83,7 +85,9 @@ export async function sendToOwner(
     [account.id, input.kind, body, input.emailText ?? null, input.containsApiContent ?? false, ctx.clock.now()],
   );
   const id = r.rows[0]!.id;
-  await enqueue(ctx, "message.deliver", { messageId: id }, { db, maxAttempts: 6 });
+  await enqueue(ctx, "message.deliver", { messageId: id }, { db, maxAttempts: 6, priority: jobPriority(input.kind) });
+  // A missed-call alert's email goes out alongside the text, not after it, so a slow or failing text can't hold it back.
+  if (input.kind === "missed_call") await enqueue(ctx, "message.email_copy", { messageId: id }, { db, dedupeKey: `email:${id}`, maxAttempts: 5, priority: jobPriority(input.kind) });
   return id;
 }
 
@@ -139,7 +143,12 @@ export async function deliverMessage(ctx: AppContext, messageId: string): Promis
   }
 
   // The email copy is its own job, so an email outage retries the email and never resends the text.
-  if (m.email_copy_status === "queued") await enqueue(ctx, "message.email_copy", { messageId: m.id }, { dedupeKey: `email:${m.id}`, maxAttempts: 5 });
+  if (m.email_copy_status === "queued") await enqueue(ctx, "message.email_copy", { messageId: m.id }, { dedupeKey: `email:${m.id}`, maxAttempts: 5, priority: jobPriority(m.kind) });
+}
+
+/** A missed-call alert (text and email) is promised within a minute, so it goes ahead of routine work in the queue. */
+function jobPriority(kind: OutboundKind): number {
+  return kind === "missed_call" ? 10 : 0;
 }
 
 export async function sendEmailCopy(ctx: AppContext, messageId: string): Promise<void> {
