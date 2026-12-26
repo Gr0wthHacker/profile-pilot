@@ -5,6 +5,7 @@ import { type Account, businessName, onBillingHold, firstName, getAccount, isSer
 import { sendToOwner } from "../services/messaging.js";
 import type { Db } from "../db/db.js";
 import { carrierGroup, forwardingFix, forwardingOff } from "./forwarding.js";
+import { CALL_PROMPTS } from "./prompts.js";
 import type { CallState, VoiceEvent, VoicemailStep } from "./types.js";
 
 /**
@@ -16,12 +17,6 @@ import type { CallState, VoiceEvent, VoicemailStep } from "./types.js";
  * texting campaign in Profile Pilot's name still covers it (see the spec's telephony section).
  */
 
-const PROMPTS: Record<Exclude<VoicemailStep, "end">, (biz: string) => string> = {
-  // Saying the call is recorded covers the states that need every party's consent to record.
-  name: (biz) => `Thanks for calling ${biz}. Sorry we couldn't pick up. This call is recorded so we can pass your message on. After the tone, please say your name.`,
-  job: () => "Thanks. After the tone, tell us what you need done and the address.",
-  urgency: () => "Last question. After the tone, tell us how urgent this is.",
-};
 const NEXT: Record<VoicemailStep, VoicemailStep> = { name: "job", job: "urgency", urgency: "end", end: "end" };
 const RECORD = { maxSeconds: 45, silenceSeconds: 4 };
 const TEST_WINDOW_MS = 3 * 60_000;
@@ -352,7 +347,7 @@ async function promptText(ctx: AppContext, callId: string, step: VoicemailStep):
   const a = r.rows[0];
   const biz = a ? businessName(a) : "us";
   if (step === "end") return `Thanks. ${a ? firstName(a.owner_name) : "We"} will get back to you soon. Goodbye.`;
-  return PROMPTS[step](biz);
+  return CALL_PROMPTS[step](biz);
 }
 
 /** A prompt finished: start recording the answer, unless the caller has gone. */

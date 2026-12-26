@@ -22,7 +22,8 @@ import {
   setSession,
   startOAuthBinding,
 } from "./session.js";
-import { privacyPage, SIGNUP_SMS_DISCLOSURE, termsPage } from "./legal.js";
+import { checkEmailPage, homePage, startPage } from "./site/pages.js";
+import { sendSite, siteFacts } from "./site/routes.js";
 import { errorPage, html, page } from "./views.js";
 
 type Body = Record<string, string | undefined>;
@@ -41,39 +42,27 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
   const csrfFor = (a: Account) => csrfToken(ctx, a.id, a.session_version);
   const csrfOk = (a: Account, token: unknown) => checkCsrf(ctx, a.id, a.session_version, token);
 
-  const send = (reply: FastifyReply, body: string, code = 200) => reply.code(code).type("text/html; charset=utf-8").send(body);
+  // Every page here is about one visitor or carries their form token, so nothing in between may keep a copy.
+  const PRIVATE = "private, no-cache";
+  const send = (reply: FastifyReply, body: string, code = 200) => reply.code(code).header("cache-control", PRIVATE).type("text/html; charset=utf-8").send(body);
 
   // ---------- Landing and sign-up ----------
 
   app.get("/", async (req, reply) => {
     if (await current(req)) return reply.redirect("/onboarding");
-    return send(reply, signupPage(formToken(ctx, req, reply)));
+    return sendSite(req, reply, homePage(siteFacts(ctx), formToken(ctx, req, reply)), PRIVATE);
   });
 
-  app.get("/terms", async (_req, reply) => send(reply, termsPage(ctx.config.SUPPORT_EMAIL)));
-  app.get("/privacy", async (_req, reply) => send(reply, privacyPage(ctx.config.SUPPORT_EMAIL, ctx.config.API_CONTENT_RETENTION_DAYS)));
+  app.get("/start", async (req, reply) => {
+    if (await current(req)) return reply.redirect("/onboarding");
+    return sendSite(req, reply, startPage(siteFacts(ctx), formToken(ctx, req, reply)), PRIVATE);
+  });
 
-  function signupPage(token: string, error?: string, values: Body = {}): string {
-    return page(
-      "Profile Pilot",
-      html`<h1>Your Google profile, run by text.</h1>
-<p>New review? We text you a reply to approve with YES. Text us a job photo and we post it. Every Monday you get your numbers. $24 a month after a 14-day free trial.</p>
-<form class="card" method="post" action="/signup">
-  <input type="hidden" name="form_token" value="${token}">
-  ${error ? html`<p class="error" role="alert">${error}</p>` : ""}
-  <label for="owner_name">Your name</label><input id="owner_name" name="owner_name" type="text" autocomplete="name" required value="${values.owner_name ?? ""}">
-  <label for="business_name">Business name</label><input id="business_name" name="business_name" type="text" value="${values.business_name ?? ""}">
-  <label for="mobile">Mobile number (we text this number)</label><input id="mobile" name="mobile" type="tel" inputmode="tel" autocomplete="tel" required value="${values.mobile ?? ""}">
-  <label for="email">Email (copies of every text)</label><input id="email" name="email" type="email" autocomplete="email" required value="${values.email ?? ""}">
-  <input type="hidden" name="timezone" id="tz">
-  <p class="muted">${SIGNUP_SMS_DISCLOSURE} See our <a href="/terms">Terms</a> and <a href="/privacy">Privacy Policy</a>.</p>
-  <button type="submit">Start free trial</button>
-  <p class="muted">Card required for the trial. Cancel any time by texting CANCEL.</p>
-</form>
-<p class="muted">Already signed up? <a href="/login">Sign in with Google</a></p>
-<script>try{document.getElementById('tz').value=Intl.DateTimeFormat().resolvedOptions().timeZone}catch(e){}</script>`,
-    );
-  }
+  // Someone reloading the address after an error on the form.
+  app.get("/signup", async (_req, reply) => reply.redirect("/start"));
+
+  /** The sign-up form again, with what went wrong and what they'd typed. */
+  const signupPage = (token: string, error: string, values: Body) => startPage(siteFacts(ctx), token, error, values);
 
   app.post("/signup", async (req, reply) => {
     const b = req.body as Body;
@@ -91,11 +80,7 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
     }
     return send(
       reply,
-      page(
-        "Check your email",
-        html`<h1>Check your email</h1><div class="card"><p>We've emailed you a link to continue setting up Profile Pilot. It works once, for one hour.</p>
-<p class="muted">If that mobile number already has a Profile Pilot account, the link goes to the email address on that account instead. Nothing arrived after a few minutes? Check your spam folder, or sign up again.</p></div>`,
-      ),
+      checkEmailPage(siteFacts(ctx)),
     );
   });
 

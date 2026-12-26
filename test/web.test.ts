@@ -266,10 +266,10 @@ describe("pages: UI audit", () => {
   it("styles links and focus so they're visible in dark mode and by keyboard", async () => {
     const t = await createTestEnv();
     const app = await buildServer(t.ctx);
-    const home = await app.inject({ method: "GET", url: "/" });
-    expect(home.body).toContain("a{color:var(--accent)}");
-    expect(home.body).toContain(":focus-visible");
-    expect(home.body).toContain('name="viewport"');
+    const res = await app.inject({ method: "GET", url: "/resume?t=nope" });
+    expect(res.body).toContain("a{color:var(--accent)}");
+    expect(res.body).toContain(":focus-visible");
+    expect(res.body).toContain('name="viewport"');
     await app.close();
   });
 
