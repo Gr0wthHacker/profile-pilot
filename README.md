@@ -13,6 +13,7 @@ Profile Pilot looks after a local business's Google Business Profile by text. Th
 - **Sign-up by emailed link.** The sign-up form always answers "check your email", whether or not the mobile number already has an account, and does the same work either way (the email goes from a job). A new number gets a link to confirm the email typed; that link is the way into setup. A number whose sign-up was never confirmed is replaced by the new one. Any other existing account gets a one-time sign-in link at the email already on file, never the one typed. Rate limits: 5 sign-ups an hour per network, 3 a day per number, 3 emails a day per account. With mock email, `/dev/outbox` shows what was sent.
 - **Stripe trial and billing** (14 days, then $24 a month or $240 a year; Checkout and the customer portal). One trial per mobile, email, Google account and profile. An abandoned checkout gets one reminder email.
 - **Billing holds.** A card dispute (`charge.dispute.created`) stops all drafting and posting for the account, as if it were unpaid, and alerts us; the owner isn't texted (the cardholder may not be them), but the history page and any text they send explain the hold. When every dispute on the account closes as `won` or `warning_closed`, work resumes. A `lost` (or `prevented`) dispute keeps the hold until a person clears `accounts.disputed_at` or cancels the account. A subscription with Stripe's `pause_collection` set is held the same way: the owner gets one text when it pauses and one when it resumes, and reviews that came in meanwhile are picked up on resume.
+- **A public site**: home (with a phone demo you can answer), how it works, missed calls, pricing, questions and sign-up. See "Public site" below.
 - **A basic history page** of what was texted and posted.
 - **Google's notices.** Every page's footer says that Google Business Profile is free from Google and that Profile Pilot isn't affiliated with Google; the consent screen repeats it beside the two checkboxes (posting and replying, and the separate auto-reply opt-in).
 
@@ -27,6 +28,7 @@ npm install
 npm test            # full suite on in-process Postgres, all services mocked
 npm run simulate    # prints a walk-through of the texts an owner would get
 npm run dev         # web app on http://localhost:3000 with mocks
+npm run preview:site # the public site as one file, preview/index.html (add "-- pilot" for the Pilot-only version)
 ```
 
 With `ADAPTER_MODE=mock` (the default) nothing leaves your machine: Google, Telnyx, Postmark, S3, Anthropic and Stripe are all in-memory mocks, and with no `DATABASE_URL` the app uses PGlite. In dev, Stripe Checkout is replaced by `/dev/mock-checkout` and Google sign-in redirects straight back.
@@ -42,10 +44,21 @@ With `ADAPTER_MODE=mock` (the default) nothing leaves your machine: Google, Teln
 src/adapters   mock and live clients for each service
 src/services   reviews, photos, summary, onboarding, billing, inbound texts, offboarding
 src/queue      job queue and worker (scheduler tick every 5 minutes)
-src/web        pages, webhooks, sessions
+src/web        setup and account pages, webhooks, sessions
+src/web/site   the public site: copy and sample data (content.ts), pages, drawn job photos
+public/site    its stylesheet, demo script, font, icons and share picture
 test           vitest suites
 scripts        simulate.ts
 ```
+
+## Public site
+
+Server-rendered from `src/web/site`, with no build step and nothing loaded from other hosts (the Archivo font is self-hosted, SIL Open Font License).
+
+- **It only says what the running app does.** Prices, trial length, time limits and plans come from the config and the billing code. With `CALLS_TIER_ENABLED` off, the missed-calls page is a 404 and no page mentions calls or the $39 plan. Yearly prices show only when Stripe has them.
+- **The phone demo uses the app's own wording.** `test/site.test.ts` compares its texts with the services that send them, and its reading of YES, SKIP, NO and CANCEL with `src/lib/replies.ts`. Change a text in a service and the test tells you to change it in `content.ts`.
+- **Examples are marked as examples.** Businesses, customers and reviews are made up, and phone numbers are 555 numbers. Don't add testimonials, ratings or customer counts that aren't real.
+- `robots.txt` and `sitemap.xml` are served too. Terms and privacy are in `src/web/legal.ts`, still a draft for a lawyer.
 
 ## Operations
 
@@ -70,7 +83,7 @@ In order. Details for each account are in the next section.
 2. Create the Google Cloud project, the OAuth client and consent screen, and send the Basic API Access request.
 3. Check that an outside Google account can finish sign-in with the `business.manage` scope.
 4. Buy the domain for `PUBLIC_BASE_URL` and the sending email.
-5. Get a lawyer's read of the terms and privacy pages and the sign-up text disclosure.
+5. Get a lawyer's read of the terms and privacy pages and the sign-up text disclosure. Decide the refund policy (the code refunds nothing when someone cancels part way through a month or year) and set `SUPPORT_EMAIL`, which every public page shows.
 6. Create the Telnyx account, register the 10DLC brand (needs your EIN) and the Mixed campaign, buy the texting number and set up the messaging profile.
 7. Create the Postmark server and verify the sending domain.
 8. Create the storage bucket and its access key.

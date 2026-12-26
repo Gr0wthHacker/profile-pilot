@@ -34,7 +34,7 @@ export function sitePage(f: SiteFacts, meta: PageMeta, body: Html): string {
   const header = html`<header class="site-head"><div class="wrap">
 <a class="brand" href="/">${new Html(MARK)}<span>Profile Pilot</span></a>
 <nav class="nav" aria-label="Main">${links.map(([p, l]) => html`<a href="${p}"${here(p)}>${l}</a>`)}</nav>
-<div class="head-end"><a class="signin" href="/login">Sign in</a><a class="btn btn-sm" href="/start"${here("/start")}>Start free<span class="long"> trial</span></a></div>
+<div class="head-end"><a class="signin" href="/login">Sign in</a><a class="btn btn-sm" href="/start"${here("/start")}><span>Start free<span class="long"> trial</span></span></a></div>
 <details class="menu"><summary>Menu</summary><nav aria-label="Menu">${links.map(([p, l]) => html`<a href="${p}"${here(p)}>${l}</a>`)}<a href="/login">Sign in</a></nav></details>
 </div></header>`;
   const footer = html`<footer class="site-foot"><div class="wrap">
