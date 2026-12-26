@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import type { FastifyInstance } from "fastify";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { isNo, isSkip, isYes } from "../src/lib/replies.js";
 import { siteAssets } from "../src/web/site/assets.js";
 import { T, TRADES } from "../src/web/site/content.js";
@@ -25,11 +25,12 @@ const words = (page: string) =>
 describe("public site", () => {
   let on: FastifyInstance;
   let off: FastifyInstance;
-  beforeAll(async () => {
+  // A new pair for each test: on a real Postgres server, test/setup.ts drops the databases after every test.
+  beforeEach(async () => {
     on = await buildServer((await createTestEnv(CALLS)).ctx);
     off = await buildServer((await createTestEnv()).ctx);
   });
-  afterAll(async () => {
+  afterEach(async () => {
     await on.close();
     await off.close();
   });
