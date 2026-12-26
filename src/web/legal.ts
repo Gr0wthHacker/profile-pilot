@@ -1,4 +1,6 @@
-import { html, page } from "./views.js";
+import { PLAN_PRICE, PLAN_YEARLY_PRICE } from "../services/billing.js";
+import type { SiteFacts } from "./site/content.js";
+import { type Html, html } from "./views.js";
 
 /**
  * Terms and privacy pages, with the SMS program disclosures that 10DLC (A2P) campaign review
@@ -10,38 +12,36 @@ import { html, page } from "./views.js";
 export const SIGNUP_SMS_DISCLOSURE =
   "By signing up you agree to get account texts from Profile Pilot at this number (review drafts, photo confirmations, a Monday summary). Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to cancel. Consent is not a condition of purchase.";
 
-export function termsPage(supportEmail: string): string {
-  return page(
-    "Terms",
-    html`<h1>Terms of service</h1>
-<div class="card">
+export function termsPage(f: SiteFacts): Html {
+  const price = (plan: "pilot" | "calls", yearly: boolean) => `$${PLAN_PRICE[plan]} a month${yearly ? ` or $${PLAN_YEARLY_PRICE[plan]} a year` : ""}`;
+  return html`<h1>Terms of service</h1>
 <h2>The service</h2>
 <p>Profile Pilot helps run your Google Business Profile by text: it drafts replies to new reviews for you to approve, posts job photos you text in, and sends a Monday summary. It is an independent service and is not affiliated with or endorsed by Google.</p>
+${f.calls ? html`<p>On Pilot + Calls, calls you forward to your Profile Pilot number are answered with a recorded greeting. Callers are told the call is recorded and asked for their name, the job and how urgent it is, and we send you their answers by text and email. We don't contact your callers.</p>` : ""}
 <h2>Your approval</h2>
-<p>We post a review reply only after you approve it by text. A photo you text us is posted to your profile as you asked. After each post or reply we text you to confirm what changed.</p>
+<p>We post a review reply only after you approve it by text, unless you turn on auto-replies. With auto-replies on, 4 and 5 star reviews that have no written comment get a short thank-you without waiting for you. You can turn them off by texting AUTO OFF. A photo you text us is posted to your profile as you asked. After each post or reply we text you to confirm what changed.</p>
 <h2>Billing</h2>
-<p>Pilot is $24 a month after a 14-day free trial. A card is needed to start the trial. You can cancel any time by texting STOP or CANCEL, or on the web.</p>
+<p>Pilot is ${price("pilot", f.pilotYearly)}${f.calls ? `, and Pilot + Calls is ${price("calls", f.callsYearly)},` : ""} after a ${f.trialDays}-day free trial. A card is needed to start the trial, and each person and business gets one trial. You can cancel any time by texting STOP or CANCEL, or on the web.</p>
 <h2>Text messages</h2>
-<p>Program: Profile Pilot account alerts. We text the mobile number you signed up with about your own account: review drafts, photo confirmations, billing notices and a weekly summary. Message frequency varies. Message and data rates may apply. Reply HELP for help or STOP to cancel; texting STOP also cancels your account. Carriers are not liable for delayed or undelivered messages. Help: ${supportEmail}.</p>
+<p>Program: Profile Pilot account alerts. We text the mobile number you signed up with about your own account: review drafts, photo confirmations, ${f.calls ? "missed-call alerts, " : ""}billing notices and a weekly summary. Message frequency varies. Message and data rates may apply. Reply HELP for help or STOP to cancel; texting STOP also cancels your account. Carriers are not liable for delayed or undelivered messages. Help: <a href="mailto:${f.supportEmail}">${f.supportEmail}</a>.</p>
 <h2>Leaving</h2>
-<p>When you cancel we remove our access to your Google profile and delete stored profile data within 7 business days, as Google's policy requires.</p>
-</div>`,
-  );
+<p>When you cancel we remove our access to your Google profile and delete stored profile data within 7 business days, as Google's policy requires.</p>`;
 }
 
-export function privacyPage(supportEmail: string, retentionDays: number): string {
-  return page(
-    "Privacy",
-    html`<h1>Privacy policy</h1>
-<div class="card">
+export function privacyPage(f: SiteFacts): Html {
+  return html`<h1>Privacy policy</h1>
 <h2>What we keep</h2>
-<p>Your name, business name, mobile number, email, time zone, a record of the permissions you gave, a log of the texts between us, and the reply drafts we wrote for you. Your Google access tokens are stored encrypted.</p>
+<p>Your name, business name, mobile number, email, time zone, a record of the permissions you gave, a log of the texts between us, the job photos you text us, and the reply drafts we wrote for you. Your Google access tokens are stored encrypted.</p>
 <h2>Google data</h2>
-<p>Review text, reviewer names and profile metrics we read from Google are deleted after ${retentionDays} days. We don't sell or share them, and we use them only to provide the service to you.</p>
+<p>Review text, reviewer names and profile metrics we read from Google are deleted after ${f.retentionDays} days. We don't sell or share them, and we use them only to provide the service to you.</p>
+${
+  f.calls
+    ? html`<h2>Missed calls</h2>
+<p>On Pilot + Calls we record what callers say after the greeting and turn it into text. The recording, the transcript, the caller's name and the details of the job are deleted after ${f.callRetentionDays} days. We keep that a call came in, from which number and when.</p>`
+    : ""
+}
 <h2>Who we share with</h2>
-<p>Only the providers that run the service: text messages (Telnyx), email (Postmark), payments (Stripe), photo storage, and an AI model that writes drafts and captions. Mobile numbers and text opt-in data are never shared with third parties for their marketing.</p>
+<p>Only the providers that run the service: text messages${f.calls ? " and phone calls" : ""} (Telnyx), email (Postmark), payments (Stripe), photo${f.calls ? " and recording" : ""} storage, ${f.calls ? "speech to text (Deepgram), " : ""}and an AI model that writes drafts${f.calls ? ", captions and call summaries" : " and captions"}. Mobile numbers and text opt-in data are never shared with third parties for their marketing.</p>
 <h2>Your choices</h2>
-<p>Text STOP or cancel on the web to close your account; we then delete your stored profile data. Questions: ${supportEmail}.</p>
-</div>`,
-  );
+<p>Text STOP or cancel on the web to close your account; we then delete your stored profile data. Questions: <a href="mailto:${f.supportEmail}">${f.supportEmail}</a>.</p>`;
 }

@@ -4,7 +4,9 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { registerCallsRoutes } from "../calls/web.js";
 import type { AppContext } from "../context.js";
 import { registerPages } from "./pages.js";
-import { errorPage, html, page } from "./views.js";
+import { notFoundPage } from "./site/pages.js";
+import { registerSite, siteFacts } from "./site/routes.js";
+import { errorPage } from "./views.js";
 import { registerWebhooks } from "./webhooks.js";
 
 declare module "fastify" {
@@ -38,13 +40,13 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
     reply.header("x-frame-options", "DENY");
     reply.header("x-content-type-options", "nosniff");
     reply.header("referrer-policy", "same-origin");
-    reply.header("content-security-policy", "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'");
+    reply.header("content-security-policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'");
     if (ctx.config.PUBLIC_BASE_URL.startsWith("https://")) reply.header("strict-transport-security", "max-age=31536000");
   });
 
   app.setNotFoundHandler((req, reply) => {
     if (req.method === "GET" && String(req.headers.accept ?? "").includes("text/html")) {
-      return reply.code(404).type("text/html; charset=utf-8").send(page("Page not found", html`<h1>Page not found</h1><div class="card"><p>That page doesn't exist.</p><a class="btn" href="/">Go to Profile Pilot</a></div>`));
+      return reply.code(404).type("text/html; charset=utf-8").send(notFoundPage(siteFacts(ctx)));
     }
     return reply.code(404).send({ error: "not found" });
   });
@@ -76,6 +78,7 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
 
   registerWebhooks(app, ctx);
   registerCallsRoutes(app, ctx);
+  registerSite(app, ctx);
   registerPages(app, ctx);
   return app;
 }
