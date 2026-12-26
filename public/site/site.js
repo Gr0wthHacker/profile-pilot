@@ -15,6 +15,9 @@
   // Close the menu after choosing a page, or on Escape.
   const menu = document.querySelector(".menu");
   menu?.addEventListener("click", (e) => e.target.closest("a") && (menu.open = false));
+  document.addEventListener("click", (e) => {
+    if (menu?.open && !menu.contains(e.target)) menu.open = false;
+  });
   menu?.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || !menu.open) return;
     menu.open = false;
@@ -23,8 +26,13 @@
 
   // A link to one question opens it.
   const openTarget = () => {
-    const t = location.hash.length > 1 && $(decodeURIComponent(location.hash.slice(1)));
-    if (t && t.matches("details")) t.open = true;
+    let t;
+    try {
+      t = $(decodeURIComponent(location.hash.slice(1)));
+    } catch {
+      return; // not an address of ours
+    }
+    if (t?.matches("details")) t.open = true;
   };
   addEventListener("hashchange", openTarget);
   openTarget();
@@ -35,10 +43,30 @@
     const show = () => {
       for (const c of document.querySelectorAll(".carrier-card")) c.classList.toggle("show", c.id === sel.value);
     };
-    $("carrier-pick").hidden = false;
     sel.addEventListener("change", show);
     show();
   }
+
+  // How the app reads a short answer. Kept the same as src/lib/replies.ts and src/services/inbound.ts (test/site.test.ts compares them).
+  // answers:start
+  const EMOJI = /[\p{Extended_Pictographic}\p{Emoji_Modifier}\u{FE0F}\u{200D}]/gu;
+  const THUMBS = /^(?:\u{1F44D}|\u{2705}|\u{1F44C}|\u{2714})(?:[\p{Emoji_Modifier}\u{FE0F}])*$/u;
+  const plain = (t) => t.trim().toLowerCase().replace(EMOJI, " ").replace(/[’]/g, "'").replace(/[.!,]+/g, " ").replace(/\s+/g, " ").trim();
+  const YES = /^(?:y|ya|yes|yess+|yep|yeah|yup|ok|okay|k|sure|post|post it|send|send it|approve|approved|looks good|sounds good|perfect|great|go ahead|do it)(?: (?:please|pls|thanks|thank you|thx|post it|send it|go ahead|do it|that's great|looks good|perfect))*$/;
+  const SKIP = /^(?:skip|skip (?:it|this|this one|that one)|pass|no thanks|no thank you|nah skip|no skip|ignore|ignore it|don'?t post|don'?t post it|do not post|do not post it|don'?t reply|no reply)(?: please| pls| thanks)?$/;
+  const NO = /^(?:no|n|nope|nah|no way)$/;
+  const STOPS = ["STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT", "REVOKE", "OPTOUT"];
+  const readAnswer = (text) => {
+    const word = text.toUpperCase().replace(/[^A-Z]/g, "");
+    if (STOPS.includes(word)) return "stop";
+    if (word === "HELP" || word === "INFO") return "help";
+    if (word === "AUTOON" || word === "AUTOOFF") return word.toLowerCase();
+    if (THUMBS.test(text.replace(/\s+/g, "")) || YES.test(plain(text))) return "yes";
+    if (SKIP.test(plain(text))) return "skip";
+    if (NO.test(plain(text))) return "no";
+    return text.trim().length < 3 ? "short" : "own";
+  };
+  // answers:end
 
   const dataEl = $("demo-data");
   if (dataEl) demo(JSON.parse(dataEl.textContent));
@@ -50,10 +78,7 @@
     const input = $("say-text");
     const items = $("l-items");
     const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const YES = /^(y|ya|yes|yep|yeah|yup|ok|okay|sure|post it|send it|looks good|perfect|great|go ahead|do it|👍)[.! ]*(please|thanks|thank you|post it)?[.! ]*$/iu;
-    const SKIP = /^(skip( it| this)?|pass|no thanks|don'?t post( it)?|ignore( it)?)[.! ]*$/i;
-    const NO = /^(no|n|nope|nah)[.! ]*$/i;
-    let trade, step, state, edit, timers;
+    let trade, step, state, edit, timers, posted, waiting;
 
     const el = (tag, cls, text) => {
       const n = document.createElement(tag);
@@ -73,14 +98,18 @@
     };
     const stamp = (text) => add(el("p", "stamp", text));
     const after = (ms, fn) => timers.push(setTimeout(fn, calm ? 0 : ms));
+    /** From the visitor's first move on, screen readers hear new texts. Before that the page stays quiet. */
+    const awake = () => thread.setAttribute("aria-live", "polite");
     /** Show the three dots, then the text, then whatever comes next. */
     const receive = (text, then) => {
       choose([]);
+      waiting = true;
       const dots = el("div", "msg in wait", "...");
       dots.setAttribute("aria-hidden", "true");
       add(dots);
       after(750, () => {
         dots.remove();
+        waiting = false;
         bubble("in", text);
         then?.();
       });
@@ -92,13 +121,18 @@
         ...list.map(([label, fn], i) => {
           const b = el("button", i ? "" : "go", label);
           b.type = "button";
-          b.addEventListener("click", fn);
+          b.addEventListener("click", () => {
+            awake();
+            fn();
+          });
           return b;
         }),
       );
-      if (list.length && (hadFocus || chips.dataset.held)) chips.querySelector("button").focus({ preventScroll: true });
-      if (list.length) delete chips.dataset.held;
-      else if (hadFocus) chips.dataset.held = "1";
+      // Replacing a pressed button drops the focus: hand it to the next one, unless the visitor has moved on.
+      if (hadFocus && !list.length) chips.dataset.held = "1";
+      if (!list.length) return;
+      if (chips.dataset.held && document.activeElement === document.body) chips.querySelector("button").focus({ preventScroll: true });
+      delete chips.dataset.held;
     };
 
     // ---- the profile beside the phone ----
@@ -152,13 +186,27 @@
       choose([
         ["YES", () => say("YES")],
         ["SKIP", () => say("SKIP")],
-        ["Write my own", () => say(review().own)],
+        ["Write my own", suggest],
       ]);
     };
+    /** Puts an example in the text box, ready to change or send. */
+    const suggest = () => {
+      input.value = review().own;
+      input.focus();
+      input.select();
+    };
+    const confirm = () =>
+      choose([
+        ["YES", () => say("YES")],
+        ["NO", () => say("NO")],
+      ]);
     const sendReview = (i) => {
+      const again = step === i && $("rev-now")?.querySelector(".pending");
       step = i;
-      stamp(i ? "Wednesday 10:05 AM" : "Tuesday 2:14 PM");
-      showReview(review());
+      if (!again) {
+        stamp(i ? "Wednesday 10:05 AM" : "Tuesday 2:14 PM");
+        showReview(review());
+      }
       receive(review().prompt, ask);
     };
     const next = () => {
@@ -182,7 +230,8 @@
     };
     const monday = () => {
       stamp("Monday 8:00 AM");
-      receive(trade.week, () => {
+      const week = trade.week.replace(/posted \d+ repl(?:y|ies)/, `posted ${posted} ${posted === 1 ? "reply" : "replies"}`);
+      receive(week, () => {
         state = "idle";
         choose(trade.call ? [["Miss a call", call], again] : [again]);
       });
@@ -196,6 +245,7 @@
     };
     const approve = (text) => {
       state = "idle";
+      posted++;
       receive(review().posted, () => {
         settle(text);
         next();
@@ -203,36 +253,50 @@
     };
     /** What the visitor sent, by button or by typing. */
     const say = (text) => {
+      const answer = readAnswer(text);
+      const before = [...chips.children]; // to put back after an answer that changes nothing
+      const aside = (reply) => receive(reply, () => chips.replaceChildren(...before));
       bubble("out", text);
-      if (state === "review") {
-        const yes = YES.test(text);
-        if (yes) return approve(edit ?? review().draft);
-        if (SKIP.test(text) || (NO.test(text) && !edit)) {
-          state = "idle";
-          return receive(data.skipped, () => {
-            settle(null);
-            next();
-          });
-        }
-        if (NO.test(text)) {
-          edit = null;
-          return receive(review().notThat, ask);
-        }
-        edit = text;
-        return receive(review().readBack.replace("{t}", () => text), () => {
-          choose([
-            ["YES", () => say("YES")],
-            ["NO", () => say("NO")],
-          ]);
+      if (state === "stopped") {
+        // After STOP, only START gets an answer.
+        if (!/^(START|UNSTOP|YES|RESUME)$/.test(text.toUpperCase().replace(/[^A-Z]/g, ""))) return;
+        state = "idle";
+        return receive(data.started, () => {
+          if ($("rev-now")?.querySelector(".pending")) sendReview(step);
+          else next();
         });
       }
-      const had = [...chips.children].map((b) => b);
-      receive(data.idle, () => chips.replaceChildren(...had));
+      if (answer === "stop") {
+        state = "stopped";
+        const closes = new Date(2026, 11, (step ? 9 : 8) + data.graceDays).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+        return receive(data.stopped.replace("{d}", closes), () => choose([["START", () => say("START")], again]));
+      }
+      if (answer === "help") return aside(data.help);
+      if (answer === "autoon" || answer === "autooff") return aside(answer === "autoon" ? data.autoOn : data.autoOff);
+      if (state !== "review") return aside(data.idle);
+      if (answer === "yes") return approve(edit ?? review().draft);
+      if (answer === "skip" || (answer === "no" && !edit)) {
+        state = "idle";
+        return receive(data.skipped, () => {
+          settle(null);
+          next();
+        });
+      }
+      if (answer === "no") {
+        edit = null;
+        return receive(review().notThat, ask);
+      }
+      if (answer === "short") return aside(data.short);
+      edit = text;
+      receive(review().readBack.replace("{t}", () => text), confirm);
     };
 
     const start = (id = document.querySelector("#trades input:checked").value) => {
       (timers ?? []).forEach(clearTimeout);
       timers = [];
+      posted = 0;
+      delete chips.dataset.held;
+      input.value = "";
       trade = data.trades[id];
       $("l-name").textContent = trade.business;
       $("l-rating").textContent = trade.rating;
@@ -241,19 +305,22 @@
       const old = reviewItem(trade.older.full, 5, trade.older.text, "rev");
       old.append(replyBox(trade.older.reply, "reply"));
       items.replaceChildren(old);
+      step = undefined;
       sendReview(0);
     };
 
     $("say").addEventListener("submit", (e) => {
       e.preventDefault();
       const text = input.value.trim();
-      if (!text || (!chips.children.length && state !== "review")) return;
-      if (!chips.children.length) return; // a text is on its way: wait for it
+      if (!text || waiting) return; // a text is on its way: keep what they typed
+      awake();
       input.value = "";
       say(text);
     });
-    $("trades").addEventListener("change", () => start());
-    $("trades").hidden = false;
+    $("trades").addEventListener("change", () => {
+      awake();
+      start();
+    });
     $("compose").hidden = false;
     start();
   }

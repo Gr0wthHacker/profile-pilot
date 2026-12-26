@@ -23,7 +23,7 @@ import {
   startOAuthBinding,
 } from "./session.js";
 import { checkEmailPage, homePage, startPage } from "./site/pages.js";
-import { siteFacts } from "./site/routes.js";
+import { sendSite, siteFacts } from "./site/routes.js";
 import { errorPage, html, page } from "./views.js";
 
 type Body = Record<string, string | undefined>;
@@ -42,19 +42,24 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
   const csrfFor = (a: Account) => csrfToken(ctx, a.id, a.session_version);
   const csrfOk = (a: Account, token: unknown) => checkCsrf(ctx, a.id, a.session_version, token);
 
-  const send = (reply: FastifyReply, body: string, code = 200) => reply.code(code).type("text/html; charset=utf-8").send(body);
+  // Every page here is about one visitor or carries their form token, so nothing in between may keep a copy.
+  const PRIVATE = "private, no-cache";
+  const send = (reply: FastifyReply, body: string, code = 200) => reply.code(code).header("cache-control", PRIVATE).type("text/html; charset=utf-8").send(body);
 
   // ---------- Landing and sign-up ----------
 
   app.get("/", async (req, reply) => {
     if (await current(req)) return reply.redirect("/onboarding");
-    return send(reply, homePage(siteFacts(ctx), formToken(ctx, req, reply)));
+    return sendSite(req, reply, homePage(siteFacts(ctx), formToken(ctx, req, reply)), PRIVATE);
   });
 
   app.get("/start", async (req, reply) => {
     if (await current(req)) return reply.redirect("/onboarding");
-    return send(reply, startPage(siteFacts(ctx), formToken(ctx, req, reply)));
+    return sendSite(req, reply, startPage(siteFacts(ctx), formToken(ctx, req, reply)), PRIVATE);
   });
+
+  // Someone reloading the address after an error on the form.
+  app.get("/signup", async (_req, reply) => reply.redirect("/start"));
 
   /** The sign-up form again, with what went wrong and what they'd typed. */
   const signupPage = (token: string, error: string, values: Body) => startPage(siteFacts(ctx), token, error, values);

@@ -34,7 +34,7 @@ export function sitePage(f: SiteFacts, meta: PageMeta, body: Html): string {
   const header = html`<header class="site-head"><div class="wrap">
 <a class="brand" href="/">${new Html(MARK)}<span>Profile Pilot</span></a>
 <nav class="nav" aria-label="Main">${links.map(([p, l]) => html`<a href="${p}"${here(p)}>${l}</a>`)}</nav>
-<div class="head-end"><a class="signin" href="/login">Sign in</a><a class="btn btn-sm" href="/start"${here("/start")}>Start free trial</a></div>
+<div class="head-end"><a class="signin" href="/login">Sign in</a><a class="btn btn-sm" href="/start"${here("/start")}>Start free<span class="long"> trial</span></a></div>
 <details class="menu"><summary>Menu</summary><nav aria-label="Menu">${links.map(([p, l]) => html`<a href="${p}"${here(p)}>${l}</a>`)}<a href="/login">Sign in</a></nav></details>
 </div></header>`;
   const footer = html`<footer class="site-foot"><div class="wrap">
@@ -49,7 +49,7 @@ export function sitePage(f: SiteFacts, meta: PageMeta, body: Html): string {
 ${meta.noindex ? '<meta name="robots" content="noindex">' : `<link rel="canonical" href="${esc(url)}">`}
 <meta property="og:type" content="website"><meta property="og:site_name" content="Profile Pilot">
 <meta property="og:title" content="${esc(meta.title)}"><meta property="og:description" content="${esc(meta.description)}">
-<meta property="og:url" content="${esc(url)}"><meta property="og:image" content="${esc(f.baseUrl + assetUrl("og.png"))}">
+${meta.noindex ? "" : `<meta property="og:url" content="${esc(url)}">`}<meta property="og:image" content="${esc(f.baseUrl + assetUrl("og.png"))}">
 <meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="Profile Pilot: your Google profile, run by text">
 <meta name="twitter:card" content="summary_large_image"><meta name="theme-color" content="#ffd84a"><meta name="color-scheme" content="light">
 <link rel="icon" href="${assetUrl("favicon.svg")}" type="image/svg+xml"><link rel="apple-touch-icon" href="${assetUrl("apple-touch-icon.png")}">

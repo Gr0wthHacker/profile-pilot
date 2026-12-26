@@ -14,7 +14,7 @@ import { siteFacts } from "../src/web/site/routes.js";
 import { html } from "../src/web/views.js";
 
 const calls = !process.argv.includes("pilot");
-const f = siteFacts({ config: loadConfig({ CALLS_TIER_ENABLED: String(calls) }) } as AppContext);
+const f = siteFacts({ config: loadConfig({ CALLS_TIER_ENABLED: String(calls), PUBLIC_BASE_URL: "https://profilepilot.example" }) } as AppContext);
 
 const docs: Record<string, string> = {
   "/": homePage(f, "preview"),

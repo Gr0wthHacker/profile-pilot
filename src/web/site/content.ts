@@ -2,7 +2,7 @@ import { PLAN_PRICE, PLAN_YEARLY_PRICE } from "../../services/billing.js";
 
 /**
  * Every fact and sample the marketing pages use, in one place. The texts in the demo use the
- * app's own wording (test/site.test.ts compares them with the services), and everything about a
+ * app's own wording (test/site.test.ts checks them against the services), and everything about a
  * business, a customer or a number here is made up and marked as an example on the page.
  */
 
@@ -101,7 +101,7 @@ export const TRADES: Trade[] = [
     older: { full: "Lisa Ford", text: "Tune-up took half an hour and he showed me how to swap the filter.", reply: "Thanks Lisa. Call any time. - Ray" },
     photoNote: "new 3 ton condenser, side yard",
     caption: "New 3-ton condenser, set level on its own pad in the side yard and ready to run.",
-    week: { calls: [34, "up 9"], clicks: [41, "up 6"], directions: [7, "down 2"], reviews: 3, rating: "4.7", total: 118, replies: 3, photos: 2, missed: 5, left: 4 },
+    week: { calls: [34, "up 9"], clicks: [41, "up 6"], directions: [7, "down 2"], reviews: 2, rating: "4.7", total: 118, replies: 2, photos: 1, missed: 5, left: 4 },
     call: { name: "Grace Kim", phone: "(614) 555-0133", summary: "No heat since this morning at 48 Birch Ln, two small kids in the house.", urgent: true, job: "No heat since this morning, 48 Birch Lane", urgency: "Today if you can, we have two little kids" },
   },
   {
@@ -130,7 +130,7 @@ export const TRADES: Trade[] = [
     older: { full: "Omar Diaz", text: "Put in six recessed lights and left no mess.", reply: "Thanks, Omar! Enjoy the new lights. - Andre" },
     photoNote: "200 amp panel swap, all labeled",
     caption: "We swapped in a new 200 amp panel, with every breaker labeled so it's easy to find the right one.",
-    week: { calls: [17, "up 3"], clicks: [22, "up 5"], directions: [2, "same as the week before"], reviews: 1, rating: "4.9", total: 47, replies: 1, photos: 1, missed: 2, left: 1 },
+    week: { calls: [17, "up 3"], clicks: [22, "up 5"], directions: [2, "same as the week before"], reviews: 2, rating: "4.9", total: 47, replies: 2, photos: 1, missed: 2, left: 1 },
     call: { name: "Joan Pratt", phone: "(303) 555-0119", summary: "Half the outlets in the kitchen stopped working at 9 Elm Ct, wants someone this week.", urgent: false, job: "Half the kitchen outlets stopped working, 9 Elm Court", urgency: "Some time this week" },
   },
   {
@@ -159,7 +159,7 @@ export const TRADES: Trade[] = [
     older: { full: "Carol Shaw", text: "Found the leak in ten minutes and fixed it the same day.", reply: "Thank you, Carol! Glad you're dry again. - Kate" },
     photoNote: "finished today, charcoal shingles",
     caption: "Finished today: a full new roof in charcoal shingles, with clean lines right down to the gutters.",
-    week: { calls: [12, "up 4"], clicks: [36, "up 11"], directions: [3, "up 1"], reviews: 1, rating: "4.8", total: 82, replies: 1, photos: 2, missed: 4, left: 3 },
+    week: { calls: [12, "up 4"], clicks: [36, "up 11"], directions: [3, "up 1"], reviews: 2, rating: "4.8", total: 82, replies: 2, photos: 1, missed: 4, left: 3 },
     call: { name: "Pete Nolan", phone: "(918) 555-0164", summary: "Leak over the back bedroom at 230 Hill Rd after last night's storm.", urgent: true, job: "Leak over the back bedroom after the storm, 230 Hill Road", urgency: "It's dripping, so as soon as you can" },
   },
   {
@@ -187,8 +187,8 @@ export const TRADES: Trade[] = [
     },
     older: { full: "Dee Marsh", text: "They saved our sad front yard.", reply: "Thank you, Dee! It was a fun one. - Jo" },
     photoNote: "paver patio and beds, done",
-    caption: "Paver patio and new planting beds, all done. We finished the edges by hand.",
-    week: { calls: [9, "up 2"], clicks: [31, "up 8"], directions: [5, "up 2"], reviews: 2, rating: "4.9", total: 39, replies: 2, photos: 3, missed: 2, left: 2 },
+    caption: "Paver patio and new planting beds, all done and ready to sit out on.",
+    week: { calls: [9, "up 2"], clicks: [31, "up 8"], directions: [5, "up 2"], reviews: 2, rating: "4.9", total: 39, replies: 2, photos: 1, missed: 2, left: 2 },
     call: { name: "Amy Tran", phone: "(971) 555-0142", summary: "Wants a quote for a retaining wall at 77 Cedar Ave, no rush.", urgent: false, job: "Quote for a retaining wall, 77 Cedar Avenue", urgency: "No rush" },
   },
 ];
@@ -203,6 +203,14 @@ export const T = {
   readBack: (who: string, t: string) => `I'll post this as your reply to ${who}: "${t}"\n\nReply YES to post it, NO to keep the original draft, or text a different reply.`,
   notThat: (draft: string) => `OK, I won't post that. Reply YES to post this draft instead: "${draft}"\n\nOr reply SKIP to skip the review, or text a different reply.`,
   photo: (caption: string) => `Posted your photo to Google with this caption: "${caption}"`,
+  short: "Reply YES to post the draft, SKIP to skip, or text the reply you'd like posted.",
+  help: (f: Pick<SiteFacts, "baseUrl" | "supportEmail">) =>
+    `Profile Pilot posts your Google review replies and job photos by text. Reply YES to approve a draft, SKIP to skip it, or text a photo to post it. Account and billing: ${f.baseUrl}/history. Help: ${f.supportEmail}. Reply STOP to cancel.`,
+  autoOn: "Auto-replies are on: 4 and 5 star reviews with no written comment get a short thank-you straight away, and I'll text you what was posted. Everything else still waits for your YES. Text AUTO OFF to stop.",
+  autoOff: "Auto-replies are off. Every review reply will wait for your YES. Text AUTO ON to turn them back on.",
+  /** "{d}" is the closing date. */
+  stopped: "Profile Pilot: you're unsubscribed and won't get more texts. Your account will be cancelled and our access to your Google profile removed on {d}. Changed your mind? Reply START before then.",
+  started: "Profile Pilot: you're back on. Your account stays open and review drafts will come here again. Reply HELP for help, STOP to cancel.",
   idle: "Nothing is waiting on you right now. Text me a job photo and I'll post it to Google, and new review drafts will come here. Reply HELP for more.",
   autoReply: (reply: string, who: string, stars: number) => `Auto-reply: posted "${reply}" on ${who}'s ${stars}-star review (stars only, no comment). Text AUTO OFF to stop auto-replies.`,
   missed: (c: Trade["call"]) => `${c.urgent ? "URGENT. " : ""}Missed call from ${c.name}, ${c.phone}: ${c.summary}\n\nCall back: ${c.phone}`,
@@ -260,7 +268,7 @@ export function faqs(f: SiteFacts): FaqGroup[] {
         {
           id: "q-many",
           q: "I have more than one location. Can you run them all?",
-          a: ["Not on one account. Each account runs one business profile for now."],
+          a: ["Not yet. Each account runs one business profile, and needs its own Google sign-in and mobile number."],
         },
       ],
     },
@@ -274,7 +282,7 @@ export function faqs(f: SiteFacts): FaqGroup[] {
           home: true,
           a: [
             "No reply to a written review goes up until you answer YES. If you text your own wording, we read it back and wait for a YES on that too.",
-            "There's one exception, and it's off unless you turn it on: 4 and 5 star reviews with no written comment can get a short thank-you straight away. We text you what was posted.",
+            "Two things do go up first, and we text you right after. A photo you send is posted with a caption we write. And if you turn on auto-replies, 4 and 5 star reviews with no written comment get a short thank-you.",
           ],
         },
         {
@@ -282,14 +290,14 @@ export function faqs(f: SiteFacts): FaqGroup[] {
           q: "Who writes the replies?",
           home: true,
           a: [
-            "An AI model writes the draft. It reads your last 10 replies on your profile first, so it picks up how you talk and how you sign off. You decide what gets posted.",
-            "It's told never to make up job details, prices, offers or promises, and we strip out links, email addresses and phone numbers before you see the draft.",
+            "An AI model writes the draft. First it reads up to 10 of your latest replies on your profile, to pick up how you talk and how you sign off. You decide what gets posted.",
+            "It's told never to make up job details, prices, offers or promises. We take out links, email addresses and phone numbers before you see the draft.",
           ],
         },
         {
           id: "q-bad",
           q: "What about a bad review?",
-          a: ["Reviews with 1 to 3 stars always wait for you, with no exceptions. The draft stays calm, doesn't argue and doesn't admit fault, and invites the customer to call you. You can post it, change it, or skip it."],
+          a: ["It waits for you, like every written review. The AI is told to stay calm, not argue, not admit fault, and ask the customer to get in touch. You can post the draft, write your own, or skip it."],
         },
         {
           id: "q-ignore",
@@ -301,12 +309,12 @@ export function faqs(f: SiteFacts): FaqGroup[] {
           id: "q-late",
           q: "Will you text me at 2 in the morning?",
           home: true,
-          a: ["Not about reviews. Drafts are texted between 8 AM and 9 PM your time. One that comes in at night waits for the morning, and the clock on it starts then."],
+          a: [`Not with a draft. Those come between 8 AM and 9 PM your time. A review that arrives at night waits for the morning, and the ${f.approvalHours} hours start then.`, `A few texts do come when they happen: ${f.calls ? "a missed call, " : ""}an auto-reply you turned on, a customer changing a review you've just answered by text, or a problem with your account.`],
         },
         {
           id: "q-reject",
-          q: "Can Google turn a reply down?",
-          a: ["Yes. Google checks replies before they show. We watch for about a day after posting, and if yours is turned down we text you and ask for new wording."],
+          q: "Can Google reject a reply?",
+          a: ["It can. We watch for about a day after posting, and if yours is rejected we text you and ask for new wording."],
         },
         {
           id: "q-old",
@@ -322,14 +330,14 @@ export function faqs(f: SiteFacts): FaqGroup[] {
     },
     {
       id: "q-photos",
-      title: "Job photos and the Monday text",
+      title: "Job photos and the Monday report",
       items: [
         {
           id: "q-photo",
           q: "What happens when I text a photo?",
           a: [
             "It goes into your profile's photos and up as a post with a Call button, with a short caption written from the picture and whatever you said about it. You get the caption back by text, and a link to the post when Google gives us one.",
-            "The photo goes up without waiting for a YES, because sending it is the yes. So only text pictures you're happy to have in public.",
+            "The photo goes up without waiting for a YES, because sending it is the yes. So only text pictures you're happy to have in public. If a caption isn't right, you can change the post in Google.",
           ],
         },
         {
@@ -339,8 +347,8 @@ export function faqs(f: SiteFacts): FaqGroup[] {
         },
         {
           id: "q-monday",
-          q: "What's in the Monday text?",
-          a: ["How many people tapped Call on your listing, clicked through to your website and asked for directions, each compared with the week before, plus new reviews and your rating. Google's numbers run a few days behind, so each report covers the seven days up to the Wednesday before."],
+          q: "What's in the Monday report?",
+          a: ["How many people tapped Call on your profile, clicked through to your website and asked for directions, each compared with the week before, plus new reviews and your rating. Google's numbers run a few days behind, so each report covers the seven days up to the Wednesday before."],
         },
       ],
     },
@@ -354,22 +362,22 @@ export function faqs(f: SiteFacts): FaqGroup[] {
                 id: "q-number",
                 q: "Do I have to change my phone number?",
                 home: true,
-                a: ["No. Customers keep calling the number they have. You dial a short code once, and calls you don't answer go to your Profile Pilot line instead of your voicemail."],
+                a: ["No. Customers keep calling the number they have. You dial one to three short codes, once. After that, calls you miss go to your Profile Pilot line instead of your voicemail."],
               },
               {
                 id: "q-caller",
                 q: "What does the caller hear?",
-                a: ["A short greeting with your business name that says the call is recorded, then three questions: their name, what they need done and where, and how urgent it is. We never text or call them back. That's yours to do."],
+                a: ["A computer voice gives your business name, says the call is recorded and asks three things: their name, what they need done and where, and how urgent it is. It ends by saying you'll get back to them soon. We never text or call them, so that part is yours."],
               },
               {
                 id: "q-carrier",
                 q: "Does it work with my phone company?",
-                a: ["AT&T, T-Mobile, Verizon and the brands that run on them can forward missed calls, and the setup page shows the code for yours. Boost and Xfinity support it less well, so run the test call. If it doesn't get through, stay on Pilot or move back to it."],
+                a: ["AT&T, T-Mobile, Verizon and the brands that run on them can forward missed calls, and your setup page shows the codes for yours. On Verizon and the brands that use its network, calls while your phone is off or has no signal still go to your carrier's voicemail. Boost and Xfinity don't always forward missed calls, so run the test call during your trial."],
               },
               {
                 id: "q-recordings",
                 q: "How long are recordings kept?",
-                a: [`${f.callRetentionDays} days, then the recording, the transcript and what the caller said are deleted. We keep only that a call came in, from which number and when.`],
+                a: [`${f.callRetentionDays} days. Then we delete the recording, the words and the caller's name. We keep the number, the time and how urgent it was. The emails we sent you stay in your inbox.`],
               },
             ],
           },
@@ -383,21 +391,22 @@ export function faqs(f: SiteFacts): FaqGroup[] {
           id: "q-cost",
           q: "What does it cost?",
           a: [
-            `Pilot is ${money(PRICE.pilot)} a month${yearly}.${f.calls ? ` Pilot + Calls is ${money(PRICE.calls)} a month${f.callsYearly ? ` or ${money(YEARLY.calls)} a year` : ""}.` : ""} The first ${f.trialDays} days are free. Your phone company's normal message rates apply.`,
+            `Pilot is ${money(PRICE.pilot)} a month${yearly}.${f.calls ? ` Pilot + Calls is ${money(PRICE.calls)} a month${f.callsYearly ? ` or ${money(YEARLY.calls)} a year` : ""}.` : ""} The first ${f.trialDays} days are free. After that your plan renews until you cancel. Your phone company's normal message rates apply.`,
           ],
         },
         {
           id: "q-card",
           q: "Why do you need a card for a free trial?",
           home: true,
-          a: [`It lets the service carry on without a gap if you like it, and it stops anyone signing up a phone that isn't theirs for a joke. You aren't charged for the first ${f.trialDays} days, and we text you two days before the trial ends with the date and the price.`],
+          a: [`It lets the service carry on without a gap if you like it, and it stops anyone signing up a phone that isn't theirs for a joke. You aren't charged for the first ${f.trialDays} days. The trial starts when you add the card, so finish setting up soon after. Once you're set up, we text you two days before it ends with the date and the price.`],
         },
         {
           id: "q-cancel",
           q: "How do I cancel?",
           home: true,
           a: [
-            `Text CANCEL or STOP, or use the cancel button on the website. By text, everything stops at once and the account closes ${f.stopGraceDays} days later, in case you change your mind: text START before then and it stays open. On the website it closes straight away.`,
+            `Text CANCEL or STOP, or use the cancel button on the website. By text, we stop texting and posting at once. The account closes ${f.stopGraceDays} days later, or just before your trial ends if that's sooner. Text START before then to keep it.`,
+            `On the website it closes right away. If your plan renews within the next ${f.stopGraceDays} days, cancel there, so the renewal isn't charged.`,
             "Replies and photos already on Google stay there. They're yours.",
           ],
         },
@@ -405,13 +414,14 @@ export function faqs(f: SiteFacts): FaqGroup[] {
           id: "q-data",
           q: "What happens to my data?",
           a: [
-            `Review text and reviewer names are deleted after ${f.retentionDays} days. When you leave, we give up our access to your Google profile and delete your stored photos, review text and drafts. Your Google sign-in is stored encrypted, and we don't sell your data.`,
+            `We delete our copy of each review after ${f.retentionDays} days. When you leave, we remove our access to your Google profile and delete your stored photos, review text and drafts. Your Google sign-in is stored encrypted, and we don't sell your data.`,
+            "After you leave we keep your name, contact details and the record of your permissions, plus a scrambled record that you've had a trial.",
           ],
         },
         {
           id: "q-trial-twice",
           q: "Can I have a second trial?",
-          a: ["One trial per person and per business. If you come back later you can start again on a paid plan."],
+          a: ["No. It's one trial per person and business."],
         },
       ],
     },

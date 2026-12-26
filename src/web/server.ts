@@ -20,7 +20,7 @@ export const READY_MAX_QUEUE_LAG_S = 15 * 60;
 
 export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
   // Trust only as many proxies as actually sit in front of us, so a client can't spoof its IP (used for rate limits and consent records).
-  const app = Fastify({ logger: false, trustProxy: (_addr: string, hop: number) => hop < ctx.config.TRUST_PROXY_HOPS, bodyLimit: 1024 * 1024 });
+  const app = Fastify({ logger: false, trustProxy: (_addr: string, hop: number) => hop < ctx.config.TRUST_PROXY_HOPS, bodyLimit: 1024 * 1024, routerOptions: { ignoreTrailingSlash: true } });
 
   // Keep the raw body: Telnyx and Stripe sign the exact bytes.
   app.addContentTypeParser("application/json", { parseAs: "string" }, (req, body, done) => {
@@ -40,7 +40,7 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
     reply.header("x-frame-options", "DENY");
     reply.header("x-content-type-options", "nosniff");
     reply.header("referrer-policy", "same-origin");
-    reply.header("content-security-policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'");
+    reply.header("content-security-policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'");
     if (ctx.config.PUBLIC_BASE_URL.startsWith("https://")) reply.header("strict-transport-security", "max-age=31536000");
   });
 

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { brotliCompressSync, gzipSync } from "node:zlib";
+import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 import { SCENES, sceneSvg } from "./scenes.js";
 
 /**
@@ -64,4 +64,18 @@ export function assetUrl(name: string): string {
   const a = siteAssets().get(name);
   if (!a) throw new Error(`Unknown site file: ${name}`);
   return `/site/${name}?v=${a.hash}`;
+}
+
+/** Picks brotli or gzip when the browser takes it. */
+export function encodingFor(accept: unknown): "br" | "gzip" | null {
+  const a = String(accept ?? "");
+  return /\bbr\b/.test(a) ? "br" : /\bgzip\b/.test(a) ? "gzip" : null;
+}
+
+/** A page's HTML, compressed for this browser. For pages that don't repeat back anything the visitor typed. */
+export function compressHtml(accept: unknown, html: string): { body: string | Buffer; encoding: string | null } {
+  const encoding = encodingFor(accept);
+  if (encoding === "br") return { body: brotliCompressSync(html, { params: { [constants.BROTLI_PARAM_QUALITY]: 5 } }), encoding };
+  if (encoding === "gzip") return { body: gzipSync(html), encoding };
+  return { body: html, encoding };
 }

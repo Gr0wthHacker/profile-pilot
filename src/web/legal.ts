@@ -17,11 +17,11 @@ export function termsPage(f: SiteFacts): Html {
   return html`<h1>Terms of service</h1>
 <h2>The service</h2>
 <p>Profile Pilot helps run your Google Business Profile by text: it drafts replies to new reviews for you to approve, posts job photos you text in, and sends a Monday summary. It is an independent service and is not affiliated with or endorsed by Google.</p>
-${f.calls ? html`<p>On Pilot + Calls, calls you forward to your Profile Pilot number are answered with a recorded greeting. Callers are told the call is recorded and asked for their name, the job and how urgent it is, and we send you their answers by text and email. We don't contact your callers.</p>` : ""}
+${f.calls ? html`<p>On Pilot + Calls, calls you forward to your Profile Pilot number are answered by a computer voice. Callers are told the call is recorded and asked for their name, the job and how urgent it is, and we send you their answers by text and email. We don't contact your callers.</p>` : ""}
 <h2>Your approval</h2>
 <p>We post a review reply only after you approve it by text, unless you turn on auto-replies. With auto-replies on, 4 and 5 star reviews that have no written comment get a short thank-you without waiting for you. You can turn them off by texting AUTO OFF. A photo you text us is posted to your profile as you asked. After each post or reply we text you to confirm what changed.</p>
 <h2>Billing</h2>
-<p>Pilot is ${price("pilot", f.pilotYearly)}${f.calls ? `, and Pilot + Calls is ${price("calls", f.callsYearly)},` : ""} after a ${f.trialDays}-day free trial. A card is needed to start the trial, and each person and business gets one trial. You can cancel any time by texting STOP or CANCEL, or on the web.</p>
+<p>Pilot is ${price("pilot", f.pilotYearly)}${f.calls ? `, and Pilot + Calls is ${price("calls", f.callsYearly)},` : ""} after a ${f.trialDays}-day free trial. A card is needed to start the trial, and each person and business gets one trial. Plans renew until you cancel. You can cancel any time by texting STOP or CANCEL, which closes the account ${f.stopGraceDays} days later (or just before a trial ends, if that's sooner), or on the web, which closes it right away.</p>
 <h2>Text messages</h2>
 <p>Program: Profile Pilot account alerts. We text the mobile number you signed up with about your own account: review drafts, photo confirmations, ${f.calls ? "missed-call alerts, " : ""}billing notices and a weekly summary. Message frequency varies. Message and data rates may apply. Reply HELP for help or STOP to cancel; texting STOP also cancels your account. Carriers are not liable for delayed or undelivered messages. Help: <a href="mailto:${f.supportEmail}">${f.supportEmail}</a>.</p>
 <h2>Leaving</h2>
@@ -31,17 +31,17 @@ ${f.calls ? html`<p>On Pilot + Calls, calls you forward to your Profile Pilot nu
 export function privacyPage(f: SiteFacts): Html {
   return html`<h1>Privacy policy</h1>
 <h2>What we keep</h2>
-<p>Your name, business name, mobile number, email, time zone, a record of the permissions you gave, a log of the texts between us, the job photos you text us, and the reply drafts we wrote for you. Your Google access tokens are stored encrypted.</p>
+<p>Your name, business name, mobile number, email, time zone, a record of the permissions you gave and the internet address you gave them from, your Google account's email address, a log of the texts between us, the job photos you text us, and the reply drafts we wrote for you. Your Google access tokens are stored encrypted.</p>
 <h2>Google data</h2>
-<p>Review text, reviewer names and profile metrics we read from Google are deleted after ${f.retentionDays} days. We don't sell or share them, and we use them only to provide the service to you.</p>
+<p>Our copies of reviews and profile metrics, and the texts that quoted them, are deleted after ${f.retentionDays} days. Replies we drafted stay until you close your account and can include a reviewer's first name. We don't sell any of it. We pass it only to the providers listed below, to run the service for you.</p>
 ${
   f.calls
     ? html`<h2>Missed calls</h2>
-<p>On Pilot + Calls we record what callers say after the greeting and turn it into text. The recording, the transcript, the caller's name and the details of the job are deleted after ${f.callRetentionDays} days. We keep that a call came in, from which number and when.</p>`
+<p>On Pilot + Calls we record what callers say after the greeting and turn it into text. The recording, the transcript, the caller's name and the details of the job are deleted after ${f.callRetentionDays} days. We keep that a call came in, from which number, when, and how urgent it sounded.</p>`
     : ""
 }
 <h2>Who we share with</h2>
-<p>Only the providers that run the service: text messages${f.calls ? " and phone calls" : ""} (Telnyx), email (Postmark), payments (Stripe), photo${f.calls ? " and recording" : ""} storage, ${f.calls ? "speech to text (Deepgram), " : ""}and an AI model that writes drafts${f.calls ? ", captions and call summaries" : " and captions"}. Mobile numbers and text opt-in data are never shared with third parties for their marketing.</p>
+<p>Only the providers that run the service: text messages${f.calls ? " and phone calls" : ""} (Telnyx), email (Postmark), payments (Stripe), photo${f.calls ? " and recording" : ""} storage, ${f.calls ? "speech to text (Deepgram), " : ""}our hosting company, and an AI model (Anthropic) that reads reviews, your past replies and your photos to write drafts${f.calls ? ", captions and call summaries" : " and captions"}. Mobile numbers and text opt-in data are never shared with third parties for their marketing.</p>
 <h2>Your choices</h2>
-<p>Text STOP or cancel on the web to close your account; we then delete your stored profile data. Questions: <a href="mailto:${f.supportEmail}">${f.supportEmail}</a>.</p>`;
+<p>Text STOP or cancel on the web to close your account; we then delete your stored profile data. We keep your name, business name, mobile number, email and the record of your permissions, and a scrambled record that you've had a free trial. Questions: <a href="mailto:${f.supportEmail}">${f.supportEmail}</a>.</p>`;
 }

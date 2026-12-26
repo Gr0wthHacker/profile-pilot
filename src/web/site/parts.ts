@@ -18,6 +18,10 @@ export const tick = html`<svg class="tick" viewBox="0 0 20 20" aria-hidden="true
 export const scene = (t: Pick<Trade, "scene" | "sceneAlt">): Html =>
   html`<img src="${assetUrl(`job-${t.scene}.svg`)}" alt="Example job photo: ${t.sceneAlt}" width="640" height="480" loading="lazy" decoding="async">`;
 
+const cross = html`<svg class="tick" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/></svg>`;
+
+export const crosses = (items: string[]): Html => html`<ul class="ticks">${items.map((i) => html`<li>${cross}<span>${i}</span></li>`)}</ul>`;
+
 export const list = (items: Array<Html | string>): Html => html`<ul class="ticks">${items.map((i) => html`<li>${tick}<span>${i}</span></li>`)}</ul>`;
 
 export const msg = (from: "in" | "out", body: Html | string): Html => html`<div class="msg ${from}"><span class="sr">${from === "in" ? "Profile Pilot: " : "You: "}</span>${body}</div>`;
@@ -26,7 +30,7 @@ export const msg = (from: "in" | "out", body: Html | string): Html => html`<div 
 export function phone(t: Trade): Html {
   return html`<div class="phone" id="phone">
 <div class="phone-top"><span class="avatar" aria-hidden="true">P</span><span><strong>Profile Pilot</strong><small>Text message</small></span></div>
-<div class="thread" id="thread" role="log" aria-label="Example text conversation" tabindex="0">
+<div class="thread" id="thread" role="log" aria-live="off" aria-label="Example text conversation" tabindex="0">
 <p class="stamp">Tuesday 2:14 PM</p>
 ${msg("in", T.review(t.first.stars, t.first.who, t.first.text, t.first.draft))}
 ${msg("out", "YES")}
@@ -42,7 +46,7 @@ const earlier = (o: Trade["older"]): Html =>
   html`<article class="rev"><p class="who">${o.full} ${stars(5)}</p><p>${o.text}</p><div class="reply"><p class="who">Reply from the owner</p><p>${o.reply}</p></div></article>`;
 
 export function listing(t: Trade): Html {
-  return html`<section class="listing" id="listing" aria-label="What customers see on the example profile">
+  return html`<section class="listing" id="listing" aria-label="What customers see on the example profile" tabindex="0">
 <p class="listing-tag">On your Google profile</p>
 <h2 id="l-name">${t.business}</h2>
 <p class="rate"><strong id="l-rating">${t.week.rating}</strong> ${stars(5)} <span id="l-total">${t.week.total} reviews</span></p>
@@ -51,7 +55,7 @@ export function listing(t: Trade): Html {
 }
 
 /** Everything the demo script needs, with the app's wording already filled in. "{t}" marks the visitor's own text. */
-export function demoData(trades: Trade[], calls: boolean): Html {
+export function demoData(trades: Trade[], f: SiteFacts): Html {
   const review = (r: Trade["first"]) => ({
     who: r.who,
     full: r.full,
@@ -67,6 +71,13 @@ export function demoData(trades: Trade[], calls: boolean): Html {
   const data = {
     skipped: T.skipped,
     idle: T.idle,
+    short: T.short,
+    help: T.help(f),
+    autoOn: T.autoOn,
+    autoOff: T.autoOff,
+    stopped: T.stopped,
+    started: T.started,
+    graceDays: f.stopGraceDays,
     trades: Object.fromEntries(
       trades.map((t) => [
         t.id,
@@ -77,8 +88,8 @@ export function demoData(trades: Trade[], calls: boolean): Html {
           older: t.older,
           reviews: [review(t.first), review(t.second)],
           photo: { src: assetUrl(`job-${t.scene}.svg`), alt: `Example job photo: ${t.sceneAlt}`, note: t.photoNote, caption: t.caption, posted: T.photo(t.caption) },
-          week: T.week(t.week, calls),
-          call: calls ? T.missed(t.call) : null,
+          week: T.week(t.week, f.calls),
+          ...(f.calls ? { call: T.missed(t.call) } : {}),
         },
       ]),
     ),
@@ -106,7 +117,7 @@ export function planCard(f: SiteFacts, plan: "pilot" | "calls"): Html {
   const lines: string[] =
     plan === "pilot"
       ? ["Review replies, posted on your YES", "Drafts in your own voice", "Job photos posted with a caption", "Monday report by text and email", "Email copy of every text we send you"]
-      : ["Everything in Pilot", "Your own missed-call line", "Callers answer three short questions", "Name, job and urgency texted to you", "Missed calls listed in your Monday report"];
+      : ["Everything in Pilot", "Your own line for missed calls", "Callers answer three short questions", "Name, job and address texted to you", "Missed calls counted in your Monday report"];
   const month = `$${PRICE[plan]}`;
   const year = `$${YEARLY[plan]}`;
   return html`<article class="invoice ${plan}">
@@ -121,7 +132,7 @@ ${!yearly && anyYearly(f) ? html`<p class="only y">This plan is billed monthly o
 }
 
 export function plans(f: SiteFacts): Html {
-  return html`<div class="plans">${termSwitch(f)}<div class="invoices${f.calls ? "" : " one"}">${planCard(f, "pilot")}${f.calls ? planCard(f, "calls") : ""}</div></div>`;
+  return html`<div class="plans"><h2 class="sr">Plans</h2>${termSwitch(f)}<div class="invoices${f.calls ? "" : " one"}">${planCard(f, "pilot")}${f.calls ? planCard(f, "calls") : ""}</div>${f.calls || anyYearly(f) ? html`<p class="center pick">You choose your plan after you sign up.</p>` : ""}</div>`;
 }
 
 // ---------- Sign-up ----------
@@ -129,16 +140,20 @@ export function plans(f: SiteFacts): Html {
 export type FormValues = Record<string, string | undefined>;
 
 export function signupForm(token: string, error?: string, values: FormValues = {}): Html {
-  return html`<form class="ticket" method="post" action="/signup" id="signup">
+  // The messages come from validation in services/signup.ts; tie each to the box it's about.
+  const bad = !error ? null : /mobile number/i.test(error) ? "mobile" : /email/i.test(error) ? "email" : /your name/i.test(error) ? "owner_name" : null;
+  const flag = (name: string, hint = ""): Html =>
+    bad === name ? html` aria-invalid="true" aria-describedby="${`form-error ${hint}`.trim()}" autofocus` : hint ? html` aria-describedby="${hint}"` : html``;
+  return html`<form class="ticket" method="post" action="/signup#signup" id="signup">
 <input type="hidden" name="form_token" value="${token}">
 <input type="hidden" name="timezone" id="tz">
-${error ? html`<p class="error" role="alert">${error}</p>` : ""}
-<div class="field"><label for="owner_name">Your name</label><input id="owner_name" name="owner_name" type="text" autocomplete="name" required value="${values.owner_name ?? ""}"></div>
-<div class="field"><label for="business_name">Business name</label><input id="business_name" name="business_name" type="text" autocomplete="organization" value="${values.business_name ?? ""}"></div>
-<div class="field"><label for="mobile">Mobile number</label><input id="mobile" name="mobile" type="tel" inputmode="tel" autocomplete="tel" required aria-describedby="mobile-h" value="${values.mobile ?? ""}"><small id="mobile-h">US numbers only. This is the phone we text.</small></div>
-<div class="field"><label for="email">Email</label><input id="email" name="email" type="email" autocomplete="email" required aria-describedby="email-h" value="${values.email ?? ""}"><small id="email-h">Your setup link goes here, and so does a copy of every text.</small></div>
+${error ? html`<p class="error" role="alert" id="form-error">${error}</p>` : ""}
+<div class="field"><label for="owner_name">Your name</label><input id="owner_name" name="owner_name" type="text" autocomplete="name" required${flag("owner_name")} value="${values.owner_name ?? ""}"></div>
+<div class="field"><label for="business_name">Business name (optional)</label><input id="business_name" name="business_name" type="text" autocomplete="organization" value="${values.business_name ?? ""}"></div>
+<div class="field"><label for="mobile">Mobile number</label><input id="mobile" name="mobile" type="tel" inputmode="tel" autocomplete="tel" required${flag("mobile", "mobile-h")} value="${values.mobile ?? ""}"><small id="mobile-h">US numbers only. This is the phone we text.</small></div>
+<div class="field"><label for="email">Email</label><input id="email" name="email" type="email" autocomplete="email" required${flag("email", "email-h")} value="${values.email ?? ""}"><small id="email-h">Your setup link goes here, and so does a copy of every text.</small></div>
 <button class="btn" type="submit">Start free trial</button>
-<p class="fine">You add a card on a later step. Cancel any time by texting CANCEL.</p>
+<p class="fine">You add a card on a later step. Cancel any time by text or on the website.</p>
 <p class="fine">${SIGNUP_SMS_DISCLOSURE} See our <a href="/terms">Terms</a> and <a href="/privacy">Privacy Policy</a>.</p>
 </form>`;
 }
