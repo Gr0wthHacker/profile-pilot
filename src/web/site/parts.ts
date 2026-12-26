@@ -38,12 +38,15 @@ ${msg("in", T.posted(t.first.who))}
 </div></div>`;
 }
 
+const earlier = (o: Trade["older"]): Html =>
+  html`<article class="rev"><p class="who">${o.full} ${stars(5)}</p><p>${o.text}</p><div class="reply"><p class="who">Reply from the owner</p><p>${o.reply}</p></div></article>`;
+
 export function listing(t: Trade): Html {
   return html`<section class="listing" id="listing" aria-label="What customers see on the example profile">
 <p class="listing-tag">On your Google profile</p>
 <h2 id="l-name">${t.business}</h2>
 <p class="rate"><strong id="l-rating">${t.week.rating}</strong> ${stars(5)} <span id="l-total">${t.week.total} reviews</span></p>
-<div id="l-items"><article class="rev"><p class="who">${t.first.full} ${stars(t.first.stars)}</p><p>${t.first.text}</p><div class="reply"><p class="who">Reply from the owner</p><p>${t.first.draft}</p></div></article></div>
+<div id="l-items"><article class="rev"><p class="who">${t.first.full} ${stars(t.first.stars)}</p><p>${t.first.text}</p><div class="reply"><p class="who">Reply from the owner</p><p>${t.first.draft}</p></div></article>${earlier(t.older)}</div>
 </section>`;
 }
 
@@ -71,6 +74,7 @@ export function demoData(trades: Trade[], calls: boolean): Html {
           business: t.business,
           rating: t.week.rating,
           total: t.week.total,
+          older: t.older,
           reviews: [review(t.first), review(t.second)],
           photo: { src: assetUrl(`job-${t.scene}.svg`), alt: `Example job photo: ${t.sceneAlt}`, note: t.photoNote, caption: t.caption, posted: T.photo(t.caption) },
           week: T.week(t.week, calls),

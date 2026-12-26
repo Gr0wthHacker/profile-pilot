@@ -37,6 +37,8 @@ export type Trade = {
   sceneAlt: string;
   first: { who: string; full: string; stars: number; text: string; draft: string; own: string };
   second: { who: string; full: string; stars: number; text: string; draft: string; own: string };
+  /** An earlier review, already answered, so the example profile isn't empty. */
+  older: { full: string; text: string; reply: string };
   photoNote: string;
   caption: string;
   week: { calls: [number, string]; clicks: [number, string]; directions: [number, string]; reviews: number; rating: string; total: number; replies: number; photos: number; missed: number; left: number };
@@ -67,6 +69,7 @@ export const TRADES: Trade[] = [
       draft: "Dana, thank you for the honest feedback. I'd like to hear more about the wait. Please give us a call. - Maria",
       own: "Thanks Dana, sorry about the wait. We've changed how we schedule Sunday calls.",
     },
+    older: { full: "Beth Marsh", text: "Kind, quick, and cleaned up after. Our dogs loved Maria too.", reply: "Thank you so much, Beth! It was a pleasure meeting you and the dogs. - Maria" },
     photoNote: "new tankless heater in a garage",
     caption: "We put in a new tankless water heater on this garage wall, with fresh copper lines down to the shutoffs.",
     week: { calls: [21, "up 7"], clicks: [28, "same as the week before"], directions: [4, "up 1"], reviews: 2, rating: "4.8", total: 64, replies: 2, photos: 1, missed: 3, left: 2 },
@@ -95,6 +98,7 @@ export const TRADES: Trade[] = [
       draft: "Tom, thanks for telling us. I'd like to go over the quote with you line by line. Give us a call when it suits you. - Ray",
       own: "Tom, that's fair to ask about. Call me and I'll walk you through every line of it.",
     },
+    older: { full: "Lisa Ford", text: "Tune-up took half an hour and he showed me how to swap the filter.", reply: "Thanks Lisa. Call any time. - Ray" },
     photoNote: "new 3 ton condenser, side yard",
     caption: "New 3-ton condenser, set level on its own pad in the side yard and ready to run.",
     week: { calls: [34, "up 9"], clicks: [41, "up 6"], directions: [7, "down 2"], reviews: 3, rating: "4.7", total: 118, replies: 3, photos: 2, missed: 5, left: 4 },
@@ -123,6 +127,7 @@ export const TRADES: Trade[] = [
       draft: "Marcus, thanks for the feedback. I'd be glad to talk through how the two visits went. Please give us a call. - Andre",
       own: "Fair point, Marcus. The part was on back order, and I should have told you sooner.",
     },
+    older: { full: "Omar Diaz", text: "Put in six recessed lights and left no mess.", reply: "Thanks, Omar! Enjoy the new lights. - Andre" },
     photoNote: "200 amp panel swap, all labeled",
     caption: "We swapped in a new 200 amp panel, with every breaker labeled so it's easy to find the right one.",
     week: { calls: [17, "up 3"], clicks: [22, "up 5"], directions: [2, "same as the week before"], reviews: 1, rating: "4.9", total: 47, replies: 1, photos: 1, missed: 2, left: 1 },
@@ -151,6 +156,7 @@ export const TRADES: Trade[] = [
       draft: "Rosa, thank you, and I appreciate you being straight with us. I'd like to hear more about the early start. Please give us a call. - Kate",
       own: "Rosa, you're right about the early start. We'll check with neighbors on timing next time.",
     },
+    older: { full: "Carol Shaw", text: "Found the leak in ten minutes and fixed it the same day.", reply: "Thank you, Carol! Glad you're dry again. - Kate" },
     photoNote: "finished today, charcoal shingles",
     caption: "Finished today: a full new roof in charcoal shingles, with clean lines right down to the gutters.",
     week: { calls: [12, "up 4"], clicks: [36, "up 11"], directions: [3, "up 1"], reviews: 1, rating: "4.8", total: 82, replies: 1, photos: 2, missed: 4, left: 3 },
@@ -179,6 +185,7 @@ export const TRADES: Trade[] = [
       draft: "Greg, thanks for letting us know. I'd like to put that right. Please give us a call. - Jo",
       own: "Thanks Greg. We'll come by and wash that walkway down.",
     },
+    older: { full: "Dee Marsh", text: "They saved our sad front yard.", reply: "Thank you, Dee! It was a fun one. - Jo" },
     photoNote: "paver patio and beds, done",
     caption: "Paver patio and new planting beds, all done. We finished the edges by hand.",
     week: { calls: [9, "up 2"], clicks: [31, "up 8"], directions: [5, "up 2"], reviews: 2, rating: "4.9", total: 39, replies: 2, photos: 3, missed: 2, left: 2 },
@@ -383,7 +390,7 @@ export function faqs(f: SiteFacts): FaqGroup[] {
           id: "q-card",
           q: "Why do you need a card for a free trial?",
           home: true,
-          a: [`It lets the service carry on without a gap if you like it, and it keeps people from having us text strangers' phones. You aren't charged for the first ${f.trialDays} days, and we text you two days before the trial ends with the date and the price.`],
+          a: [`It lets the service carry on without a gap if you like it, and it stops anyone signing up a phone that isn't theirs for a joke. You aren't charged for the first ${f.trialDays} days, and we text you two days before the trial ends with the date and the price.`],
         },
         {
           id: "q-cancel",

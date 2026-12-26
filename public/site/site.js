@@ -108,13 +108,23 @@
       [...s.children].forEach((c, i) => c.setAttribute("class", i < n ? "on" : ""));
       return s;
     };
+    const reviewItem = (full, n, text, cls) => {
+      const a = el("article", cls);
+      const who = el("p", "who", `${full} `);
+      who.append(starRow(n));
+      a.append(who, el("p", "", text));
+      return a;
+    };
+    const replyBox = (text, cls) => {
+      const box = el("div", cls);
+      box.append(el("p", "who", "Reply from the owner"), el("p", "", text));
+      return box;
+    };
     const showReview = (r) => {
-      const a = el("article", "rev fresh");
-      a.id = "rev-now";
-      const who = el("p", "who", `${r.full} `);
-      who.append(starRow(r.stars));
-      a.append(who, el("p", "", r.text), el("p", "pending", "No reply yet"));
+      const a = reviewItem(r.full, r.stars, r.text, "rev fresh");
+      a.append(el("p", "pending", "No reply yet"));
       $("rev-now")?.removeAttribute("id");
+      a.id = "rev-now";
       items.prepend(a);
       items.parentElement.scrollTop = 0;
     };
@@ -122,9 +132,7 @@
       const a = $("rev-now");
       a.querySelector(".pending")?.remove();
       if (!reply) return;
-      const box = el("div", "reply fresh");
-      box.append(el("p", "who", "Reply from the owner"), el("p", "", reply));
-      a.append(box);
+      a.append(replyBox(reply, "reply fresh"));
       items.parentElement.scrollTop = 0;
     };
     const showPost = (p) => {
@@ -230,7 +238,9 @@
       $("l-rating").textContent = trade.rating;
       $("l-total").textContent = `${trade.total} reviews`;
       thread.replaceChildren();
-      items.replaceChildren();
+      const old = reviewItem(trade.older.full, 5, trade.older.text, "rev");
+      old.append(replyBox(trade.older.reply, "reply"));
+      items.replaceChildren(old);
       sendReview(0);
     };
 

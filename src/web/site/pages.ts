@@ -42,7 +42,7 @@ ${TRADES.map((t, i) => html`<input type="radio" name="trade" id="trade-${t.id}" 
 
 <section class="band white" id="reviews"><div class="wrap split">
 <div><h2>Every review gets an answer, and you say what it is.</h2>
-<p>We write a reply in your voice and text it to you, usually while the customer still remembers your name. One word posts it.</p>
+<p>When a review comes in, we write a reply in your voice and text it to you. One word posts it.</p>
 ${list([
   html`<strong>YES</strong> posts it. <strong>SKIP</strong> drops it.`,
   "Text your own words instead and we read them back before anything goes up.",
@@ -59,7 +59,7 @@ ${list([
 </div></div></section>
 
 <section class="band tape" id="photos"><div class="wrap split flip">
-<div><h2>Text a job photo. It's on your profile before you're back in the truck.</h2>
+<div><h2>Text a job photo and we put it on your profile.</h2>
 <p>Snap it, send it, say a few words if you like. It goes into your profile's photos and up as a post with a Call button.</p>
 ${list([
   "We write a short caption from the picture and what you told us.",
@@ -72,7 +72,7 @@ ${list([
 </div></section>
 
 <section class="band canary" id="monday"><div class="wrap split">
-<div><h2>Monday at 8, you know if the phone's been ringing.</h2>
+<div><h2>Monday at ${f.summaryHour}, you know how last week went.</h2>
 <p>One text with what your Google listing did for you last week. No charts and no login, and a copy goes to your email.</p>
 ${list([
   "People who tapped Call, clicked to your website or asked for directions.",
@@ -156,7 +156,7 @@ ${faqItems(homeFaqs)}
 </div></section>
 
 <section class="band canary" id="start"><div class="wrap split form-split">
-<div><h2>Let the next review answer itself. Almost.</h2>
+<div><h2>Start with your next review.</h2>
 <p>Fill this in and we email you a link to finish setting up. You see a sample reply in your own voice before your first real one.</p>
 ${list([`Free for ${f.trialDays} days`, "We text you two days before the trial ends", "Text CANCEL and you're out"])}
 </div>
@@ -208,7 +208,7 @@ function weekDays(f: SiteFacts): Array<[string, string, string, string]> {
   return [
     ["Mon", "8:00 AM", "Your report lands.", "21 call taps, up 7 on the week before."],
     ["Tue", "2:14 PM", "A 5-star review.", "You read the draft under a sink and text YES."],
-    ["Wed", "4:40 PM", "Job done, photo sent.", "It's up with a caption before you've packed the tools."],
+    ["Wed", "4:40 PM", "Job done, photo sent.", "It goes up with a caption, and we text you what it says."],
     ["Thu", "11:20 PM", "A 3-star review.", "You're asleep. It waits."],
     ["Fri", "8:00 AM", "The draft comes in.", "You'd rather say it yourself, so you do. We read it back, and you text YES."],
     f.calls
@@ -237,7 +237,7 @@ function wywo(): Html {
 <dl><div><dt>To</dt><dd>${plumbing.owner}</dd></div><div><dt>Time</dt><dd>Sat 6:12 PM</dd></div>
 <div class="full"><dt>Caller</dt><dd>${c.name}</dd></div><div class="full"><dt>Phone</dt><dd>${c.phone}</dd></div>
 <div class="full"><dt>Job and address</dt><dd>${c.job}</dd></div><div class="full"><dt>How urgent</dt><dd>${c.urgency}</dd></div></dl>
-<p class="checks"><span class="box on">${tick}</span>Urgent <span class="box"></span>This week <span class="box"></span>No rush</p>
+<p class="checks"><span><span class="box">${tick}</span>Urgent</span> <span><span class="box"></span>This week</span> <span><span class="box"></span>No rush</span></p>
 <p class="fine">Example. You'd get this as a text and an email.</p></div>`;
 }
 
@@ -315,7 +315,7 @@ export function howPage(f: SiteFacts): string {
 <li><p class="day">Day ${f.trialDays}</p><h3>The trial ends</h3><p>Your card is charged for the plan you picked, and everything carries on.</p></li>
 </ol></div></section>
 
-<section class="band bond" id="history"><div class="wrap split">
+<section class="band bond" id="history"><div class="wrap split top">
 <div><h2>There's always a record</h2>
 <p>Every text we send you is copied to your email. A plain history page on the website lists every text, every photo posted and your billing.</p></div>
 <div><h2>What we read, and for how long</h2>
@@ -323,7 +323,7 @@ export function howPage(f: SiteFacts): string {
 <p><a class="more" href="/privacy">Privacy policy</a></p></div>
 </div></section>
 
-<section class="band ink" id="leaving"><div class="wrap split">
+<section class="band ink" id="leaving"><div class="wrap split top">
 <div><h2>Leaving is one text</h2>
 <p>Text CANCEL or STOP and we stop at once. The account closes ${f.stopGraceDays} days later, or before your trial would end if that's sooner. Changed your mind? Text START before then and nothing is lost.</p>
 <p>You can also cancel on the website, and that closes it straight away.</p></div>
@@ -388,7 +388,7 @@ ${s.tips.slice(2).map((t) => html`<p class="fine">${t}</p>`)}</section>`;
 <div><h3>Two settings to check</h3><p>On an iPhone, turn off Live Voicemail. On a Google Pixel, turn off automatic Call Screen. Either one can pick up before the call gets to your line.</p></div>
 </div></div></section>
 
-<section class="band ink" id="who-for"><div class="wrap split">
+<section class="band ink" id="who-for"><div class="wrap split top">
 <div><h2>Good for you if</h2>${list(["You work alone or with a small crew, and nobody sits by the phone.", "You lose callers who won't talk to a voicemail.", "You want the job and the address before you ring back."])}</div>
 <div><h2>Not for you if</h2>${list(["You want someone to chat with callers or book the job.", "Your number is a landline or office system. The codes here are for mobile phones.", "You already answer nearly every call. Pilot will do."])}</div>
 </div></section>
@@ -539,7 +539,7 @@ export function notFoundPage(f: SiteFacts): string {
 }
 
 function closing(f: SiteFacts): Html {
-  return html`<section class="band canary closing"><div class="wrap"><h2>Try it on your own reviews.</h2><p>${f.trialDays} days free. Text CANCEL if it's not for you.</p><p class="cta"><a class="btn" href="/start">Start free trial</a></p></div></section>`;
+  return html`<section class="band canary closing"><div class="wrap"><h2>See what it writes for you.</h2><p>${f.trialDays} days free. Text CANCEL if it's not for you.</p><p class="cta"><a class="btn" href="/start">Start free trial</a></p></div></section>`;
 }
 
 function crumbs(f: SiteFacts, path: string, name: string) {
