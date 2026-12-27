@@ -384,7 +384,11 @@ async function disputeOpened(ctx: AppContext, ev: Extract<BillingEvent, { type: 
        ON CONFLICT (id) DO NOTHING`,
       [ev.disputeId, a.id, ev.chargeId ?? null, ev.status, ev.reason ?? null, ev.amount ?? null, ev.currency ?? null, now],
     );
-    await t.query(`UPDATE accounts SET disputed_at = COALESCE(disputed_at, $2) WHERE id = $1`, [a.id, now]);
+    // Stripe doesn't promise the order: a dispute already closed (or cleared by us) by the time this arrives holds nothing.
+    await t.query(
+      `UPDATE accounts SET disputed_at = COALESCE(disputed_at, $2) WHERE id = $1 AND EXISTS (SELECT 1 FROM billing_disputes WHERE id = $3 AND cleared_at IS NULL AND (closed_at IS NULL OR NOT (status = ANY($4::text[]))))`,
+      [a.id, now, ev.disputeId, [...DISPUTE_CLEARED]],
+    );
   });
   await ctx.adapters.alerts.send({ title: "card dispute: work paused for the account", detail: { accountId: a.id, ...detail } });
 }
@@ -411,8 +415,11 @@ async function disputeClosed(ctx: AppContext, ev: Extract<BillingEvent, { type: 
     if (upd.rowCount && a.sms_opt_in_at) await resumeAfterHold(ctx, a.id, t);
     return upd.rowCount > 0;
   });
+  const held = (await getAccount(ctx, a.id))?.disputed_at;
   const title = resumed
     ? "card dispute closed in our favour: work resumed"
+    : !held
+      ? `card dispute ${DISPUTE_LOST.has(ev.status) ? "lost" : "closed"}: the account isn't on hold for it`
     : DISPUTE_LOST.has(ev.status)
       ? "card dispute lost: work stays paused until someone clears the hold or closes the account"
       : "card dispute closed, but the account is still on hold";
