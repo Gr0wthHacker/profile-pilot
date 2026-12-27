@@ -19,6 +19,8 @@ const NONCE = Buffer.alloc(12);
 const SPKI = Buffer.from("302a300506032b656e032100", "hex");
 const PKCS8 = Buffer.from("302e020100300506032b656e04220420", "hex");
 
+export const WONT_OPEN = "the copy doesn't open: it was changed or cut short, or this is not its key";
+
 const raw = (base64: string, what: string): Buffer => {
   const b = Buffer.from(base64.trim(), "base64");
   if (b.length !== 32) throw new Error(`${what} must be 32 bytes, base64`);
@@ -106,7 +108,7 @@ export function open(secret: { privateKey: string } | { fileKey: Buffer }): Tran
         this.push(decipher.final());
         done();
       } catch {
-        done(new Error("the copy doesn't open: it was changed or cut short, or this is not its key"));
+        done(new Error(WONT_OPEN));
       }
     },
   });

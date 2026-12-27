@@ -14,10 +14,11 @@ import { buildServer } from "./web/server.js";
 /** A wrong SENTRY_DSN is worth a line in the log, never a service that won't start. */
 function errorReporter(c: Config, service: string): ErrorReporter {
   if (!c.SENTRY_DSN) return noReports;
+  const commit = process.env.RENDER_GIT_COMMIT; // Render sets it on every service
   try {
     return new SentryReporter(c.SENTRY_DSN, {
       environment: c.NODE_ENV,
-      release: c.RENDER_GIT_COMMIT ? `profile-pilot@${c.RENDER_GIT_COMMIT}` : undefined,
+      release: commit ? `profile-pilot@${commit}` : undefined,
       service,
       onProblem: (why) => consoleLogger.warn("an error report didn't reach Sentry", { why }),
     });

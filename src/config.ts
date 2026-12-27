@@ -44,7 +44,7 @@ const schema = z.object({
 
   // Telnyx shared texting line
   TELNYX_API_KEY: z.string().optional(),
-  TELNYX_PUBLIC_KEY: z.string().optional(), // base64 ed25519 key for webhook signatures
+  TELNYX_PUBLIC_KEY: z.string().optional(), // base64 ed25519 key for webhook signatures; two with a comma while Telnyx's key is being replaced
   TELNYX_MESSAGING_PROFILE_ID: z.string().optional(),
   TELNYX_FROM_NUMBERS: z.string().default("+15555550100"), // comma separated E.164
   TELNYX_MEDIA_HOSTS: z.string().default(".telnyx.com,.amazonaws.com"), // host suffixes inbound MMS media may come from (VERIFY)
@@ -125,7 +125,6 @@ const schema = z.object({
   SUPPORT_EMAIL: z.string().default("help@example.com"), // shown in HELP replies and on the terms page
   OPERATOR_EMAILS: z.string().default(""), // comma separated Google emails allowed into /ops; empty turns the console off
   SENTRY_DSN: z.string().optional(), // send unexpected errors to this Sentry project (src/lib/error-report.ts); blank turns it off
-  RENDER_GIT_COMMIT: z.string().optional(), // set by Render itself: names the release in error reports
   ALERT_WEBHOOK_URL: z.string().url().optional(), // Slack-style incoming webhook for failures that need a person
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).default(1), // load balancers in front of the app
   CLIENT_IP_HEADER: z.string().optional(), // a header the edge always sets itself, e.g. cf-connecting-ip on Render; wins over TRUST_PROXY_HOPS

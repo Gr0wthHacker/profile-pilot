@@ -1,4 +1,3 @@
-import { createInterface } from "node:readline";
 import { PassThrough, Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGunzip, createGzip } from "node:zlib";
@@ -9,7 +8,7 @@ import { migrate } from "../db/migrate.js";
 import { migrations } from "../db/migrations.js";
 import { randomToken } from "../lib/crypto.js";
 import { redact } from "../lib/redact.js";
-import { open, seal } from "../lib/sealed.js";
+import { open, seal, WONT_OPEN } from "../lib/sealed.js";
 import { DAY, HOUR, localParts, shortDate } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
 import { alertOnce } from "./alerting.js";
@@ -80,7 +79,7 @@ export const CHANGED: Record<string, { set?: Record<string, string>; where?: str
 
 export const COPIED_WHOLE: ReadonlySet<string> = new Set(["consent_records", "weekly_summaries", "stripe_events", "trials_used", "billing_disputes", "voice_numbers", "billing_notices", "operator_audit"]);
 
-const ROWS_AT_ONCE = 200;
+const ROWS_AT_ONCE = 50;
 const FORMAT = 1;
 const quote = (name: string): string => `"${name.replaceAll('"', '""')}"`;
 
@@ -134,6 +133,21 @@ async function* copyLines(db: Db, now: Date): AsyncGenerator<string> {
   yield `${JSON.stringify({ end: counts })}\n`;
 }
 
+/** Like readline, which reads up to a thousand lines ahead: here a line can be 100 KB, and that is most of our memory. */
+async function* textLines(input: AsyncIterable<Buffer>): AsyncGenerator<string> {
+  let held: Buffer[] = [];
+  for await (const chunk of input) {
+    let from = 0;
+    for (let i = chunk.indexOf(10); i >= 0; i = chunk.indexOf(10, from)) {
+      yield Buffer.concat([...held, chunk.subarray(from, i)]).toString("utf8");
+      held = [];
+      from = i + 1;
+    }
+    if (from < chunk.length) held.push(chunk.subarray(from));
+  }
+  if (held.length) yield Buffer.concat(held).toString("utf8");
+}
+
 type Line = { header: Header } | { table: string; columns: string[] } | { rows: string } | { end: Counts };
 
 /** Decrypts and unzips a copy, line by line. Nothing it gives is proven until it has reached the end without an error. */
@@ -144,7 +158,7 @@ async function* readCopy(file: Readable, opener: Transform): AsyncGenerator<Line
   let first = true;
   let ended = false;
   try {
-    for await (const line of createInterface({ input: plain, crlfDelay: Infinity })) {
+    for await (const line of textLines(plain)) {
       if (line.startsWith("[")) {
         yield { rows: line };
         continue;
@@ -159,11 +173,14 @@ async function* readCopy(file: Readable, opener: Transform): AsyncGenerator<Line
       } else yield { table: j.table!, columns: j.columns! };
       first = false;
     }
+    await flow;
+  } catch (e) {
+    // Under the wrong key the zip breaks before the end of the file is reached.
+    throw (e as { code?: string }).code?.startsWith("Z_") ? new Error(WONT_OPEN) : e;
   } finally {
     plain.destroy();
     file.destroy();
   }
-  await flow;
   if (!ended) throw new Error("the copy is cut short");
 }
 

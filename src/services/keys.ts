@@ -1,4 +1,5 @@
 import type { AppContext } from "../context.js";
+import { type Account, markGoogleDisconnected } from "./accounts.js";
 
 /**
  * After TOKEN_ENCRYPTION_KEY changes: rewrite every stored Google token under the new key, so the old one can be
@@ -27,4 +28,26 @@ export async function reencryptTokens(ctx: AppContext): Promise<{ rewritten: num
     }
   }
   return { rewritten, unreadable };
+}
+
+/**
+ * For the day stored Google tokens may have been stolen: withdraw every one at Google, so a copy is worth nothing,
+ * forget ours, and text each owner once to connect again. Also for a new GOOGLE_CLIENT_ID, which can't use tokens
+ * made for the old one. Work for an account waits until they have. Safe to stop and run again.
+ */
+export async function disconnectAllGoogle(ctx: AppContext, opts: { dryRun?: boolean } = {}): Promise<{ accounts: number; notWithdrawn: string[] }> {
+  const r = await ctx.db.query<Account>(`SELECT * FROM accounts WHERE google_refresh_token_enc IS NOT NULL ORDER BY id`);
+  const notWithdrawn: string[] = [];
+  if (opts.dryRun) return { accounts: r.rows.length, notWithdrawn };
+  for (const a of r.rows) {
+    try {
+      await ctx.adapters.google.revoke(ctx.cipher.decrypt(a.google_refresh_token_enc!, `${a.id}:refresh`));
+    } catch (e) {
+      // Forget ours anyway: the owner can still remove us in their Google account, and the caller lists who.
+      notWithdrawn.push(a.id);
+      ctx.log.error("could not withdraw a Google token", { accountId: a.id, error: (e as Error).message });
+    }
+    await markGoogleDisconnected(ctx, a);
+  }
+  return { accounts: r.rows.length, notWithdrawn };
 }

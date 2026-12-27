@@ -1,5 +1,5 @@
-import { createPublicKey, verify } from "node:crypto";
 import { readCapped, RetryAfterError, retryAfterMs, withTimeout } from "../lib/http.js";
+import { signedByTelnyx, telnyxKeys } from "../lib/telnyx-signature.js";
 import type { InboundSms, SmsAdapter, SmsEvent, TextFailure } from "./types.js";
 import { SendRejectedError, WebhookAuthError } from "./types.js";
 
@@ -63,7 +63,7 @@ function firstError(body: string): { code?: string; title?: string } {
  * inbound texts are matched to accounts by the owner's own mobile number.
  */
 export class TelnyxSms implements SmsAdapter {
-  private publicKey;
+  private publicKeys;
 
   constructor(
     private apiKey: string,
@@ -74,10 +74,7 @@ export class TelnyxSms implements SmsAdapter {
     /** Host suffixes inbound media may come from. VERIFY against a live MMS webhook. */
     private mediaHosts: string[] = [".telnyx.com", ".amazonaws.com"],
   ) {
-    // Telnyx publishes a raw 32-byte Ed25519 key; wrap it in the SPKI DER prefix for node:crypto.
-    const raw = Buffer.from(publicKeyBase64, "base64");
-    const der = Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), raw]);
-    this.publicKey = createPublicKey({ key: der, format: "der", type: "spki" });
+    this.publicKeys = telnyxKeys(publicKeyBase64);
   }
 
   async send({ from, to, text }: { from: string; to: string; text: string }) {
@@ -111,8 +108,7 @@ export class TelnyxSms implements SmsAdapter {
     if (!sig || !ts) throw new WebhookAuthError("missing Telnyx signature headers");
     const age = Math.abs(Date.now() / 1000 - Number(ts));
     if (!Number.isFinite(age) || age > this.maxSkewSeconds) throw new WebhookAuthError("stale Telnyx webhook");
-    const ok = verify(null, Buffer.from(`${ts}|${rawBody}`), this.publicKey, Buffer.from(sig, "base64"));
-    if (!ok) throw new WebhookAuthError("bad Telnyx signature");
+    if (!signedByTelnyx(this.publicKeys, ts, rawBody, sig)) throw new WebhookAuthError("bad Telnyx signature");
 
     const j = JSON.parse(rawBody) as {
       data?: {

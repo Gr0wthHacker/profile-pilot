@@ -4,7 +4,7 @@ import type { BackupStore } from "./types.js";
 
 const PREFIX = "backups/";
 /** S3 and R2 want at least 5 MiB a part, and R2 wants every part but the last the same size. One part is in memory at a time. */
-const PART_BYTES = 8 * 1024 * 1024;
+const PART_BYTES = 5 * 1024 * 1024;
 
 /** Where database copies go: any S3-compatible bucket, ideally with a key of its own that nothing else uses. */
 export class S3BackupStore implements BackupStore {
