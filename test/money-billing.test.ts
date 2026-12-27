@@ -238,7 +238,7 @@ describe("Stripe states the owner sees", () => {
     const t = await createTestEnv();
     await verifyPrices(t.ctx);
     expect(t.mocks.alerts.sent).toEqual([]);
-    t.mocks.billing.priceProblems = ["STRIPE_PRICE_PILOT_MONTHLY is 240 usd per 1 month, but our pages say $24 per month"];
+    t.mocks.billing.priceProblems = ["STRIPE_PRICE_PILOT_MONTHLY is 390 usd per 1 month, but our pages say $39 per month"];
     await verifyPrices(t.ctx);
     expect(t.mocks.alerts.sent[0]?.title).toContain("prices don't match");
   });

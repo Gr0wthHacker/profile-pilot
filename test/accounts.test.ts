@@ -174,7 +174,7 @@ describe("billing", () => {
     expect(textsTo(t).filter((m) => m.startsWith("Your Profile Pilot trial ends"))).toHaveLength(0);
     t.clock.advance(DAY);
     await drain(t.ctx);
-    expect(lastText(t)).toBe("Your Profile Pilot trial ends on Dec 5, then it's $24 a month. Text a job photo any time and I'll post it. To cancel, reply CANCEL.");
+    expect(lastText(t)).toBe("Your Profile Pilot trial ends on Dec 5, then it's $39 a month. Text a job photo any time and I'll post it. To cancel, reply CANCEL.");
   });
 
   it("stops working for an account whose subscription is unpaid", async () => {

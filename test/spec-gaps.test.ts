@@ -112,7 +112,7 @@ describe("day 12", () => {
     expect(textsTo(t)).toHaveLength(0);
     t.clock.set(new Date("2026-12-03T13:01:00Z")); // 8:01 a.m. Thursday
     await drain(t.ctx);
-    expect(lastText(t)).toBe("Your Profile Pilot trial ends on Dec 5, then it's $24 a month. Text a job photo any time and I'll post it. To cancel, reply CANCEL.");
+    expect(lastText(t)).toBe("Your Profile Pilot trial ends on Dec 5, then it's $39 a month. Text a job photo any time and I'll post it. To cancel, reply CANCEL.");
   });
 
   it("a trial that was moved since doesn't get the old date", async () => {

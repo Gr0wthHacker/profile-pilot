@@ -284,10 +284,10 @@ export type BillingEvent = (
   created?: Date;
 };
 
-/** Pilot is $24 a month; Pilot + Calls is $39 (only offered while CALLS_TIER_ENABLED=true). */
+/** Pilot is $39 a month; Pilot + Calls is $59 (only offered while CALLS_TIER_ENABLED=true). */
 export type Plan = "pilot" | "calls";
 
-/** Monthly or yearly. Yearly is ten times monthly: Pilot $240, Pilot + Calls $390. */
+/** Monthly or yearly. Yearly is ten times monthly: Pilot $390, Pilot + Calls $590. */
 export type BillingInterval = "month" | "year";
 
 export type SubscriptionNow = { status: string; trialEnd: Date | null; lastPayment: { cents: number; at: Date } | null };

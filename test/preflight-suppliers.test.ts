@@ -57,9 +57,9 @@ describe("Stripe", () => {
   });
 
   const cases: Array<[string, (w: World) => void, string, RegExp]> = [
-    ["a price of the wrong amount", (w) => edit(w, `GET ${S}/prices/price_month`, (b) => (b.unit_amount = 2900)), "Pilot monthly price", /says \$24 every month, but Stripe would charge \$29 every month/],
-    ["a yearly amount every month", (w) => edit(w, `GET ${S}/prices/price_year`, (b) => (b.recurring.interval = "month")), "Pilot yearly price", /would charge \$240 every month/],
-    ["a price in another currency", (w) => edit(w, `GET ${S}/prices/price_month`, (b) => (b.currency = "cad")), "Pilot monthly price", /24 CAD/],
+    ["a price of the wrong amount", (w) => edit(w, `GET ${S}/prices/price_month`, (b) => (b.unit_amount = 2900)), "Pilot monthly price", /says \$39 every month, but Stripe would charge \$29 every month/],
+    ["a yearly amount every month", (w) => edit(w, `GET ${S}/prices/price_year`, (b) => (b.recurring.interval = "month")), "Pilot yearly price", /would charge \$390 every month/],
+    ["a price in another currency", (w) => edit(w, `GET ${S}/prices/price_month`, (b) => (b.currency = "cad")), "Pilot monthly price", /39 CAD/],
     ["a price paid once", (w) => edit(w, `GET ${S}/prices/price_month`, (b) => (b.recurring = null)), "Pilot monthly price", /once, not a subscription/],
     ["an archived price", (w) => edit(w, `GET ${S}/prices/price_month`, (b) => (b.active = false)), "Pilot monthly price", /archived/],
     ["an archived product", (w) => edit(w, `GET ${S}/prices/price_month`, (b) => (b.product.active = false)), "Pilot monthly price", /product .* archived/],

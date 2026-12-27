@@ -135,7 +135,7 @@ describe("a personal invite", () => {
     }
     const mail = t.mocks.email.sent.filter((m) => /free trial (?:has started|ends)/.test(m.subject));
     expect(mail.map((m) => m.subject)).toEqual(["Profile Pilot: your free trial has started", "Profile Pilot: your free trial ends on January 16, 2027"]);
-    expect(mail[0]!.text).toContain("First charge: $24 on January 16, 2027");
+    expect(mail[0]!.text).toContain("First charge: $39 on January 16, 2027");
     expect(textsTo(t).filter((x) => x.includes("trial ends"))[0]).toContain("Your Profile Pilot trial ends");
     await v.close();
   });

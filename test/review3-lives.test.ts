@@ -254,7 +254,7 @@ it.each(Array.from({ length: COUNT }, (_, i) => FIRST + i))("billing life %i", {
       check(dated.length > 0 && dated.some((x) => x.words.includes(amount) && (x.words.includes(longDate(day)) || x.words.includes(shortDate(day)))), `the first charge on ${longDate(day)} was never announced`);
       const last = dated.at(-1)!;
       check(last.words.includes(longDate(day)) || last.words.includes(shortDate(day)), `the last notice before the charge had another date than ${longDate(day)}: ${last.words}`);
-    } else if (c.sub.interval === "month") check(before.some((x) => /every month|\$24, then every month/.test(x.words)) || down("email", c.sub.startedAt.getTime(), c.at.getTime()), "nobody ever said it renews every month");
+    } else if (c.sub.interval === "month") check(before.some((x) => /every month|\$39, then every month/.test(x.words)) || down("email", c.sub.startedAt.getTime(), c.at.getTime()), "nobody ever said it renews every month");
     else check(before.some((x) => x.words.includes("renews on") && x.words.includes(longDate(day)) && x.words.includes(amount)), `the yearly renewal on ${longDate(day)} was never announced`);
   }
 

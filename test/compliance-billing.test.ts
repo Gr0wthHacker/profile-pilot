@@ -34,7 +34,7 @@ describe("trial emails", () => {
     expect(notices(t)[0]).toMatchObject({ to: "maria@example.com", subject: "Profile Pilot: your free trial has started" });
     expect(notices(t)[0]!.text).toBe(
       "Hi Maria,\n\nYour free trial of Profile Pilot has started. You haven't been charged anything.\n\n" +
-        "Plan: Pilot, $24 a month\nFirst charge: $24 on December 16, 2026, if you've finished setting up\nAfter that: $24 every month, until you cancel\n\n" +
+        "Plan: Pilot, $39 a month\nFirst charge: $39 on December 16, 2026, if you've finished setting up\nAfter that: $39 every month, until you cancel\n\n" +
         "Haven't finished setting up yet? Pick it up at https://pilot.test/onboarding. Finish by December 15, 2026. If you don't, we'll cancel your trial and you won't be charged.\n\n" +
         "To cancel, open https://pilot.test/account/cancel. Cancel before December 16, 2026 and you pay nothing. If you're signed out, we'll email you a sign-in link first.\n\n" +
         "Google Business Profile itself is free from Google. What you pay is for Profile Pilot's own service. Google's notice about working with companies like ours: https://support.google.com/business/answer/7163406\n\n" +
@@ -62,7 +62,7 @@ describe("trial emails", () => {
     await subscription(t, a.id, { status: "active", trialEnd: null, periodEnd: at(t, 365), interval: "year" });
     await tick(t);
     expect(notices(t)[0]!.subject).toBe("Profile Pilot: your subscription has started");
-    expect(notices(t)[0]!.text).toContain("Plan: Pilot, $240 a year\nCharged on December 2, 2026: $240 plus any sales tax\nAfter that: $240 plus any sales tax every year, until you cancel\nNext charge: December 2, 2027");
+    expect(notices(t)[0]!.text).toContain("Plan: Pilot, $390 a year\nCharged on December 2, 2026: $390 plus any sales tax\nAfter that: $390 plus any sales tax every year, until you cancel\nNext charge: December 2, 2027");
     expect(notices(t)[0]!.text).not.toContain("trial");
   });
 
@@ -79,7 +79,7 @@ describe("trial emails", () => {
     expect(notices(t)).toHaveLength(2);
     const m = notices(t)[1]!;
     expect(m.subject).toBe("Profile Pilot: your free trial ends on December 16, 2026");
-    expect(m.text).toContain("That day your card is charged $24 for Pilot, and then $24 every month until you cancel.");
+    expect(m.text).toContain("That day your card is charged $39 for Pilot, and then $39 every month until you cancel.");
     expect(m.text).toContain("You haven't finished setting up yet.");
     expect(m.text).toContain("https://pilot.test/account/cancel");
     t.clock.advance(3 * DAY);
@@ -183,7 +183,7 @@ describe("renewal emails", () => {
     }
     expect(sentOn).toEqual([35, 10]);
     expect(notices(t)[0]!.subject).toBe("Profile Pilot: your yearly plan renews on March 12, 2027");
-    expect(notices(t)[0]!.text).toContain("That day your card is charged $240 for another year, and it renews every year until you cancel.");
+    expect(notices(t)[0]!.text).toContain("That day your card is charged $390 for another year, and it renews every year until you cancel.");
     // Renewed: next year's date brings both again.
     await subscription(t, a.id, { status: "active", trialEnd: null, interval: "year", startedAt: start, periodEnd: at(t, 20) });
     await tick(t);
@@ -205,7 +205,7 @@ describe("renewal emails", () => {
     expect(sent).toHaveLength(2);
     expect(sent[0]! >= "2027-01-06" && sent[0]! <= "2027-01-10").toBe(true);
     expect(sent[1]! >= "2028-01-06" && sent[1]! <= "2028-01-10").toBe(true);
-    expect(notices(t)[0]!.text).toContain("On February 10, 2027 you'll have had Profile Pilot for 2 years. Your plan (Pilot) keeps renewing at $24 every month until you cancel.");
+    expect(notices(t)[0]!.text).toContain("On February 10, 2027 you'll have had Profile Pilot for 2 years. Your plan (Pilot) keeps renewing at $39 every month until you cancel.");
   });
 
   it("finds what is due among 2,000 accounts with one quick query, and queues each once", async () => {

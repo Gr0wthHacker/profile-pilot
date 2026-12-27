@@ -266,7 +266,7 @@ async function otherCustomers(t: TestEnv): Promise<void> {
   const of = (business: string) => ids.get(business)!;
   const ago = (hours: number) => new Date(now.getTime() - hours * HOUR);
   // Things for the operator to deal with.
-  await q(`INSERT INTO billing_disputes (id, account_id, charge_id, status, reason, amount, currency, created_at) VALUES ('dp_1', $1, 'ch_1', 'needs_response', 'unrecognized', 2400, 'usd', $2)`, [of("Westgate Locksmith"), ago(20)]);
+  await q(`INSERT INTO billing_disputes (id, account_id, charge_id, status, reason, amount, currency, created_at) VALUES ('dp_1', $1, 'ch_1', 'needs_response', 'unrecognized', 3900, 'usd', $2)`, [of("Westgate Locksmith"), ago(20)]);
   await q(`INSERT INTO messages (account_id, direction, kind, body, created_at) VALUES ($1, 'in', 'refund_request', 'Can I get my money back? Never had time to use it', $2)`, [of("Valley View Windows"), ago(14)]);
   await q(`UPDATE review_drafts SET status = 'awaiting', posted_at = NULL, decided_at = NULL WHERE review_name IN ('r1-1', 'r4-1', 'r7-1', 'r12-1')`);
   const draft = (await q(`INSERT INTO review_drafts (account_id, review_name, star_rating, draft_text, status, decision, created_at, prompted_at, decided_at) VALUES ($1, 'stuck', 4, 'Thanks for having us out!', 'approved', 'yes', $2, $2, $2) RETURNING id`, [of("Lakeshore Gutters"), ago(13)])).rows[0] as { id: string };
@@ -281,7 +281,7 @@ async function otherCustomers(t: TestEnv): Promise<void> {
 
 /** What the setup check could say halfway through setting up. */
 const SETUP_CHECK: Finding[] = [
-  { area: "Stripe", name: "Yearly price", status: "fix", text: "It charges $204.00 a year. The site promises $240.", act: "In Stripe, add a $240 yearly price to the product and put its ID in STRIPE_PRICE_PILOT_ANNUAL." },
+  { area: "Stripe", name: "Yearly price", status: "fix", text: "It charges $309.00 a year. The site promises $390.", act: "In Stripe, add a $390 yearly price to the product and put its ID in STRIPE_PRICE_PILOT_ANNUAL." },
   { area: "Telnyx (texts)", name: "Campaign", status: "todo", text: "The texting number isn't on an approved campaign yet, so carriers will block its texts.", act: "In Telnyx, assign the number to the campaign once it's approved." },
   { area: "Google", name: "API access", status: "look", text: "Only a real sign-in can show whether Google has approved the project." },
   { area: "The app", name: "Database", status: "ok", text: "Every change to the database is in." },

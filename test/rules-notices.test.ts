@@ -18,7 +18,7 @@ import { createTestEnv, drain, peer, realPg, type TestEnv } from "./helpers.js";
 const OP = "founder@example.com";
 const env = (more: Record<string, string> = {}) => createTestEnv({ OPERATOR_EMAILS: OP, ...more });
 /** Dec 2 in the tests: Jan 1 is exactly 30 days on. */
-const INPUT = { subject: "Your price goes up on January 1", body: "From January 1, Pilot is $27 a month instead of $24. Nothing else changes.", audience: "all", effectiveOn: "2027-01-01" };
+const INPUT = { subject: "Your price goes up on January 1", body: "From January 1, Pilot is $45 a month instead of $39. Nothing else changes.", audience: "all", effectiveOn: "2027-01-01" };
 
 let seq = 0;
 async function payer(t: TestEnv, over: { plan?: string; status?: string; billing?: string; email?: string } = {}) {

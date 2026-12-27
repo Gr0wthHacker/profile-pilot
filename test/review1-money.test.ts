@@ -44,7 +44,7 @@ describe("the trial reminder and a STOP that is taken back", () => {
   it("comes once, before the first charge, whenever the START arrives", async () => {
     for (const [stop, back] of [[10, 11], [10, 12], [11, 13], [12, 13]] as const) {
       const t = await stopAndBack(stop, back, (x) => ownerTexts(x, "START"));
-      expect(trialTexts(t)).toEqual([expect.stringContaining("Your Profile Pilot trial ends on Dec 16, then it's $24 a month.")]);
+      expect(trialTexts(t)).toEqual([expect.stringContaining("Your Profile Pilot trial ends on Dec 16, then it's $39 a month.")]);
     }
   });
 
@@ -159,7 +159,7 @@ describe("billing notices when the email address bounces", () => {
     await t.ctx.db.query(`UPDATE accounts SET email_failed_address = email WHERE id = $1`, [a.id]);
     await pass(t, 39);
     const texts = textsTo(t).filter((x) => x.includes("renews on"));
-    expect(texts).toEqual(Array(2).fill("Profile Pilot: your yearly plan renews on January 11, 2027, and your card is charged $240 that day. To cancel, reply CANCEL. We're texting this because our emails to you are bouncing."));
+    expect(texts).toEqual(Array(2).fill("Profile Pilot: your yearly plan renews on January 11, 2027, and your card is charged $390 that day. To cancel, reply CANCEL. We're texting this because our emails to you are bouncing."));
     await ownerTexts(t, "CANCEL");
     await pass(t, 1);
     expect(t.mocks.billing.cancelled).toEqual(["sub_1"]); // before the charge
@@ -172,7 +172,7 @@ describe("billing notices when the email address bounces", () => {
     await t.ctx.db.query(`UPDATE accounts SET email_failed_address = email WHERE id = $1`, [a.id]);
     await pass(t, 8);
     const about = () => textsTo(t).filter((x) => x.includes("free trial ends"));
-    expect(about()).toEqual(["Profile Pilot: your free trial ends on December 16, 2026. That day your card is charged $24, then every month until you cancel. To cancel, reply CANCEL. We're texting this because our emails to you are bouncing."]);
+    expect(about()).toEqual(["Profile Pilot: your free trial ends on December 16, 2026. That day your card is charged $39, then every month until you cancel. To cancel, reply CANCEL. We're texting this because our emails to you are bouncing."]);
     await t.ctx.db.query(`UPDATE accounts SET sms_opt_in_at = NULL, status = 'pending' WHERE id = $1`, [a.id]);
     await t.ctx.db.query(`DELETE FROM billing_notices`);
     await pass(t, 1);

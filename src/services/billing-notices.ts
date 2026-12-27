@@ -125,7 +125,7 @@ export async function sendBillingNotice(ctx: AppContext, accountId: string, key:
 /** The same news in one text, for someone our emails don't reach. The text and the row that says it went commit together. */
 async function textNotice(ctx: AppContext, a: Account, n: DueNotice): Promise<void> {
   const on = longDate(localParts(n.charge_at, a.timezone));
-  const [amount, , every] = priceLabel(a.billing_interval, a.plan).split(" "); // "$24 a month"
+  const [amount, , every] = priceLabel(a.billing_interval, a.plan).split(" "); // "$39 a month"
   const tax = ctx.config.BILLING_AUTOMATIC_TAX ? " plus any sales tax" : "";
   const what =
     n.kind === "trial7"
@@ -144,7 +144,7 @@ export function noticeEmail(ctx: AppContext, a: Account, n: Pick<DueNotice, "kin
   const { PUBLIC_BASE_URL: base, SUPPORT_EMAIL: support, BILLING_AUTOMATIC_TAX: tax } = ctx.config;
   const day = (d: Date) => longDate(localParts(d, a.timezone));
   const name = a.plan === "calls" ? "Pilot + Calls" : "Pilot";
-  const label = priceLabel(a.billing_interval, a.plan); // "$24 a month"
+  const label = priceLabel(a.billing_interval, a.plan); // "$39 a month"
   const amount = `${label.split(" ")[0]}${tax ? " plus any sales tax" : ""}`;
   const every = a.billing_interval === "year" ? "every year" : "every month";
   const on = day(n.charge_at);

@@ -155,7 +155,7 @@ describe("a setup nobody finished", () => {
     const t = await createTestEnv();
     const { a, trialEnd } = await trialist(t);
     t.clock.set(new Date(trialEnd.getTime() + 2 * HOUR)); // our worker was away
-    t.mocks.billing.live.set("sub_9", { status: "active", trialEnd, lastPayment: { cents: 2400, at: new Date(trialEnd.getTime() + HOUR) } });
+    t.mocks.billing.live.set("sub_9", { status: "active", trialEnd, lastPayment: { cents: 3900, at: new Date(trialEnd.getTime() + HOUR) } });
     const read = t.mocks.billing.subscriptionNow.bind(t.mocks.billing);
     let n = 0;
     t.mocks.billing.subscriptionNow = async (id) => {
@@ -168,7 +168,7 @@ describe("a setup nobody finished", () => {
     await tick(t);
     const last = mails(t).at(-1)!;
     expect(last.subject).toBe("Profile Pilot: your free trial is cancelled");
-    expect(last.text).toContain("Your card was charged $24.00 before we got to it.");
+    expect(last.text).toContain("Your card was charged $39.00 before we got to it.");
   });
 
   it("doesn't tell someone who has paid for months that they were never charged", async () => {
@@ -179,7 +179,7 @@ describe("a setup nobody finished", () => {
     t.clock.set(new Date(paidUntil.getTime() - 5 * HOUR));
     await sub(t, a.id, { status: "active", trialEnd, periodEnd: paidUntil, startedAt: new Date(trialEnd.getTime() - 14 * DAY) });
     await t.ctx.db.query(`UPDATE accounts SET setup_charge_at = NULL WHERE id = $1`, [a.id]);
-    t.mocks.billing.live.set("sub_9", { status: "active", trialEnd, lastPayment: { cents: 2400, at: new Date(trialEnd.getTime() + 30 * DAY) } });
+    t.mocks.billing.live.set("sub_9", { status: "active", trialEnd, lastPayment: { cents: 3900, at: new Date(trialEnd.getTime() + 30 * DAY) } });
     await tick(t);
     const last = mails(t).at(-1)!;
     expect(last.subject).toBe("Profile Pilot: your subscription is cancelled");
@@ -220,7 +220,7 @@ describe("a price notice and people who come and go", () => {
     const t = await createTestEnv({ OPERATOR_EMAILS: "op@example.com" });
     const a = await createActiveAccount(t);
     await sub(t, a.id, { subscriptionId: "sub_1", status: "active", periodEnd: new Date(t.clock.now().getTime() + 25 * DAY) });
-    const saved = await writeNotice(t.ctx, "op@example.com", { subject: "New price", body: "Pilot goes from $24 to $29 a month.", audience: "all", effectiveOn: "2027-02-15" });
+    const saved = await writeNotice(t.ctx, "op@example.com", { subject: "New price", body: "Pilot goes from $39 to $45 a month.", audience: "all", effectiveOn: "2027-02-15" });
     await testNotice(t.ctx, saved.id!, "op@example.com", "op@example.com");
     await drain(t.ctx);
     expect(await sendNotice(t.ctx, saved.id!, "op@example.com", "SEND 1")).toMatchObject({ ok: true });

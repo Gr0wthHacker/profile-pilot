@@ -73,11 +73,11 @@ describe("public site", () => {
     }
   });
 
-  it("doesn't mention missed calls or the $39 plan while that plan is switched off", async () => {
+  it("doesn't mention missed calls or the $59 plan while that plan is switched off", async () => {
     expect((await get(off, "/missed-calls")).statusCode).toBe(404);
     for (const url of PAGES) {
       const page = (await get(off, url)).body;
-      expect(words(page), url).not.toMatch(/missed call|Pilot \+ Calls|\$39|\$390|forwarding|voicemail/i);
+      expect(words(page), url).not.toMatch(/missed call|Pilot \+ Calls|\$59|\$590|forwarding|voicemail/i);
       expect(page, url).not.toContain("missed-calls");
     }
     expect((await get(off, "/sitemap.xml")).body).not.toContain("missed-calls");
@@ -89,10 +89,10 @@ describe("public site", () => {
     t.ctx.config.modes.billing = "live"; // no yearly price ids set
     const app = await buildServer(t.ctx);
     const page = words((await get(app, "/pricing")).body);
-    expect(page).toContain("$24");
-    expect(page).not.toMatch(/\$240|\$390|yearly/i);
+    expect(page).toContain("$39");
+    expect(page).not.toMatch(/\$390|\$590|yearly/i);
     await app.close();
-    expect(words((await get(on, "/pricing")).body)).toContain("$240");
+    expect(words((await get(on, "/pricing")).body)).toContain("$390");
   });
 
   it("keeps the copy free of dashes and marks what's made up", async () => {

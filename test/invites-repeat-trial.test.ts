@@ -53,8 +53,8 @@ describe("a business that has had its free trial, back with another number and a
     const text = plain((await b.get("/onboarding/trial")).body);
     expect(text).toContain("had a free trial of Profile Pilot on an earlier account");
     expect(text).toContain("You haven't been charged.");
-    expect(text).toContain("End my free trial and charge my card $24 today, then every month until I cancel.");
-    expect(text).toContain("Pay $24 and carry on");
+    expect(text).toContain("End my free trial and charge my card $39 today, then every month until I cancel.");
+    expect(text).toContain("Pay $39 and carry on");
     expect(text).toContain("Do nothing, and we cancel before your card is charged.");
     // The step can't be jumped, by the form or by the service.
     await b.post("/onboarding/consent", { consent: "yes", csrf: "x" });
@@ -86,7 +86,7 @@ describe("a business that has had its free trial, back with another number and a
     expect(after).toMatchObject({ repeat_trial: "paid", billing_status: "active" });
     expect(after.current_period_ends_at!.getTime() - t.clock.now().getTime()).toBeGreaterThan(27 * DAY);
     const proof = await t.ctx.db.query<{ text_shown: string }>(`SELECT text_shown FROM consent_records WHERE account_id = $1 AND kind = 'charge_today'`, [a.id]);
-    expect(proof.rows[0]!.text_shown).toContain("charge my card $24 today");
+    expect(proof.rows[0]!.text_shown).toContain("charge my card $39 today");
     // Not taken for an unfinished setup whose charge is due.
     await schedulerTick(t.ctx);
     await drain(t.ctx);

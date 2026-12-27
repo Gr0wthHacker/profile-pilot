@@ -1,5 +1,5 @@
 /**
- * Calls tier ($39): missed-call catching through a guided voicemail.
+ * Calls tier ($59): missed-call catching through a guided voicemail.
  * Interfaces for the voice carrier (Telnyx Call Control) and speech-to-text (Deepgram).
  * Like every other adapter, each has a mock and a live implementation.
  */

@@ -22,7 +22,7 @@ describe("signed-in pages", () => {
     expect(fix).toContain('href="/history"');
     // A subscription that lapsed as well: the text said "restart at /history", so the button has to be there.
     await set(t, "billing_status = 'canceled', billing_ended_at = $1, offboard_at = $2", t.clock.now(), new Date(t.clock.now().getTime() + 14 * DAY));
-    expect((await b.go("GET", "/history")).body).toContain("Restart for $24 a month");
+    expect((await b.go("GET", "/history")).body).toContain("Restart for $39 a month");
     await b.close();
   });
 

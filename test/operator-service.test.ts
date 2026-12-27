@@ -92,9 +92,9 @@ describe("where each customer stands", () => {
     const o = await overview(t.ctx);
     const n = (s: string) => o.states.find((x) => x.state === s)!.n;
     expect([n("active"), n("on_hold"), n("past_due"), n("trialing"), n("closed")]).toEqual([2, 1, 1, 2, 1]);
-    expect(o.mrr).toBeCloseTo(24 + 390 / 12);
-    expect(o.mrrOverdue).toBe(24);
-    expect(o.mrrInTrial).toBe(48);
+    expect(o.mrr).toBeCloseTo(39 + 590 / 12);
+    expect(o.mrrOverdue).toBe(39);
+    expect(o.mrrInTrial).toBe(78);
     expect(o.trialsEnding.map((x) => x.id)).toEqual([trial.id]);
     expect(o.newCustomers30d).toBe(3);
     expect(o.lostCustomers30d).toBe(1);

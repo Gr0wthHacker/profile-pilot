@@ -15,16 +15,16 @@ import { cancelsUnfinished, endsUnfinished } from "./unfinished.js";
 /** Subscription states in which the account still has a live Stripe subscription. */
 const LIVE = new Set(["trialing", "active", "past_due", "unpaid", "paused"]);
 
-/** Stripe: 14-day trial with a card on file. Pilot is $24/mo; Pilot + Calls is $39/mo behind CALLS_TIER_ENABLED. */
-export const PLAN_PRICE: Record<Plan, number> = { pilot: 24, calls: 39 };
+/** Stripe: 14-day trial with a card on file. Pilot is $39/mo; Pilot + Calls is $59/mo behind CALLS_TIER_ENABLED. */
+export const PLAN_PRICE: Record<Plan, number> = { pilot: 39, calls: 59 };
 
 /** The plan an owner may pick: Calls only while the tier is switched on. */
 export function allowedPlan(ctx: AppContext, requested: unknown): Plan {
   return requested === "calls" && ctx.config.CALLS_TIER_ENABLED ? "calls" : "pilot";
 }
 
-/** Yearly is ten times monthly (two months free): Pilot $240, Pilot + Calls $390. */
-export const PLAN_YEARLY_PRICE: Record<Plan, number> = { pilot: 240, calls: 390 };
+/** Yearly is ten times monthly (two months free): Pilot $390, Pilot + Calls $590. */
+export const PLAN_YEARLY_PRICE: Record<Plan, number> = { pilot: 390, calls: 590 };
 
 /** The price in words, for texts and pages. */
 export function priceLabel(interval: string, plan: string = "pilot"): string {

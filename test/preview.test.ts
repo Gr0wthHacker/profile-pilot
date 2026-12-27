@@ -82,7 +82,7 @@ describe("the preview file", () => {
     }
     b.go("page-pricing");
     expect(b.siteCssOff()).toBe(false);
-    expect(b.document.body.innerHTML).toContain("$24");
+    expect(b.document.body.innerHTML).toContain("$39");
   });
 
   it("has no link or button that leads nowhere", () => {

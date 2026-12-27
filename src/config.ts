@@ -84,7 +84,7 @@ const schema = z.object({
   STRIPE_SECRET_KEY: z.string().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().optional(),
   STRIPE_PRICE_PILOT_MONTHLY: z.string().optional(),
-  STRIPE_PRICE_PILOT_ANNUAL: z.string().optional(), // $240 a year; the yearly choice is offered only when this is set (always in mock mode)
+  STRIPE_PRICE_PILOT_ANNUAL: z.string().optional(), // $390 a year; the yearly choice is offered only when this is set (always in mock mode)
   TRIAL_DAYS: z.coerce.number().int().default(14),
   BILLING_AUTOMATIC_TAX: z
     .enum(["true", "false"])
@@ -103,7 +103,7 @@ const schema = z.object({
     .regex(/^\d{4}-\d{2}-\d{2}$/, "must look like 2026-12-26")
     .default("2026-12-26"), // the date the terms and privacy pages took effect
 
-  // Calls tier ($39). Off until the flag is set.
+  // Calls tier ($59). Off until the flag is set.
   CALLS_TIER_ENABLED: z
     .enum(["true", "false"])
     .default("false")
@@ -112,7 +112,7 @@ const schema = z.object({
   CALLS_TEST_FROM_NUMBER: z.string().optional(), // one of our numbers, used to place the forwarding test call
   DEEPGRAM_API_KEY: z.string().optional(),
   STRIPE_PRICE_CALLS_MONTHLY: z.string().optional(),
-  STRIPE_PRICE_CALLS_ANNUAL: z.string().optional(), // $390 a year; yearly Pilot + Calls is offered only when this is set (always in mock mode)
+  STRIPE_PRICE_CALLS_ANNUAL: z.string().optional(), // $590 a year; yearly Pilot + Calls is offered only when this is set (always in mock mode)
   CALL_RECORDING_RETENTION_DAYS: z.coerce.number().int().default(30),
   TELNYX_TTS_VOICE: z.string().optional(), // voice for the spoken prompts, Provider.Model.VoiceId (default AWS.Polly.Joanna-Neural)
   CALLS_QUIET_DAYS: z.coerce.number().int().min(3).default(14), // a working line with no calls for this long gets a "check forwarding" text

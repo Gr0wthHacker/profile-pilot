@@ -46,7 +46,7 @@ describe("1. a card on file with setup unfinished", () => {
     const mail = t.mocks.email.sent[0]!;
     expect(mail.to).toBe("maria@example.com");
     expect(mail.subject).toBe("Profile Pilot: your trial ends on Dec 16, and setup isn't finished");
-    expect(mail.text).toContain("your card is charged $24 a month");
+    expect(mail.text).toContain("your card is charged $39 a month");
     expect(mail.text).toContain("cancel");
   });
 

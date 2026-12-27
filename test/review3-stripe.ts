@@ -33,7 +33,7 @@ const nextPeriod = (from: Date, i: BillingInterval) => {
   else d.setUTCMonth(d.getUTCMonth() + 1);
   return d;
 };
-const CENTS: Record<Plan, Record<BillingInterval, number>> = { pilot: { month: 2400, year: 24000 }, calls: { month: 3900, year: 39000 } };
+const CENTS: Record<Plan, Record<BillingInterval, number>> = { pilot: { month: 3900, year: 39000 }, calls: { month: 5900, year: 59000 } };
 /** Three more tries after the first, then the subscription ends (the dashboard's setting in our README). */
 const RETRIES = [3 * DAY, 5 * DAY, 7 * DAY];
 

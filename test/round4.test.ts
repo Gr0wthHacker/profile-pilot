@@ -141,7 +141,7 @@ describe("yearly billing and abandoned checkout", () => {
     expect((await requireAccount(t.ctx, a.id)).billing_interval).toBe("year");
     await sendTrialEndingText(t.ctx, a.id, new Date(t.clock.now().getTime() + 3 * DAY));
     await drain(t.ctx);
-    expect(lastText(t)).toContain("then it's $240 a year");
+    expect(lastText(t)).toContain("then it's $390 a year");
   });
 
   it("emails once after an abandoned checkout, and not after a finished one", async () => {

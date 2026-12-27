@@ -69,7 +69,7 @@ describe("a trial nobody finishes setting up", () => {
       expect(m.text).not.toMatch(/either way|even though|nothing to do\. To cancel and pay/);
     }
     // Whoever does finish has been told the day and the amount.
-    expect(mine[1]!.text).toContain("your free trial ends on December 16, 2026. That day your card is charged $24 for Pilot");
+    expect(mine[1]!.text).toContain("your free trial ends on December 16, 2026. That day your card is charged $39 for Pilot");
     expect(mine[3]!.text).toContain("You haven't been charged.");
     expect(mine[3]!.text).toContain("Sign up at https://pilot.test/start any time with the same mobile number. You still get your 14 free days.");
     expect(mine[3]!.text).not.toMatch(/invite|undefined|null/);
@@ -298,16 +298,16 @@ describe("when something is down near the charge", () => {
       const paidAt = new Date(trialEnd.getTime() + HOUR);
       t.clock.set(new Date(trialEnd.getTime() + 5 * HOUR));
       if (heard) await event(t, a.id, { status: "active", trialEnd, periodEnd: new Date(trialEnd.getTime() + 30 * DAY) });
-      t.mocks.billing.live.set("sub_9", { status: "active", trialEnd, lastPayment: { cents: 2400, at: paidAt } });
+      t.mocks.billing.live.set("sub_9", { status: "active", trialEnd, lastPayment: { cents: 3900, at: paidAt } });
       await tick(t);
       expect(t.mocks.billing.cancelled).toEqual(["sub_9"]);
       expect(titles(t)).toEqual([CHARGED]);
-      expect(t.mocks.alerts.sent[0]!.detail).toMatchObject({ accountId: a.id, amount: "$24.00" });
+      expect(t.mocks.alerts.sent[0]!.detail).toMatchObject({ accountId: a.id, amount: "$39.00" });
       const mail = t.mocks.email.sent.at(-1)!;
-      expect(mail.text).toContain("Your card was charged $24.00 before we got to it.");
+      expect(mail.text).toContain("Your card was charged $39.00 before we got to it.");
       expect(mail.text).toContain("We're refunding all of it");
       expect(mail.text).not.toContain("haven't been charged");
-      expect((await needsYou(t.ctx)).find((n) => n.kind === "refund")).toMatchObject({ accountId: a.id, daily: true, text: expect.stringContaining("charged $24.00") });
+      expect((await needsYou(t.ctx)).find((n) => n.kind === "refund")).toMatchObject({ accountId: a.id, daily: true, text: expect.stringContaining("charged $39.00") });
       expect(blockers(await requireAccount(t.ctx, a.id), t.clock.now()).join(" ")).toContain("before we cancelled");
     });
   }
@@ -321,7 +321,7 @@ describe("a plan started without a trial, never set up", () => {
       const start = new Date(t.clock.now().getTime() - (interval === "year" ? 305 * DAY : 0));
       const renews = new Date(t.clock.now().getTime() + days * DAY);
       const { a } = await trialist(t, { over: { status: "active", trialEnd: null, periodEnd: renews, interval, startedAt: start } });
-      t.mocks.billing.live.set("sub_9", { status: "active", trialEnd: null, lastPayment: { cents: interval === "year" ? 24000 : 2400, at: start } });
+      t.mocks.billing.live.set("sub_9", { status: "active", trialEnd: null, lastPayment: { cents: interval === "year" ? 39000 : 3900, at: start } });
       await until(t, renews, 6 * HOUR);
       expect(mails(t).filter((s) => /renews|yearly reminder|trial/.test(s))).toEqual([]);
       expect(mails(t).filter((s) => s.includes("or we'll cancel your subscription"))).toHaveLength(2);
@@ -366,7 +366,7 @@ describe("Stripe", () => {
     expect(await s.subscriptionNow("sub_1")).toBe(null);
     sub = { status: "trialing", trial_end: 1_800_000_000, latest_invoice: { amount_paid: 0, created: 1, status_transitions: { paid_at: 1 } } };
     expect(await s.subscriptionNow("sub_1")).toEqual({ status: "trialing", trialEnd: new Date(1_800_000_000_000), lastPayment: null });
-    sub = { status: "active", trial_end: null, latest_invoice: { amount_paid: 2400, created: 1, status_transitions: { paid_at: 1_800_003_600 } } };
-    expect(await s.subscriptionNow("sub_1")).toEqual({ status: "active", trialEnd: null, lastPayment: { cents: 2400, at: new Date(1_800_003_600_000) } });
+    sub = { status: "active", trial_end: null, latest_invoice: { amount_paid: 3900, created: 1, status_transitions: { paid_at: 1_800_003_600 } } };
+    expect(await s.subscriptionNow("sub_1")).toEqual({ status: "active", trialEnd: null, lastPayment: { cents: 3900, at: new Date(1_800_003_600_000) } });
   });
 });
