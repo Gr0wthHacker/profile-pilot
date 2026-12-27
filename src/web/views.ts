@@ -39,7 +39,7 @@ footer{max-width:640px;margin:0 auto;padding:0 16px 32px;color:var(--muted);font
 a{color:var(--accent)}a.btn{color:var(--accent-text)}a.btn-quiet{color:var(--text)}a.danger{color:var(--warn)}
 :focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 .banner{border-left:4px solid var(--warn);background:var(--card);border-radius:8px;padding:12px 16px;margin:16px 0}.banner.ok{border-left-color:var(--accent)}
-fieldset{border:0;padding:0;margin:14px 0 0}legend{font-weight:600;padding:0}.text{white-space:pre-line}ul.log,.card,.banner{overflow-wrap:anywhere}
+fieldset{border:0;padding:0;margin:14px 0 0}legend{font-weight:600;padding:0}.text{white-space:pre-line}main{overflow-wrap:anywhere}
 .inline{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end}.inline input{flex:1 1 200px}.inline button{margin-top:0}
 `;
 

@@ -319,6 +319,15 @@ export async function newestTextIfNotAQuestion(ctx: AppContext, accountId: strin
   return newest.some((b) => INVITES_AN_ANSWER.test(b)) ? "invites_answer" : "news";
 }
 
+/** Whether the last text they got was the one that says their Google profile changed. */
+export async function newestTextIsProfileNotice(ctx: AppContext, accountId: string): Promise<boolean> {
+  const r = await ctx.db.query<{ kind: string }>(
+    `SELECT kind FROM messages WHERE account_id = $1 AND direction = 'out' AND to_mobile IS NULL AND status = 'sent' ORDER BY COALESCE(sent_at, created_at) DESC, created_at DESC LIMIT 1`,
+    [accountId],
+  );
+  return r.rows[0]?.kind === "profile_changed";
+}
+
 /** When a text must wait for the morning, the time it may go. Null: send it now. */
 async function heldUntil(ctx: AppContext, m: { kind: OutboundKind; account_id: string; timezone: string }): Promise<Date | null> {
   const now = ctx.clock.now();

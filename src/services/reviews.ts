@@ -57,6 +57,8 @@ const BUMP_AFTER_MS = 2 * HOUR;
 const BURST_ONE_STARS = 4;
 /** A YES this soon after a new draft was texted may have been meant for the previous one. */
 const LATE_YES_WINDOW_MS = 90_000;
+/** A review older than this isn't called new when its draft goes out. */
+const NOT_NEW_AFTER_MS = 14 * DAY;
 /** How far back the daily check looks for reviews Pub/Sub never told us about. */
 const RECONCILE_LOOKBACK_DAYS = 14;
 
@@ -443,7 +445,7 @@ export async function promptNext(ctx: AppContext, accountId: string, opts: { upd
       body = `Google didn't accept the reply to ${who}'s review${reason}.\n\nText a new reply and I'll read it back before posting, or reply SKIP.`;
     } else {
       const behind = await t.query<{ n: number }>(`SELECT count(*)::int AS n FROM review_drafts WHERE account_id = $1 AND status = 'queued' AND NOT catch_up`, [accountId]);
-      body = promptBody(draft, stored, who, { updated: opts.updated, again: opts.again, behind: Number(behind.rows[0]?.n ?? 0) });
+      body = promptBody(draft, stored, who, { updated: opts.updated, again: opts.again, behind: Number(behind.rows[0]?.n ?? 0), now });
     }
     await sendToOwner(ctx, account, { kind: "review_prompt", body, containsApiContent: true, db: t });
     await enqueue(ctx, "review.expire", { draftId: draft.id }, { runAt: expiresAt, db: t });
@@ -459,8 +461,10 @@ function excerptOf(stored: StoredReview | null): string {
   return `: "${clip(stripContactsAndLinks(stored.comment), 160)}"`;
 }
 
-function promptBody(draft: ReviewDraft, stored: StoredReview | null, who: string, o: { updated?: boolean; again?: boolean; behind: number }): string {
-  const age = draft.catch_up && stored ? "Older" : "New";
+function promptBody(draft: ReviewDraft, stored: StoredReview | null, who: string, o: { updated?: boolean; again?: boolean; behind: number; now: Date }): string {
+  // The sample at setup is for the newest unanswered review, which can be months old.
+  const old = stored && o.now.getTime() - Date.parse(stored.createTime) > NOT_NEW_AFTER_MS;
+  const age = (draft.catch_up && stored) || old ? "Older" : "New";
   const lead = o.updated ? `${capitalize(who)} updated their review, ${starsText(draft.star_rating)}` : `${o.again ? "That draft expired after 48 hours, so nothing was posted. Here it is again. " : ""}${age} ${draft.star_rating}-star review from ${who}`;
   const head = `${lead}${excerptOf(stored)}`;
   const behind = o.behind ? ` ${o.behind} more ${o.behind === 1 ? "review is" : "reviews are"} waiting after this one.` : "";

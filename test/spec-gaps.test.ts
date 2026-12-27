@@ -48,7 +48,7 @@ describe("tone check at setup", () => {
 
     const voice = t.mocks.llm.drafts.at(-1)!.pastReplies;
     expect(voice).toEqual(["Reply 0", "Reply 19", "Reply 18", "Reply 17", "Reply 16", "Reply 15", "Reply 14", "Reply 13", "Reply 12", "Reply 11"]);
-    expect(lastText(t)).toContain('New 4-star review from Pat D.: "Waiting 44"');
+    expect(lastText(t)).toContain('Older 4-star review from Pat D.: "Waiting 44"');
     const d = await t.ctx.db.query<{ onboarding_sample: boolean }>(`SELECT onboarding_sample FROM review_drafts`);
     expect(d.rows).toEqual([{ onboarding_sample: true }]);
   });

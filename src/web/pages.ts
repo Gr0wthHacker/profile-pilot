@@ -627,13 +627,13 @@ ${error ? html`<p class="error" role="alert">${error}</p>` : ""}
     }
     const step = onboardingStep(a, billingRequired);
     if (step === "google" || step === "location" || step === "consent") {
-      const [what, todo] =
+      const [what, until, todo] =
         step === "consent"
-          ? ["We need your permission for this profile.", "Give permission"]
+          ? ["We need your permission for this profile.", "you give it", "Give permission"]
           : step === "location"
-            ? ["Pick which business profile to use.", "Pick a profile"]
-            : ["We've lost access to your Google profile.", "Reconnect Google"];
-      out.push(html`<div class="banner" role="status"><strong>${what}</strong> Until then, new reviews and photos are on hold.<p><a class="btn" href="/onboarding">${todo}</a></p></div>`);
+            ? ["Pick which business profile to use.", "you do", "Pick a profile"]
+            : ["We've lost access to your Google profile.", "you reconnect it", "Reconnect Google"];
+      out.push(html`<div class="banner" role="status"><strong>${what}</strong> New reviews and photos are on hold until ${until}.<p><a class="btn" href="/onboarding">${todo}</a></p></div>`);
     }
     if (a.operator_hold_at) {
       out.push(

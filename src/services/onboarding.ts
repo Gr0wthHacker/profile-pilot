@@ -262,7 +262,7 @@ export async function dayThreeCheckIn(ctx: AppContext, accountId: string): Promi
   const since = account.sms_opt_in_at;
   const d = await ctx.db.query<{ total: number; posted: number }>(
     `SELECT count(*)::int AS total, count(*) FILTER (WHERE status = 'posted')::int AS posted
-     FROM review_drafts WHERE account_id = $1 AND NOT onboarding_sample AND created_at >= $2`,
+     FROM review_drafts WHERE account_id = $1 AND NOT onboarding_sample AND NOT catch_up AND created_at >= $2`,
     [accountId, since],
   );
   const p = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM photos WHERE account_id = $1 AND status = 'posted'`, [accountId]);

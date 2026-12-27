@@ -2,12 +2,12 @@ import type { InboundSms } from "../adapters/types.js";
 import { type AppContext, inTx } from "../context.js";
 import { normalizeUsPhone } from "../lib/phone.js";
 import { mentionsHours } from "../lib/hours-parse.js";
-import { catchUpWord, isLooseYes, isNo, isSkip, isStopPhrase, isTapback, isYes, mentionsOptOut } from "../lib/replies.js";
+import { catchUpWord, isLooseYes, isNo, isSkip, isStopPhrase, isTapback, isYes, mentionsOptOut, noticeAnswer } from "../lib/replies.js";
 import { DAY, localParts, shortDate } from "../lib/time.js";
 import { catchUpTrialReminder } from "./billing.js";
 import { completeMobileChange, declineMobileChange, pendingMobileChange } from "./details.js";
 import { type Account, findByMobile, isServiceable, recordConsent } from "./accounts.js";
-import { logInbound, newestTextIfNotAQuestion, OPT_OUT_CHECK, sendHeldQuestion, sendToOwner } from "./messaging.js";
+import { logInbound, newestTextIfNotAQuestion, newestTextIsProfileNotice, OPT_OUT_CHECK, sendHeldQuestion, sendToOwner } from "./messaging.js";
 import { hitRateLimit } from "./ratelimit.js";
 import { offboardScheduled, requestCancellation, scheduleCancellation, scheduleLapsedClosing, undoScheduledCancellation } from "./offboarding.js";
 import { AUTO_REPLY_TEXT, handleOptIn, OPT_IN_TEXT, sendOptInPrompt } from "./onboarding.js";
@@ -215,6 +215,15 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
     return "other";
   }
   const unsure = after === "news" ? isLooseYes(text) : after !== null;
+  // "That was me" answers the notice that the profile changed. With a draft waiting it would be read back as their reply to a customer.
+  const whose = noticeAnswer(text);
+  if (whose && (await newestTextIsProfileNotice(ctx, account.id))) {
+    await sendToOwner(ctx, account, {
+      kind: "info",
+      body: whose === "mine" ? "Good, then there's nothing to do." : "Then open your profile in the Google Maps app, put it back under Edit profile, and check who has access to it. I can't change it back for you.",
+    });
+    return "other";
+  }
   // Owner tools come before captions and drafts: LINK or "closed Friday" is never a caption or a review reply.
   if (await handleLinkText(ctx, account, text)) return "link";
   const hours = await handleHoursText(ctx, account, text, messageId, unsure);
