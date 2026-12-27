@@ -74,6 +74,29 @@ describe("changing your mind while the account is closing", () => {
   });
 });
 
+describe("STOP in the hour between a period's start and its payment", () => {
+  // Stripe turns the trial into a plan at once and takes the money about an hour later. Cancelling before that stops it.
+  it.each([
+    ["the trial just ended", (now: Date) => ({ trialEnd: new Date(now.getTime() - 25 * MIN), periodEnd: new Date("2027-01-02T14:35:00Z") })],
+    ["a paid month just began", (now: Date) => ({ trialEnd: new Date(now.getTime() - 60 * DAY), periodEnd: new Date("2027-01-02T14:35:00Z") })],
+  ])("closes at once when %s", async (_, dates) => {
+    const t = await createTestEnv(); // Dec 2, 15:00 UTC
+    const a = await createActiveAccount(t);
+    await sub(t, a.id, { subscriptionId: "sub_1", status: "active", startedAt: new Date(t.clock.now().getTime() - 74 * DAY), ...dates(t.clock.now()) });
+    await ownerTexts(t, "STOP");
+    expect(textsTo(t).at(-1)).toContain("our access to your Google profile removed now.");
+    expect(t.mocks.billing.cancelled).toEqual(["sub_1"]);
+  });
+  it("still leaves three days once the payment is through", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    await sub(t, a.id, { subscriptionId: "sub_1", status: "active", trialEnd: new Date(t.clock.now().getTime() - 3 * HOUR), periodEnd: new Date("2027-01-02T12:00:00Z") });
+    await ownerTexts(t, "STOP");
+    expect(textsTo(t).at(-1)).toContain("removed on Dec 5. Changed your mind? Reply START before then.");
+    expect(t.mocks.billing.cancelled).toEqual([]);
+  });
+});
+
 describe("a payment that lands while the closing runs", () => {
   it("never leaves a closed account with a running subscription", async () => {
     const t = await createTestEnv();

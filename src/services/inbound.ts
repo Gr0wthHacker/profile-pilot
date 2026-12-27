@@ -319,6 +319,22 @@ async function mayAutoReply(ctx: AppContext, account: Account): Promise<boolean>
 /** Closing starts this long before a charge is due, so a retry or two still beats it. */
 const CLOSE_BEFORE_CHARGE_MS = 2 * 3600_000;
 
+/** How long after a trial's end or a renewal Stripe collects the payment. */
+const CHARGE_AFTER_MS = 3600_000;
+
+/** When the current period of a running plan began, if its payment comes later. Stripe tells us only when it ends. */
+function periodStart(a: Account): Date | null {
+  if (a.billing_status !== "active" || !a.current_period_ends_at) return null;
+  const end = a.current_period_ends_at;
+  const d = new Date(end);
+  d.setUTCDate(1);
+  d.setUTCMonth(d.getUTCMonth() - (a.billing_interval === "year" ? 12 : 1));
+  const lastDay = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+  d.setUTCDate(Math.min(end.getUTCDate(), lastDay));
+  // The first period of a plan without a trial was paid at checkout.
+  return a.subscription_started_at && d.getTime() - a.subscription_started_at.getTime() < CHARGE_AFTER_MS ? null : d;
+}
+
 /**
  * STOP (or CANCEL) means leaving. Texts stop at once and nothing more is posted; one
  * confirmation goes out; the account is closed (Google access revoked, data deleted)
@@ -335,6 +351,8 @@ function stopDeadline(ctx: AppContext, account: Account): Date {
   for (const charge of [trial, renewal]) {
     if (charge && charge.getTime() - CLOSE_BEFORE_CHARGE_MS < at.getTime()) at = new Date(Math.max(now.getTime(), charge.getTime() - CLOSE_BEFORE_CHARGE_MS));
   }
+  // A period that has just begun isn't paid for yet: Stripe takes the money about an hour in, and cancelling before that stops it.
+  if ([account.trial_ends_at, periodStart(account)].some((d) => d && d <= now && now.getTime() - d.getTime() < CHARGE_AFTER_MS)) at = now;
   // Already closing sooner, because the subscription lapsed: that date stands.
   if (account.offboard_at && account.offboard_at < at) at = new Date(Math.max(now.getTime(), account.offboard_at.getTime()));
   return at;
