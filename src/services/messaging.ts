@@ -259,17 +259,20 @@ export async function deliverMessage(ctx: AppContext, messageId: string, attempt
   if (m.email_copy_status === "queued") await enqueue(ctx, "message.email_copy", { messageId: m.id }, { dedupeKey: `email:${m.id}`, maxAttempts: 5, priority: jobPriority(m.kind) });
 }
 
+/** Texts whose YES does something: drafts, hours questions, and the read-backs and reminders that end on "Reply YES". */
+const A_QUESTION = `(kind IN ('review_prompt', 'hours_question') OR (kind IN ('info', 'hours_changed', 'hours_problem') AND body ~* '\\mreply yes\\M'))`;
+
 /**
  * A question to the owner that hasn't reached their phone yet: held for the morning, or stuck behind an outage.
  * What they answer now can't be about it, and must never approve words they haven't seen. They are plainly
  * awake, so it goes out at once. Returns whether there was one.
  */
 export async function sendHeldQuestion(ctx: AppContext, accountId: string): Promise<boolean> {
-  const held = await ctx.db.query<{ id: string }>(`SELECT id FROM messages WHERE account_id = $1 AND direction = 'out' AND status = 'queued' AND kind IN ('review_prompt', 'hours_question')`, [accountId]);
+  const held = await ctx.db.query<{ id: string }>(`SELECT id FROM messages WHERE account_id = $1 AND direction = 'out' AND status = 'queued' AND ${A_QUESTION}`, [accountId]);
   if (!held.rowCount) {
     // The newest question was dropped at the daily cap: try it again rather than take a YES for it.
     const newest = await ctx.db.query<{ id: string; status: string; error: string | null }>(
-      `SELECT id, status, error FROM messages WHERE account_id = $1 AND direction = 'out' AND kind IN ('review_prompt', 'hours_question') ORDER BY created_at DESC LIMIT 1`,
+      `SELECT id, status, error FROM messages WHERE account_id = $1 AND direction = 'out' AND ${A_QUESTION} ORDER BY created_at DESC LIMIT 1`,
       [accountId],
     );
     const q = newest.rows[0];
@@ -291,13 +294,22 @@ const INVITES_AN_ANSWER = /If that was you, all good\.|If that's wrong, open you
  * What our newest text was, when it wasn't a question we act on: a notice that invites an answer of its own
  * ("If that was you, all good"), or only news ("Posted your photo"). Null when it did ask for a YES. A "yes" or
  * a thumbs-up straight after one of these is as likely about that text as about the draft waiting further up.
+ * "out_of_order": two questions arrived the wrong way round, so we can't tell which one they are answering.
  */
-export async function newestTextIfNotAQuestion(ctx: AppContext, accountId: string): Promise<"opt_out_check" | "invites_answer" | "news" | null> {
-  const r = await ctx.db.query<{ body: string; created_at: Date }>(
-    `SELECT body, created_at FROM messages WHERE account_id = $1 AND direction = 'out' AND to_mobile IS NULL AND status IN ('sent', 'queued') ORDER BY created_at DESC LIMIT 5`,
+export async function newestTextIfNotAQuestion(ctx: AppContext, accountId: string): Promise<"opt_out_check" | "invites_answer" | "out_of_order" | "news" | null> {
+  const r = await ctx.db.query<{ body: string; at: Date }>(
+    `SELECT body, COALESCE(sent_at, created_at) AS at FROM messages WHERE account_id = $1 AND direction = 'out' AND to_mobile IS NULL AND status IN ('sent', 'queued') ORDER BY 2 DESC LIMIT 5`,
     [accountId],
   );
-  const newest = r.rows.filter((m) => m.created_at.getTime() === r.rows[0]!.created_at.getTime()).map((m) => m.body);
+  // A text that had to be tried again can arrive after a newer question: the last one they read isn't the last one we asked.
+  const late = await ctx.db.query(
+    `SELECT 1 FROM (SELECT created_at, sent_at FROM messages WHERE account_id = $1 AND direction = 'out' AND status = 'sent' AND ${A_QUESTION} ORDER BY created_at DESC LIMIT 1) asked,
+                   (SELECT created_at, sent_at FROM messages WHERE account_id = $1 AND direction = 'out' AND status = 'sent' AND ${A_QUESTION} ORDER BY sent_at DESC, created_at DESC LIMIT 1) arrived
+     WHERE arrived.created_at < asked.created_at AND arrived.sent_at > asked.sent_at`,
+    [accountId],
+  );
+  if (late.rowCount) return "out_of_order";
+  const newest = r.rows.filter((m) => m.at.getTime() === r.rows[0]!.at.getTime()).map((m) => m.body);
   if (!newest.length || newest.some((b) => /\b(?:reply|text) yes\b/i.test(b))) return null;
   if (newest.includes(OPT_OUT_CHECK)) return "opt_out_check";
   return newest.some((b) => INVITES_AN_ANSWER.test(b)) ? "invites_answer" : "news";

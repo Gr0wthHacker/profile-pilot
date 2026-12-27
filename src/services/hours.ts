@@ -174,10 +174,11 @@ async function reviewer(ctx: AppContext, accountId: string, reviewName: string):
   return reviewerShortName(r.rows[0]?.name ?? "");
 }
 
-/** After an hours answer, YES goes back to meaning the review draft: say so in the same text. */
-async function draftReminder(ctx: AppContext, accountId: string): Promise<string> {
+/** After an hours answer, YES goes back to meaning the review draft: say so in the same text. Not when they have asked for another change since. */
+async function draftReminder(ctx: AppContext, accountId: string, requestId: string): Promise<string> {
   const draft = await waitingDraft(ctx, accountId);
   if (!draft) return "";
+  if ((await ctx.db.query(`SELECT 1 FROM hours_requests WHERE account_id = $1 AND id <> $2 AND status IN ('checking', 'awaiting') LIMIT 1`, [accountId, requestId])).rowCount) return "";
   return `\n\nThe reply to ${await reviewer(ctx, accountId, draft.review_name)}'s review is still waiting. Reply YES to post that one, or SKIP.`;
 }
 
@@ -297,7 +298,7 @@ export async function remindHours(ctx: AppContext, accountId: string, attempt: n
 
 /** Close a request and, when there is something to say, tell the owner. Commits together. */
 async function finish(ctx: AppContext, account: Account, req: HoursRequest, status: "failed" | "expired", body: string | null, error: string): Promise<void> {
-  const reminder = body && status === "failed" && (await hoursAskedSinceDraft(ctx, account.id)) ? await draftReminder(ctx, account.id) : "";
+  const reminder = body && status === "failed" && (await hoursAskedSinceDraft(ctx, account.id)) ? await draftReminder(ctx, account.id, req.id) : "";
   await inTx(ctx, async (tc) => {
     const upd = await tc.db.query(
       `UPDATE hours_requests SET status = $2, error = $3, finished_at = $4 WHERE id = $1 AND status IN ('checking', 'awaiting', 'approved', 'posting')`,
@@ -328,7 +329,7 @@ async function approve(ctx: AppContext, account: Account, req: HoursRequest, mes
 }
 
 async function decline(ctx: AppContext, account: Account, req: HoursRequest): Promise<"hours"> {
-  const reminder = await draftReminder(ctx, account.id);
+  const reminder = await draftReminder(ctx, account.id, req.id);
   const short = req.source === "holiday" ? ` If you're working short hours that day, text them like: open ${commandDates(req.change.dates, localToday(ctx, account))} 8am-12pm.` : "";
   await inTx(ctx, async (tc) => {
     const upd = await tc.db.query(`UPDATE hours_requests SET status = 'declined', decided_at = $2, finished_at = $2 WHERE id = $1 AND status = 'awaiting'`, [req.id, ctx.clock.now()]);
@@ -469,7 +470,7 @@ export async function postHours(ctx: AppContext, requestId: string, job: Job): P
     return finish(ctx, account, req, "failed", refused ?? "Google kept returning an error, so I couldn't change your hours. You can set them in the Google Maps app: Edit profile, then Hours.", (e as Error).message);
   }
 
-  const reminder = await draftReminder(ctx, account.id);
+  const reminder = await draftReminder(ctx, account.id, req.id);
   const now = ctx.clock.now();
   await inTx(ctx, async (tc) => {
     const upd = await tc.db.query(`UPDATE hours_requests SET status = 'posted', finished_at = $2, error = NULL WHERE id = $1 AND status = 'posting'`, [req.id, now]);

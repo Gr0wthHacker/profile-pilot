@@ -78,4 +78,57 @@ describe("a question that hasn't reached the owner yet", () => {
     expect(t.mocks.google.specialHoursUpdates).toHaveLength(1);
     expect(replies(t)).toEqual([]);
   });
+
+  it("their own words aren't posted before the read-back has reached them", async () => {
+    const { t } = await setup(new Date("2026-12-02T15:00:00Z"));
+    t.clock.advance(10 * MINUTE);
+    t.mocks.sms.failNext = true;
+    await ownerTexts(t, "On my way, 10 minutes");
+    t.clock.advance(5000);
+    await ownerTexts(t, "yes");
+    expect(replies(t)).toEqual([]);
+    expect(lastText(t)).toContain('I\'ll post this as your reply to Sam C.: "On my way, 10 minutes"');
+    await ownerTexts(t, "NO");
+    expect(replies(t)).toEqual([]);
+  });
+
+  it("two questions that arrived the wrong way round: a YES is checked, because either could be meant", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    t.mocks.google.profile.regularHours = structuredClone(WEEKDAYS);
+    const r = t.mocks.google.addReview({ reviewerName: "Sam Carter", starRating: 5, comment: "Great work.", createTime: t.clock.now() });
+    t.mocks.sms.failNext = true; // the draft's text needs a second try
+    await enqueue(t.ctx, "review.notification", { accountId: a.id, reviewName: r.name, notificationType: "NEW_REVIEW" });
+    await drain(t.ctx);
+    t.clock.advance(5000);
+    await ownerTexts(t, "closed Friday");
+    t.clock.advance(5 * MINUTE);
+    await drain(t.ctx);
+    expect(lastText(t)).toContain("New 5-star review from Sam C.");
+    t.clock.advance(MINUTE);
+    await ownerTexts(t, "YES");
+    expect([t.mocks.google.replies.length, t.mocks.google.specialHoursUpdates.length]).toEqual([0, 0]);
+    expect(lastText(t)).toBe("Back to your hours: closed Friday, Dec 4. Post this to Google? Reply YES or NO.");
+    t.clock.advance(MINUTE);
+    await ownerTexts(t, "YES");
+    expect([t.mocks.google.replies.length, t.mocks.google.specialHoursUpdates.length]).toEqual([0, 1]);
+  });
+
+  it("a first hours change that finishes late doesn't say YES is for the review while a second one is being asked", async () => {
+    const { t } = await setup(new Date("2026-12-02T15:00:00Z"));
+    t.clock.advance(10 * MINUTE);
+    await ownerTexts(t, "closed Friday");
+    t.clock.advance(MINUTE);
+    t.mocks.google.nextHoursError = { error: Object.assign(new Error("backend error"), { status: 500, body: "" }) };
+    await ownerTexts(t, "YES");
+    t.clock.advance(5000);
+    await ownerTexts(t, "closed Dec 24");
+    t.clock.advance(10 * MINUTE);
+    await drain(t.ctx);
+    expect(lastText(t)).toBe("Sent to Google: closed Friday, Dec 4. It usually shows within 10 minutes. To undo it, text: open Dec 4.");
+    t.clock.advance(MINUTE);
+    await ownerTexts(t, "YES");
+    expect([t.mocks.google.replies.length, t.mocks.google.specialHoursUpdates.length]).toEqual([0, 2]);
+    expect(lastText(t)).toContain("Reply YES to post that one, or SKIP.");
+  });
 });
