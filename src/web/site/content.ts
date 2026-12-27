@@ -387,7 +387,7 @@ export function faqs(f: SiteFacts): FaqGroup[] {
         {
           id: "q-photo-size",
           q: "What kind of photos work?",
-          a: ["JPG or PNG, up to 5 MB and at least 250 pixels on each side. Those are Google's limits. If a picture doesn't fit, we tell you why and nothing is posted. If you attach several to one text, up to ten, they all go in your photos and the first gets the post. We can't post videos."],
+          a: ["JPG or PNG, up to 5 MB and at least 250 pixels on each side. Those are Google's limits. If a picture doesn't fit, or looks like it shows a document or someone's details, we tell you why and it isn't posted. If you attach several to one text, up to ten, they all go in your photos and the first gets the post. We can't post videos."],
         },
         {
           id: "q-monday",
