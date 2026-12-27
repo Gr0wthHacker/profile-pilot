@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { createAccount, releaseMobile, requireAccount } from "../src/services/accounts.js";
 import { handleBillingEvent } from "../src/services/billing.js";
 import { DAY } from "../src/lib/time.js";
-import { purgeExpired, requestCancellation } from "../src/services/offboarding.js";
-import { createActiveAccount, createTestEnv, drain, ownerTexts } from "./helpers.js";
+import { purgeExpired, requestCancellation, undoScheduledCancellation } from "../src/services/offboarding.js";
+import { createActiveAccount, createTestEnv, drain, ownerTexts, realPg } from "./helpers.js";
 import { plain, signIn } from "./review1-web.js";
 
 describe("while an account is being closed", () => {
@@ -57,5 +57,22 @@ describe("what closing leaves behind", () => {
       await drain(t.ctx);
     }
     expect(t.mocks.alerts.sent).toEqual([]);
+  });
+});
+
+describe("START and a Stripe event at the same moment", () => {
+  it.skipIf(!realPg)("don't deadlock over the account and its closing job", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    await ownerTexts(t, "STOP");
+    let start: Promise<boolean> | undefined;
+    await t.ctx.db.tx(async (event) => {
+      await event.query(`SELECT id FROM accounts WHERE id = $1 FOR UPDATE`, [a.id]); // as subscription_updated does
+      start = undoScheduledCancellation(t.ctx, a.id);
+      start.catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 200));
+      await event.query(`DELETE FROM jobs WHERE dedupe_key = $1 AND status = 'queued'`, [`offboard:${a.id}`]);
+    });
+    expect(await start).toBe(false);
   });
 });
