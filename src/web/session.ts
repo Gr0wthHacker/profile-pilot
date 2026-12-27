@@ -1,5 +1,5 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
-import type { AppContext } from "../context.js";
+import { type AppContext, signedByUs } from "../context.js";
 import { hmac, randomToken, safeEqual, sha256 } from "../lib/crypto.js";
 
 const COOKIE = "pp_session";
@@ -35,7 +35,7 @@ export function readSession(ctx: AppContext, req: FastifyRequest): { accountId: 
   const parts = raw.split(".");
   if (parts.length !== 4) return null;
   const [id, ver, exp, sig] = parts as [string, string, string, string];
-  if (!safeEqual(sig, hmac(ctx.sessionSecret, `session:${id}.${ver}.${exp}`))) return null;
+  if (!signedByUs(ctx, `session:${id}.${ver}.${exp}`, sig)) return null;
   if (Number(exp) * 1000 < ctx.clock.now().getTime()) return null;
   if (!/^[0-9a-f-]{36}$/i.test(id) || !/^\d+$/.test(ver)) return null;
   return { accountId: id, version: Number(ver) };
@@ -47,7 +47,7 @@ export function csrfToken(ctx: AppContext, accountId: string, version: number): 
 }
 
 export function checkCsrf(ctx: AppContext, accountId: string, version: number, token: unknown): boolean {
-  return typeof token === "string" && safeEqual(token, csrfToken(ctx, accountId, version));
+  return typeof token === "string" && signedByUs(ctx, `csrf:${accountId}:${version}`, token);
 }
 
 /**

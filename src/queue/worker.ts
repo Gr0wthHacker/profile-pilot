@@ -1,22 +1,28 @@
 import { checkForwarding, forwardingTestTimeout, processCall, provisionNumber, queueForwardingChecks, releaseNumber, sweepCall } from "../calls/service.js";
-import type { AppContext } from "../context.js";
+import { randomUUID } from "node:crypto";
+import { SendRejectedError } from "../adapters/types.js";
+import { type AppContext, withLogFields } from "../context.js";
 import { offboard, purgeExpired, sweepOffboarding } from "../services/offboarding.js";
 import { sendCheckoutReminder, sendTrialEndingText } from "../services/billing.js";
-import { afterOptIn, dayThreeCheckIn, dueForNoPostNudge, enableReviewNotifications, sendNoPostNudge } from "../services/onboarding.js";
+import { accountsDueForNoPostNudge, afterOptIn, dayThreeCheckIn, enableReviewNotifications, sendNoPostNudge } from "../services/onboarding.js";
+import { alertOnce } from "../services/alerting.js";
+import { recordReceipt, sendTextsFailingEmail } from "../services/delivery.js";
+import { checkIn, WORKER_CHECK_IN_MS } from "../services/health.js";
 import { deliverMessage, sendEmailCopy } from "../services/messaging.js";
 import { processPhoto } from "../services/photos.js";
 import { checkReplyState, expireDraft, expireOverdue, handleReviewNotification, postReply, promptNext, reconcileReviews, sendRejectedNotice } from "../services/reviews.js";
-import { nextSendableTime } from "../lib/time.js";
+import { redact } from "../lib/redact.js";
+import { HOUR, nextSendableTime } from "../lib/time.js";
 import { queueDueSummaries, sendWeeklySummary } from "../services/summary.js";
 import { sendSignupEmail } from "../services/signup.js";
 import { RetryAfterError } from "../lib/http.js";
 import { type Account, GoogleDisconnectedError, isServiceable } from "../services/accounts.js";
-import { claim, complete, enqueue, fail, heartbeat, type Job, type JobPayloads, type JobType, PermanentJobError } from "./queue.js";
+import { claim, complete, enqueue, enqueueForAccounts, fail, HEARTBEAT_MS, heartbeat, type Job, type JobPayloads, type JobType, PermanentJobError, PRIORITY, release } from "./queue.js";
 
 type Handler<T extends JobType> = (ctx: AppContext, payload: JobPayloads[T], job: Job<T>) => Promise<void>;
 
 const handlers: { [T in JobType]: Handler<T> } = {
-  "message.deliver": (ctx, p) => deliverMessage(ctx, p.messageId),
+  "message.deliver": (ctx, p, job) => deliverMessage(ctx, p.messageId, job.attempts),
   "message.email_copy": (ctx, p) => sendEmailCopy(ctx, p.messageId),
   "review.notification": (ctx, p) => handleReviewNotification(ctx, p),
   "review.prompt_next": (ctx, p) => promptNext(ctx, p.accountId, { updated: p.updated }),
@@ -54,6 +60,13 @@ const handlers: { [T in JobType]: Handler<T> } = {
   },
   "google.enable_notifications": (ctx, p) => enableReviewNotifications(ctx, p.accountId),
   "account.signup_email": (ctx, p) => sendSignupEmail(ctx, p.accountId, p.kind),
+  "message.receipt": async (ctx, p, job) => {
+    if (await recordReceipt(ctx, p.receipt)) return;
+    // Still no such text after a few minutes: it was sent by hand from the Telnyx portal, or by a test.
+    if (job.attempts >= job.max_attempts) return ctx.log.info("receipt for a text we don't know");
+    throw new Error("no text with this id yet");
+  },
+  "account.texts_failing": (ctx, p) => sendTextsFailingEmail(ctx, p.accountId, p.reason),
 };
 
 /** Recurring work, run every few minutes: Monday summaries, expired drafts, daily per-account checks, the daily purge. */
@@ -73,23 +86,28 @@ export async function schedulerTick(ctx: AppContext): Promise<void> {
       await run();
     } catch (e) {
       ctx.log.error("scheduler step failed", { step: name, error: (e as Error).message });
-      await ctx.adapters.alerts.send({ title: `scheduler step ${name} failed`, detail: { error: (e as Error).message } }).catch(() => undefined);
+      await alertOnce(ctx, `scheduler:${name}`, HOUR, { title: `scheduler step ${name} failed`, detail: { error: (e as Error).message } });
     }
   }
 }
 
+/** Four accounts a second: inside Google's 300 calls a minute, with room for everything else going on. */
+const DAILY_CHECK_SPACING_MS = 250;
+
 /** Once a day per account: look for reviews Pub/Sub missed, and check whether the 30-day photo nudge is due. */
 async function queueDailyAccountChecks(ctx: AppContext, day: string): Promise<void> {
-  const r = await ctx.db.query<Account>(`SELECT * FROM accounts WHERE status = 'active' AND sms_opted_out_at IS NULL`);
-  for (const a of r.rows) {
-    if (!isServiceable(a)) continue;
-    try {
-      await enqueue(ctx, "review.reconcile", { accountId: a.id }, { dedupeKey: `reconcile:${a.id}:${day}`, maxAttempts: 3, reviveFailed: false });
-      if (await dueForNoPostNudge(ctx, a)) await enqueue(ctx, "nudge.no_post", { accountId: a.id }, { dedupeKey: `nudge:${a.id}:${day}`, reviveFailed: false, runAt: nextSendableTime(ctx.clock.now(), a.timezone) });
-    } catch (e) {
-      ctx.log.error("daily check failed", { accountId: a.id, error: (e as Error).message });
-    }
-  }
+  const r = await ctx.db.query<Account>(
+    `SELECT a.* FROM accounts a WHERE a.status = 'active' AND a.sms_opted_out_at IS NULL
+       AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.dedupe_key = 'reconcile:' || a.id || ':' || $1)
+     ORDER BY a.created_at, a.id`,
+    [day],
+  );
+  const due = r.rows.filter(isServiceable);
+  const nudges = await accountsDueForNoPostNudge(ctx, due);
+  // Nudges first: once an account has its reconcile job for the day, this doesn't look at it again.
+  const opts = { spacingMs: DAILY_CHECK_SPACING_MS, priority: PRIORITY.bulk, reviveFailed: false };
+  await enqueueForAccounts(ctx, "nudge.no_post", nudges.map((a) => ({ payload: { accountId: a.id }, dedupeKey: `nudge:${a.id}:${day}`, runAt: nextSendableTime(ctx.clock.now(), a.timezone) })), opts);
+  await enqueueForAccounts(ctx, "review.reconcile", due.map((a) => ({ payload: { accountId: a.id }, dedupeKey: `reconcile:${a.id}:${day}` })), { ...opts, maxAttempts: 3 });
 }
 
 /** Job types whose final failure leaves a customer worse off than a missed text: page a person. */
@@ -103,12 +121,27 @@ const ALERT_ON_FAILURE: ReadonlySet<JobType> = new Set<JobType>([
   "call.sweep",
   "calls.provision",
   "calls.release",
+  // Without these an owner can't sign in, or gets no copies: a wrong Postmark token fails every one of them.
+  "account.signup_email",
+  "message.email_copy",
 ]);
+/** Each of these is one customer's own emergency, so every one is reported, not one per quarter hour. */
+const ALERT_EACH: ReadonlySet<JobType> = new Set<JobType>(["account.offboard", "calls.release"]);
 
 /** Run one job if one is due. Returns false when the queue had nothing runnable. */
 export async function runOnce(ctx: AppContext, opts: { heartbeatMs?: number } = {}): Promise<boolean> {
   const job = await claim(ctx);
   if (!job) return false;
+  await runJob(ctx, job, opts);
+  return true;
+}
+
+function runJob(ctx: AppContext, job: Job, opts: { heartbeatMs?: number } = {}): Promise<void> {
+  const accountId = (job.payload as { accountId?: string }).accountId;
+  return withLogFields({ jobId: job.id, job: job.type, ...(accountId ? { accountId } : {}) }, () => runClaimed(ctx, job, opts));
+}
+
+async function runClaimed(ctx: AppContext, job: Job, opts: { heartbeatMs?: number }): Promise<void> {
   const handler = handlers[job.type] as Handler<JobType> | undefined;
   // Keep the lock fresh while the handler runs, so a slow job isn't taken over by a second worker.
   const beat = opts.heartbeatMs ? setInterval(() => void heartbeat(ctx, job).catch(() => {}), opts.heartbeatMs) : null;
@@ -117,19 +150,21 @@ export async function runOnce(ctx: AppContext, opts: { heartbeatMs?: number } = 
     if (job.attempts > job.max_attempts) throw new PermanentJobError("gave up after repeated worker crashes");
     if (!handler) throw new PermanentJobError(`No handler for job type ${job.type}`);
     await handler(ctx, job.payload, job);
-    if (!(await complete(ctx, job))) ctx.log.warn("job finished after another worker took it over", { jobId: job.id, type: job.type });
+    if (!(await complete(ctx, job))) ctx.log.warn("job finished after another worker took it over");
   } catch (e) {
     // No Google connection: retrying can't help, and the owner has already been told to reconnect.
     const disconnected = e instanceof GoogleDisconnectedError;
-    if (e instanceof PermanentJobError || disconnected) job.attempts = job.max_attempts;
-    const outcome = await fail(ctx, job, e, e instanceof RetryAfterError ? e.retryAfterMs : undefined);
+    // A dead email address or phone number: the same answer every time, and nothing for us to fix.
+    const refused = e instanceof SendRejectedError && e.reason !== "sender";
+    const wait = e instanceof RetryAfterError ? e.retryAfterMs : undefined;
+    if (e instanceof PermanentJobError || disconnected || refused) job.attempts = job.max_attempts;
+    const outcome = await fail(ctx, job, e, wait);
     const error = (e as Error).message;
-    ctx.log.error("job failed", { jobId: job.id, type: job.type, attempt: job.attempts, outcome, error });
-    if (outcome === "failed") await onFinalFailure(ctx, job, error, ALERT_ON_FAILURE.has(job.type) && !disconnected);
+    ctx.log[outcome === "retry" ? "warn" : "error"]("job failed", { attempt: job.attempts, outcome, error, ...(wait ? { waitMs: wait } : {}) });
+    if (outcome === "failed") await onFinalFailure(ctx, job, error, ALERT_ON_FAILURE.has(job.type) && !disconnected && !refused);
   } finally {
     if (beat) clearInterval(beat);
   }
-  return true;
 }
 
 async function onFinalFailure(ctx: AppContext, job: Job, error: string, alert: boolean): Promise<void> {
@@ -141,14 +176,15 @@ async function onFinalFailure(ctx: AppContext, job: Job, error: string, alert: b
     if (job.type === "message.deliver") {
       // The owner never got this text: show it as not delivered in their history.
       const { messageId } = job.payload as JobPayloads["message.deliver"];
-      await ctx.db.query(`UPDATE messages SET status = 'failed', error = $2 WHERE id = $1 AND status = 'queued'`, [messageId, error.slice(0, 500)]);
+      await ctx.db.query(`UPDATE messages SET status = 'failed', error = $2 WHERE id = $1 AND status = 'queued'`, [messageId, redact(error).slice(0, 500)]);
       // The email copy is the fallback: send it even though the text didn't go.
       const m = await ctx.db.query(`SELECT 1 FROM messages WHERE id = $1 AND email_copy_status = 'queued'`, [messageId]);
       if (m.rowCount) await enqueue(ctx, "message.email_copy", { messageId }, { dedupeKey: `email:${messageId}`, maxAttempts: 5 });
     }
-    if (alert) await ctx.adapters.alerts.send({ title: `job ${job.type} gave up`, detail: { jobId: job.id, attempts: job.attempts, error } });
+    // An outage fails hundreds of jobs of one kind: one message with a count, not a flood that hides everything else.
+    if (alert) await alertOnce(ctx, `job:${job.type}${ALERT_EACH.has(job.type) ? `:${job.id}` : ""}`, 15 * 60_000, { title: `job ${job.type} gave up`, detail: { jobId: job.id, attempts: job.attempts, error: redact(error) } });
   } catch (e) {
-    ctx.log.error("alert failed", { jobId: job.id, error: (e as Error).message });
+    ctx.log.error("clean-up after a failed job failed", { error: (e as Error).message });
   }
 }
 
@@ -159,26 +195,83 @@ export async function drain(ctx: AppContext, limit = 1000): Promise<number> {
   return n;
 }
 
-/** Long-running worker loop. Enqueues a scheduler tick every 5 minutes. */
-export function startWorker(ctx: AppContext): { stop: () => Promise<void> } {
+/**
+ * The long-running worker: up to WORKER_CONCURRENCY jobs at once. With two or more slots the last one only
+ * takes urgent jobs, so a Monday full of slow summaries can't make a missed call wait. Enqueues a scheduler
+ * tick every 5 minutes and checks in, so the web process can tell when no worker is alive.
+ *
+ * One loop does all the claiming: an idle worker asks the database once a second, not once per slot.
+ */
+export function startWorker(ctx: AppContext, opts: { concurrency?: number } = {}): { stop: (graceMs?: number) => Promise<void> } {
+  const slots = opts.concurrency ?? ctx.config.WORKER_CONCURRENCY;
+  const general = slots > 1 ? slots - 1 : 1;
+  const active = new Map<string, { job: Job; done: Promise<void> }>();
+  const id = randomUUID();
+  const startedAt = ctx.clock.now();
   let running = true;
+  let lastTick = -1;
+  let lastCheckIn = -Infinity;
+  let wake: () => void = () => {};
+  /** Until something changes (a job finished, we are stopping) or it's time to look again. */
+  const pause = (ms: number) =>
+    new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      wake = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+
+  const start = (job: Job) => {
+    const done = runJob(ctx, job, { heartbeatMs: HEARTBEAT_MS })
+      // Only the bookkeeping after a job can throw here (the database went away): the lock runs out and it is retried.
+      .catch((e: Error) => ctx.log.error("job bookkeeping failed", { jobId: job.id, error: e.message }))
+      .finally(() => {
+        active.delete(job.id + job.lock_token);
+        wake();
+      });
+    active.set(job.id + job.lock_token, { job, done });
+  };
+
   const loop = (async () => {
     while (running) {
       try {
+        if (Date.now() - lastCheckIn >= WORKER_CHECK_IN_MS) {
+          lastCheckIn = Date.now();
+          await checkIn(ctx, id, startedAt);
+        }
         const bucket = Math.floor(ctx.clock.now().getTime() / (5 * 60_000));
-        await enqueue(ctx, "scheduler.tick", {}, { dedupeKey: `tick:${bucket}`, maxAttempts: 1 });
-        const didWork = await runOnce(ctx, { heartbeatMs: 60_000 });
-        if (!didWork) await new Promise((r) => setTimeout(r, ctx.config.WORKER_POLL_MS));
+        if (bucket !== lastTick) {
+          await enqueue(ctx, "scheduler.tick", {}, { dedupeKey: `tick:${bucket}`, maxAttempts: 1, priority: 1 });
+          lastTick = bucket;
+        }
+        const job = active.size >= slots ? null : await claim(ctx, active.size >= general ? { minPriority: 1 } : {});
+        if (job && !running) await release(ctx, job); // told to stop while we were asking
+        else if (job) start(job);
+        else await pause(ctx.config.WORKER_POLL_MS);
       } catch (e) {
         ctx.log.error("worker loop error", { error: (e as Error).message });
-        await new Promise((r) => setTimeout(r, ctx.config.WORKER_POLL_MS * 5));
+        await pause(ctx.config.WORKER_POLL_MS * 5);
       }
     }
   })();
+
   return {
-    stop: async () => {
+    /** Take no new jobs, let the running ones finish, and hand back any that don't make it in time. */
+    stop: async (graceMs = Infinity) => {
       running = false;
+      wake();
       await loop;
+      const all = Promise.all([...active.values()].map((x) => x.done));
+      if (Number.isFinite(graceMs)) {
+        let timer: NodeJS.Timeout | undefined;
+        await Promise.race([all, new Promise((r) => (timer = setTimeout(r, graceMs)))]);
+        clearTimeout(timer);
+      } else await all;
+      for (const { job } of active.values()) {
+        ctx.log.warn("still running at shutdown: handed back to the queue", { jobId: job.id, job: job.type });
+        await release(ctx, job).catch((e: Error) => ctx.log.error("could not hand a job back", { jobId: job.id, error: e.message }));
+      }
     },
   };
 }

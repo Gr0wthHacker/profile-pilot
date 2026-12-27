@@ -11,7 +11,7 @@ export class StripeBilling implements BillingAdapter {
     private webhookSecret: string,
     private prices: { pilotMonthly: string; pilotAnnual?: string; callsMonthly?: string; callsAnnual?: string },
   ) {
-    this.stripe = new Stripe(secretKey);
+    this.stripe = new Stripe(secretKey, { timeout: 20_000, maxNetworkRetries: 2 }); // the default waits 80 seconds, with an owner looking at a blank page
   }
 
   async createCheckout(input: { accountId: string; email: string; customerId?: string; plan: Plan; interval: BillingInterval; successUrl: string; cancelUrl: string; trialDays: number }) {

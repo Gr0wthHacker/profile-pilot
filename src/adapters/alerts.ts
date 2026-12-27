@@ -1,4 +1,6 @@
+import { formatLogLine } from "../context.js";
 import { withTimeout } from "../lib/http.js";
+import { redact } from "../lib/redact.js";
 import type { AlertAdapter } from "./types.js";
 
 /**
@@ -12,7 +14,7 @@ export class WebhookAlerts implements AlertAdapter {
   ) {}
 
   async send({ title, detail }: { title: string; detail?: Record<string, unknown> }) {
-    const lines = Object.entries(detail ?? {}).map(([k, v]) => `${k}: ${String(v).slice(0, 300)}`);
+    const lines = Object.entries(detail ?? {}).map(([k, v]) => `${k}: ${redact(String(v)).slice(0, 300)}`);
     const res = await this.fetchImpl(this.url, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -24,7 +26,7 @@ export class WebhookAlerts implements AlertAdapter {
 
 /** Without ALERT_WEBHOOK_URL, alerts go to the error log only. */
 export class LogAlerts implements AlertAdapter {
-  constructor(private log: (msg: string, extra?: Record<string, unknown>) => void = (m, e) => console.error(JSON.stringify({ level: "error", alert: true, msg: m, ...e }))) {}
+  constructor(private log: (msg: string, extra?: Record<string, unknown>) => void = (m, e) => console.error(formatLogLine("error", m, { alert: true, ...e }))) {}
   async send({ title, detail }: { title: string; detail?: Record<string, unknown> }) {
     this.log(title, detail);
   }

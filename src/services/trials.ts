@@ -11,8 +11,16 @@ import type { Account } from "./accounts.js";
  * them goes to checkout without a trial.
  */
 
-function keys(ctx: AppContext, a: Pick<Account, "mobile" | "email" | "google_sub" | "google_location_id">): string[] {
-  const pepper = ctx.config.SESSION_SECRET ?? DEV_SESSION_SECRET;
+/**
+ * The key for these hashes. TRIAL_HASH_SECRET is its own setting so that SESSION_SECRET can be changed
+ * without everyone's trial history being forgotten; without it, retired session secrets are still tried.
+ */
+function peppers(ctx: AppContext): [string, ...string[]] {
+  const c = ctx.config;
+  return [c.TRIAL_HASH_SECRET ?? c.SESSION_SECRET ?? DEV_SESSION_SECRET, ...(c.TRIAL_HASH_SECRET && c.SESSION_SECRET ? [c.SESSION_SECRET] : []), ...c.oldSessionSecrets];
+}
+
+function keys(a: Pick<Account, "mobile" | "email" | "google_sub" | "google_location_id">, pepper: string): string[] {
   const h = (kind: string, v: string) => createHash("sha256").update(`${pepper}:trial:${kind}:${v.trim().toLowerCase()}`).digest("hex");
   const out: string[] = [];
   if (a.mobile) out.push(h("mobile", a.mobile));
@@ -23,14 +31,14 @@ function keys(ctx: AppContext, a: Pick<Account, "mobile" | "email" | "google_sub
 }
 
 export async function recordTrialUse(ctx: AppContext, a: Account, db: Db = ctx.db): Promise<void> {
-  for (const k of keys(ctx, a)) {
+  for (const k of keys(a, peppers(ctx)[0])) {
     await db.query(`INSERT INTO trials_used (hash, account_id, used_at) VALUES ($1, $2, $3) ON CONFLICT (hash) DO NOTHING`, [k, a.id, ctx.clock.now()]);
   }
 }
 
 /** Whether this person or business already had a trial on another account. */
 export async function trialUsedBefore(ctx: AppContext, a: Account): Promise<boolean> {
-  const k = keys(ctx, a);
+  const k = peppers(ctx).flatMap((p) => keys(a, p));
   if (!k.length) return false;
   const r = await ctx.db.query(`SELECT 1 FROM trials_used WHERE hash = ANY($1::text[]) AND account_id <> $2 LIMIT 1`, [k, a.id]);
   return r.rowCount > 0;

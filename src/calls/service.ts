@@ -673,7 +673,8 @@ export async function queueForwardingChecks(ctx: AppContext): Promise<void> {
   if (!callsEnabled(ctx)) return;
   const now = ctx.clock.now();
   const week = Math.floor(now.getTime() / (7 * DAY));
-  const r = await ctx.db.query<Account>(`SELECT * FROM accounts WHERE status = 'active' AND plan = 'calls' AND voice_number IS NOT NULL AND sms_opted_out_at IS NULL`);
+  const r = await ctx.db.query<Account>(`SELECT * FROM accounts WHERE status = 'active' AND plan = 'calls' AND voice_number IS NOT NULL AND sms_opted_out_at IS NULL
+       AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.dedupe_key = 'calls_check:' || accounts.id || ':' || $1)`, [String(week)]);
   for (const a of r.rows) {
     if (!callsServiceable(a) || !isServiceable(a)) continue;
     await enqueue(ctx, "calls.check", { accountId: a.id }, { dedupeKey: `calls_check:${a.id}:${week}`, reviveFailed: false, maxAttempts: 3, runAt: nextSendableTime(now, a.timezone) });

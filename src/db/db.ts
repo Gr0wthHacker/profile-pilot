@@ -12,8 +12,32 @@ export interface Db {
   close(): Promise<void>;
 }
 
-export function createPgDb(connectionString: string, opts: { max?: number } = {}): Db {
-  const pool = new pg.Pool({ connectionString, max: opts.max ?? 10 });
+export type PgOptions = {
+  max?: number;
+  /** off: as the URL says. require: encrypted, any certificate (Render's internal one is self-signed). verify: encrypted and checked. */
+  ssl?: "off" | "require" | "verify";
+  /** Shown in pg_stat_activity, to tell the web service's connections from the worker's. */
+  name?: string;
+};
+
+/** A query running longer than this is stuck, not slow: end it so it can't hold a connection and its locks. */
+const STATEMENT_TIMEOUT_MS = 30_000;
+
+export function createPgDb(connectionString: string, opts: PgOptions = {}): Db {
+  const ssl = opts.ssl && opts.ssl !== "off" ? { rejectUnauthorized: opts.ssl === "verify" } : undefined;
+  const pool = new pg.Pool({
+    // An sslmode in the URL would win over the ssl option.
+    connectionString: ssl ? withoutSslMode(connectionString) : connectionString,
+    ...(ssl ? { ssl } : {}),
+    max: opts.max ?? 10,
+    application_name: opts.name,
+    // With no limit here, a full pool or an unreachable server leaves every request hanging instead of failing.
+    connectionTimeoutMillis: 10_000,
+    idleTimeoutMillis: 30_000,
+    keepAlive: true,
+    statement_timeout: STATEMENT_TIMEOUT_MS,
+    idle_in_transaction_session_timeout: 60_000,
+  });
   // An idle connection the server drops (restart, failover, idle timeout) emits 'error' on the pool;
   // with no listener that is an uncaught exception that kills the process. The pool replaces the client.
   pool.on("error", (e) => console.error(JSON.stringify({ level: "error", msg: "idle database connection lost", error: e.message })));
@@ -27,6 +51,10 @@ export function createPgDb(connectionString: string, opts: { max?: number } = {}
     ...wrap(pool),
     async tx(fn) {
       const client = await pool.connect();
+      let broken: Error | undefined;
+      // A connection lost while checked out emits 'error' on the client itself; unheard, that ends the process.
+      const lost = (e: Error) => void (broken = e);
+      client.on("error", lost);
       try {
         await client.query("BEGIN");
         const inner: Db = { ...wrap(client), tx: (f) => f(inner), close: async () => {} };
@@ -34,15 +62,23 @@ export function createPgDb(connectionString: string, opts: { max?: number } = {}
         await client.query("COMMIT");
         return out;
       } catch (e) {
-        await client.query("ROLLBACK");
+        // On a dead connection the rollback fails too. Keep the first error, and don't put the connection back.
+        await client.query("ROLLBACK").catch((r: Error) => void (broken = r));
         throw e;
       } finally {
-        client.release();
+        client.off("error", lost);
+        client.release(broken);
       }
     },
     close: () => pool.end(),
   };
   return db;
+}
+
+function withoutSslMode(url: string): string {
+  const u = new URL(url);
+  u.searchParams.delete("sslmode");
+  return u.toString();
 }
 
 /** PGlite (in-process Postgres) — used by tests and the local simulator; no server needed. */
