@@ -15,6 +15,8 @@ export type Account = {
   status: "pending" | "active" | "cancelled" | "deleted";
   texting_line: string;
   sms_opt_in_at: Date | null;
+  /** The texting box on the form was ticked, or they texted START. Until then we never text first. */
+  sms_consent_at: Date | null;
   sms_opted_out_at: Date | null;
   opt_in_prompted_at: Date | null;
   consent_at: Date | null;
@@ -52,6 +54,8 @@ export type Account = {
   billing_paused_at: Date | null;
   billing_ended_at: Date | null;
   subscription_ends_at: Date | null;
+  /** When Stripe says the current subscription started. */
+  subscription_started_at: Date | null;
   payment_action_url: string | null;
   pending_mobile: string | null;
   pending_mobile_at: Date | null;
@@ -88,8 +92,8 @@ export async function createAccount(ctx: AppContext, input: { ownerName: string;
   let r;
   try {
     r = await ctx.db.query<Account>(
-      `INSERT INTO accounts (owner_name, business_name, mobile, email, timezone, texting_line, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+      `INSERT INTO accounts (owner_name, business_name, mobile, email, timezone, texting_line, created_at, sms_consent_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $7) RETURNING *`,
       [ownerName, input.businessName?.trim() || null, mobile, email, tz, pickTextingLine(ctx.config.fromNumbers, mobile), ctx.clock.now()],
     );
   } catch (e) {

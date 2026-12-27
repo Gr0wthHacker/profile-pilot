@@ -168,7 +168,7 @@ describe("forwarding codes", () => {
   it("picks codes by carrier", async () => {
     const { forwardingSteps } = await import("../src/calls/forwarding.js");
     expect(forwardingSteps("Verizon Wireless", "+15125550170").dial[0]?.code).toBe("*715125550170");
-    expect(forwardingSteps("T-Mobile USA", "+15125550170").dial[0]?.code).toBe("**61*5125550170**20#");
+    expect(forwardingSteps("T-Mobile USA", "+15125550170").dial[0]?.code).toBe("**61*15125550170**20#");
     expect(forwardingSteps(null, "+15125550170").group).toBe("unknown");
   });
 });

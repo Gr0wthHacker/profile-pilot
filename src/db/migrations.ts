@@ -447,4 +447,21 @@ ALTER TABLE calls ADD COLUMN answers_told int NOT NULL DEFAULT 0;        -- answ
 ALTER TABLE accounts ADD COLUMN calls_usage_alert text;                  -- last usage alert raised to us, such as 2026-12:max
 `,
   },
+  {
+    id: "012_compliance",
+    sql: `
+-- Stripe's start date of the subscription: yearly notices for monthly plans count from it.
+ALTER TABLE accounts ADD COLUMN subscription_started_at timestamptz;
+-- Texts agreed to on the web form (the optional box) or by texting START. Until it is set we never text first.
+ALTER TABLE accounts ADD COLUMN sms_consent_at timestamptz;
+UPDATE accounts SET sms_consent_at = created_at;
+-- Billing notices already emailed, one row each. Kept for as long as the account is, unlike finished jobs.
+CREATE TABLE billing_notices (
+  account_id uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  key text NOT NULL,
+  sent_at timestamptz NOT NULL,
+  PRIMARY KEY (account_id, key)
+);
+`,
+  },
 ];

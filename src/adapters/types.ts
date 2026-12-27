@@ -214,6 +214,8 @@ export type BillingEvent = (
       subscriptionId: string;
       status: string;
       trialEnd: Date | null;
+      /** When the subscription started. Undefined means not reported. */
+      startedAt?: Date;
       /** When the current period ends and the next charge is due. Undefined means not reported (kept as is). */
       periodEnd?: Date;
       plan?: Plan;

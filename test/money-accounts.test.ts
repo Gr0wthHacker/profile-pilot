@@ -196,7 +196,7 @@ describe("moving to a new mobile number", () => {
     const t = await createTestEnv();
     const a = await createActiveAccount(t);
     const { requestMobileChange } = await import("../src/services/details.js");
-    await startSignup(t.ctx, { ownerName: "Maria Rivera", mobile: NEW, email: "maria@example.com", consent: { text: "disclosure", source: "ip:1" } });
+    await startSignup(t.ctx, { ownerName: "Maria Rivera", mobile: NEW, email: "maria@example.com", consent: { text: "disclosure", source: "ip:1", granted: true } });
     await requestMobileChange(t.ctx, a, NEW);
     await drain(t.ctx);
     expect(await ownerTexts(t, "YES", { from: NEW })).toBe("mobile_change");
@@ -358,7 +358,7 @@ describe("sign-up and checkout pages", () => {
     await drain(t.ctx);
     const c = await t.ctx.db.query<{ kind: string; phone: string; text_shown: string }>(`SELECT kind, phone, text_shown FROM consent_records`);
     expect(c.rows[0]).toMatchObject({ kind: "sms_signup", phone: OWNER_MOBILE });
-    expect(c.rows[0]?.text_shown).toContain("Message frequency varies");
+    expect(c.rows[0]?.text_shown).toContain("Msg frequency varies");
     t.clock.advance(8 * DAY);
     await purgeExpired(t.ctx);
     expect((await t.ctx.db.query(`SELECT 1 FROM accounts`)).rowCount).toBe(0);

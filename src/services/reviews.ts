@@ -786,6 +786,9 @@ async function settleDraft(ctx: AppContext, account: Account, draftId: string, s
   });
 }
 
+/** Checks of a pending reply end after this many, about 30 days in. */
+const LAST_STATE_CHECK = 36;
+
 /** Google moderates replies. Watch for a rejection and tell the owner. */
 export async function checkReplyState(ctx: AppContext, draftId: string, attempt: number): Promise<void> {
   const draft = await loadDraft(ctx, draftId);
@@ -823,7 +826,7 @@ export async function checkReplyState(ctx: AppContext, draftId: string, attempt:
   }
   // Still pending: check again with growing gaps, then daily. Google: "usually up to 10 minutes ... but
   // sometimes a review can take up to 30 days". If it doesn't give a state at all, stop after about a day.
-  if (attempt < (state === "PENDING" ? 36 : 7)) {
+  if (attempt < (state === "PENDING" ? LAST_STATE_CHECK : 7)) {
     const delay = Math.min(15 * 60_000 * 2 ** attempt, DAY);
     await enqueue(ctx, "review.check_state", { draftId, attempt: attempt + 1 }, { runAt: new Date(ctx.clock.now().getTime() + delay) });
   }
@@ -849,6 +852,7 @@ export async function reconcileReviews(ctx: AppContext, accountId: string): Prom
     throw e;
   }
   await ctx.db.query(`UPDATE accounts SET google_denied_since = NULL WHERE id = $1 AND google_denied_since IS NOT NULL`, [account.id]);
+  await noteLateRejections(ctx, account.id, reviews);
   const open = await ctx.db.query<ReviewDraft>(`SELECT * FROM review_drafts WHERE account_id = $1 AND status IN ('queued', 'awaiting')`, [account.id]);
   const byName = new Map(open.rows.map((d) => [d.review_name, d]));
   let created = 0;
@@ -866,6 +870,19 @@ export async function reconcileReviews(ctx: AppContext, accountId: string): Prom
   }
   if (!created && !open.rowCount) await catchUp(ctx, account, token);
   return created;
+}
+
+/**
+ * Google can take up to 30 days to turn a reply down, and the checks after posting may have ended by then (no state
+ * given, or the account was on hold). The list just read shows it, so this costs nothing until one is rejected.
+ */
+async function noteLateRejections(ctx: AppContext, accountId: string, reviews: GoogleReview[]): Promise<void> {
+  const names = reviews.filter((r) => r.reply?.state === "REJECTED").map((r) => r.name);
+  if (!names.length) return;
+  const r = await ctx.db.query<{ id: string }>(`SELECT id FROM review_drafts WHERE account_id = $1 AND status = 'posted' AND review_name = ANY($2::text[])`, [accountId, names]);
+  const day = ctx.clock.now().toISOString().slice(0, 10);
+  // An attempt past the last one: the state is read once more and acted on, and no new series of checks starts.
+  for (const { id } of r.rows) await enqueue(ctx, "review.check_state", { draftId: id, attempt: LAST_STATE_CHECK }, { dedupeKey: `late_rejection:${id}:${day}`, reviveFailed: false });
 }
 
 /**

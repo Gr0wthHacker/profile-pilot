@@ -94,6 +94,10 @@ function helpText(ctx: AppContext): string {
   return `Profile Pilot posts your Google review replies and job photos by text. Reply YES to approve a draft, SKIP to skip it, or text a photo to post it. Account and billing: ${ctx.config.PUBLIC_BASE_URL}/history. Help: ${ctx.config.SUPPORT_EMAIL}. Reply STOP to cancel.`;
 }
 
+/** For someone who left the texting box unticked and texts us anything else at the last setup step. */
+export const START_TO_OPT_IN_TEXT =
+  "Profile Pilot: reply START to get review drafts, photo confirmations and account notices here. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to cancel.";
+
 /** What a number being confirmed said. Null: something else, which gets no reply (it isn't a customer's number yet). */
 function mobileChangeAnswer(text: string): "yes" | "no" | "help" | null {
   const keyword = keywordOf(text);
@@ -127,7 +131,10 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
       await handleOptIn(ctx, account, messageId);
       return "opt_in";
     }
-    if (account.consent_at) {
+    if (account.consent_at && !account.sms_consent_at) {
+      // They wrote first, so an answer is fine, but the texts themselves still wait for their START.
+      if (!(await hitRateLimit(ctx, `optin_nudge:${account.id}`, 3, DAY))) await sendToOwner(ctx, account, { kind: "info", body: START_TO_OPT_IN_TEXT });
+    } else if (account.consent_at) {
       const due = !account.opt_in_prompted_at || ctx.clock.now().getTime() - account.opt_in_prompted_at.getTime() >= DAY;
       if (due) await sendOptInPrompt(ctx, account);
       // The prompt itself goes once a day; a short answer means they always hear back.
@@ -293,7 +300,7 @@ async function handleStart(ctx: AppContext, account: Account, messageId: string 
       return true;
     }
     await recordConsent(tc, account.id, "sms_opt_in", true, "START", messageId ? `message:${messageId}` : "sms");
-    await tc.db.query(`UPDATE accounts SET sms_opted_out_at = NULL WHERE id = $1`, [account.id]);
+    await tc.db.query(`UPDATE accounts SET sms_opted_out_at = NULL, sms_consent_at = COALESCE(sms_consent_at, $2) WHERE id = $1`, [account.id, tc.clock.now()]);
     if (account.status === "pending") {
       // They left part way through setup, and the STOP confirmation told them START undoes it.
       await sendToOwner(tc, { ...account, sms_opted_out_at: null }, {

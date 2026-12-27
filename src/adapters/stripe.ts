@@ -3,6 +3,9 @@ import Stripe from "stripe";
 import type { BillingAdapter, BillingEvent, BillingInterval, Plan } from "./types.js";
 import { WebhookAuthError } from "./types.js";
 
+/** Shown beside the pay button. The same sentence goes in the invoice footer, which is a Stripe dashboard setting (see README). */
+export const CHECKOUT_NOTICE = "Google Business Profile is free from Google. This charge is for Profile Pilot's own service.";
+
 /** Stripe Checkout with a 14-day trial and a card on file, plus the billing portal. */
 export class StripeBilling implements BillingAdapter {
   private stripe: Stripe;
@@ -11,6 +14,7 @@ export class StripeBilling implements BillingAdapter {
     secretKey: string,
     private webhookSecret: string,
     private prices: { pilotMonthly: string; pilotAnnual?: string; callsMonthly?: string; callsAnnual?: string },
+    private opts: { automaticTax?: boolean } = {},
   ) {
     // The version this file was written against. Upgrading the SDK makes this line fail to compile, on purpose:
     // read Stripe's changelog first. The default 80 second timeout is far too long for someone waiting on a page.
@@ -28,6 +32,12 @@ export class StripeBilling implements BillingAdapter {
       client_reference_id: input.accountId,
       line_items: [{ price, quantity: 1 }],
       payment_method_collection: "always",
+      // The address on file is what sales tax and a disputed charge are both settled with.
+      billing_address_collection: "required",
+      // Stripe Tax. A returning customer's address is whatever they type now, not what an old checkout saved.
+      ...(this.opts.automaticTax ? { automatic_tax: { enabled: true }, ...(input.customerId ? { customer_update: { address: "auto" as const, name: "auto" as const } } : {}) } : {}),
+      // Google's policy for companies that manage profiles: owners must know the profile itself is free.
+      custom_text: { submit: { message: CHECKOUT_NOTICE } },
       subscription_data: {
         metadata: { account_id: input.accountId, plan: input.plan },
         // Stripe's minimum is 1 day. Someone who has had their trial gets none, so the field is left out, not sent as 0.
@@ -131,6 +141,7 @@ export class StripeBilling implements BillingAdapter {
       subscriptionId: s.id,
       status: s.status,
       trialEnd: s.trial_end ? new Date(s.trial_end * 1000) : null,
+      startedAt: s.start_date ? new Date(s.start_date * 1000) : undefined,
       periodEnd: periodEnd ? new Date(periodEnd * 1000) : undefined,
       plan,
       interval,

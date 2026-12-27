@@ -4,6 +4,7 @@ import { DAY, HOUR, isoDate, localParts, nextSendableTime } from "../lib/time.js
 import { enqueue } from "../queue/queue.js";
 import { type Account, billingLive, firstName, googleAccessToken, isServiceable, needsCheckout, recordConsent, requireAccount } from "./accounts.js";
 import { sendToOwner } from "./messaging.js";
+import { formatUsPhone } from "../lib/phone.js";
 import { reviewerShortName } from "../lib/text.js";
 import { photoJobKey } from "./photos.js";
 import { draftForReview, draftOrEmpty } from "./reviews.js";
@@ -27,6 +28,23 @@ export const FREE_NOTICE = "Google Business Profile is a free service from Googl
 
 export const OPT_IN_TEXT =
   "Profile Pilot: Reply YES to get review drafts, photo confirmations, account alerts and your Monday report here. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to cancel.";
+
+/**
+ * The texting agreement: the label of the optional box on the sign-up form, and the words on the setup page for
+ * someone who left it unticked. Stored word for word with each consent record. Carriers check it for the program
+ * name, what is sent, how often, rates, HELP, STOP, and that nobody has to agree in order to buy.
+ */
+export function smsConsentText(calls: boolean): string {
+  return `I agree to receive account texts from Profile Pilot: review drafts, photo confirmations, a weekly summary,${calls ? " missed-call alerts," : ""} and setup and billing notices. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to opt out. Consent is not a condition of purchase.`;
+}
+
+/** What the box is for, said beside it: without texts the service has no way to ask for an approval. */
+export const TEXTS_NEEDED = "Profile Pilot works by text. Without texts, there's no way for you to approve a reply or send us a photo.";
+
+/** The instruction on the setup page for someone who didn't tick the box: their text is the opt-in. */
+export function startByTextLine(line: string): string {
+  return `Text START to ${line} from your phone to turn on texts.`;
+}
 
 /** An error whose message is written for the owner and safe to show on a page. */
 export class UserFacingError extends Error {}
@@ -159,6 +177,8 @@ export async function giveConsent(ctx: AppContext, accountId: string, source: st
 export async function sendOptInPrompt(ctx: AppContext, account: Account): Promise<void> {
   if (!billingLive(account)) return;
   if (account.sms_opt_in_at) return; // already said YES (they are giving permission again for a new profile)
+  // The texting box wasn't ticked: we never text first. Their setup page asks them to text START instead.
+  if (!account.sms_consent_at) return;
   const now = ctx.clock.now();
   // At most one opt-in prompt a day, so a confused owner isn't spammed.
   if (account.opt_in_prompted_at && now.getTime() - account.opt_in_prompted_at.getTime() < 24 * HOUR) return;
@@ -168,13 +188,14 @@ export async function sendOptInPrompt(ctx: AppContext, account: Account): Promis
   });
 }
 
-/** The owner texted YES to the opt-in prompt. That reply is the campaign's opt-in record. */
+/** The owner texted YES to the opt-in prompt, or START from the setup page. That text is the campaign's opt-in record, with the words they had in front of them. */
 export async function handleOptIn(ctx: AppContext, account: Account, inboundMessageId: string | null): Promise<void> {
   const now = ctx.clock.now();
   // The opt-in and the welcome it triggers commit together.
   await inTx(ctx, async (tc) => {
-    await recordConsent(tc, account.id, "sms_opt_in", true, OPT_IN_TEXT, inboundMessageId ? `message:${inboundMessageId}` : "sms");
-    await tc.db.query(`UPDATE accounts SET sms_opt_in_at = $2, status = CASE WHEN status = 'pending' THEN 'active' ELSE status END WHERE id = $1`, [account.id, now]);
+    const seen = account.sms_consent_at ? OPT_IN_TEXT : `${smsConsentText(tc.config.CALLS_TIER_ENABLED)}\n\n${startByTextLine(formatUsPhone(account.texting_line))}`;
+    await recordConsent(tc, account.id, "sms_opt_in", true, seen, inboundMessageId ? `message:${inboundMessageId}` : "sms");
+    await tc.db.query(`UPDATE accounts SET sms_opt_in_at = $2, sms_consent_at = COALESCE(sms_consent_at, $2), status = CASE WHEN status = 'pending' THEN 'active' ELSE status END WHERE id = $1`, [account.id, now]);
     await enqueue(tc, "onboarding.after_opt_in", { accountId: account.id }, { dedupeKey: `after_opt_in:${account.id}` });
     await enqueue(tc, "onboarding.day3", { accountId: account.id }, { dedupeKey: `day3:${account.id}`, runAt: nextSendableTime(new Date(now.getTime() + 3 * DAY), account.timezone) });
   });
@@ -189,7 +210,7 @@ export async function afterOptIn(ctx: AppContext, accountId: string): Promise<vo
   if (!welcomed.rowCount) await sendToOwner(ctx, account, {
     kind: "welcome",
     once: `welcome:${accountId}`,
-    body: `Profile Pilot: you're all set, ${name}. When a new review comes in I'll text you a reply to approve, and every Monday you'll get your Google numbers.\n\nFirst win: text me a photo from a recent job and I'll post it to your profile.\n\nReply HELP for help, STOP to cancel.`,
+    body: `Profile Pilot: you're all set, ${name}. New review? I'll text you a reply to approve. Every Monday you'll get your Google numbers.\n\nFirst win: text me a photo from a recent job and I'll post it to your profile.\n\nMsg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to cancel.`,
   });
   if (account.plan === "calls" && ctx.config.CALLS_TIER_ENABLED) await enqueue(ctx, "calls.provision", { accountId });
   // Tone check: one sample draft, written in the voice of the owner's last 10 replies on the profile.
