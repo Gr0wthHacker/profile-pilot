@@ -14,6 +14,7 @@ import { getAccount } from "../src/services/accounts.js";
 import { backupHealth, catchUpWithStripe, CHANGED, checkCopy, COPIED_WHOLE, copyLine, LEFT_OUT, restoreCopy, runBackup, tidyBackups } from "../src/services/backup.js";
 import { buildDigest } from "../src/services/ops-digest.js";
 import { needsYou } from "../src/services/operator.js";
+import { buildServer } from "../src/web/server.js";
 import { createActiveAccount, createFreshDatabase, createTestEnv, drain, openDb, realPg, type TestEnv } from "./helpers.js";
 import { startFakeS3 } from "./infra-fake-s3.js";
 
@@ -292,6 +293,16 @@ describe("every week", () => {
     expect(await t.store.list()).toEqual(["notes.txt"]);
   });
 
+  it("the privacy page mentions copies when there are any", async () => {
+    for (const on of [true, false]) {
+      const t = on ? await withStore() : await createTestEnv();
+      const app = await buildServer(t.ctx);
+      const page = (await app.inject({ url: "/privacy" })).body;
+      expect(page.includes("Each is deleted after 28 days")).toBe(on);
+      await app.close();
+    }
+  });
+
   it("does nothing at all until it is set up", async () => {
     const t = await createTestEnv();
     await schedulerTick(t.ctx);
@@ -311,7 +322,7 @@ describe("the storage client", () => {
         for (let i = 0; i < data.length; i += 100_000) yield data.subarray(i, i + 100_000);
       };
       expect(await store.put("a", Readable.from(chunks()))).toBe(data.length);
-      expect(s3.requests.filter((r) => r.includes("partNumber"))).toHaveLength(3);
+      expect(s3.requests.filter((r) => r.includes("partNumber"))).toHaveLength(5);
       expect(s3.objects.get("backups/a")!.equals(data)).toBe(true);
       expect((await collect(await store.get("a"))).equals(data)).toBe(true);
       for (const n of ["b", "c", "d", "e"]) await store.put(n, Readable.from([Buffer.from(n)]));
