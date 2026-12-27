@@ -275,3 +275,12 @@ export async function recordConsent(ctx: AppContext, accountId: string, kind: st
     [accountId, kind, granted, textShown, source ?? null, ctx.clock.now(), phone ?? null],
   );
 }
+
+/** Whether this number's last word to this account was STOP. It holds for the number until that phone opts in again. */
+export async function saidStop(ctx: AppContext, accountId: string, phone: string): Promise<boolean> {
+  const r = await ctx.db.query<{ kind: string }>(
+    `SELECT kind FROM consent_records WHERE account_id = $1 AND phone = $2 AND kind IN ('sms_opt_in', 'sms_opt_out') ORDER BY created_at DESC, (kind = 'sms_opt_out') DESC LIMIT 1`,
+    [accountId, phone],
+  );
+  return r.rows[0]?.kind === "sms_opt_out";
+}

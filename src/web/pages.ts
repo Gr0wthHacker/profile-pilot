@@ -1,14 +1,14 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import type { AppContext } from "../context.js";
+import { type AppContext, inTx } from "../context.js";
 import { randomToken } from "../lib/crypto.js";
 import { formatUsPhone, normalizeUsMobile } from "../lib/phone.js";
 import { localParts, localTime, shortDate } from "../lib/time.js";
-import { type Account, getAccount, needsCheckout, recordConsent, releaseMobile, ValidationError } from "../services/accounts.js";
+import { type Account, getAccount, needsCheckout, recordConsent, releaseMobile, saidStop, ValidationError } from "../services/accounts.js";
 import { checkResumeToken, SIGN_IN_NEXT, type SignInNext, signInNext, startSignIn, startSignup, useResumeToken, validateSignup } from "../services/signup.js";
 import { hitRateLimit } from "../services/ratelimit.js";
 import { allowedPlan, annualOffered, applyCheckoutReturn, handleBillingEvent, priceLabel, startCheckout, trialDaysFor } from "../services/billing.js";
 import { maskPhone } from "../services/messaging.js";
-import { requestCancellation } from "../services/offboarding.js";
+import { requestCancellation, undoScheduledCancellation } from "../services/offboarding.js";
 import { AUTO_REPLY_TEXT, CONSENT_TEXT, connectGoogle, FREE_NOTICE, giveConsent, listLocationsFor, onboardingStep, selectLocation, sendOptInPrompt, startByTextLine, TEXTS_NEEDED, UserFacingError } from "../services/onboarding.js";
 import {
   checkCsrf,
@@ -243,12 +243,15 @@ ${tries < 20 ? "" : html`<p class="muted">If this doesn't change in a few minute
     wait: "We just sent it. Texts can take a minute or two to arrive.",
     taken: "That number already has an account.",
     agree: "Tick the texting box first, or text START from your phone.",
+    closing: "This account is already being closed, so its number can't be changed.",
   };
 
   /** The last step. With the texting box ticked at sign-up we have texted them; without it their own START turns texts on. */
   function textingPage(a: Account, q: Body): string {
     const line = formatUsPhone(a.texting_line);
-    const agreed = a.sms_consent_at !== null;
+    // After a STOP from that phone we can't text it, whatever the box said: only its own START turns texts back on.
+    const stopped = a.sms_opted_out_at !== null;
+    const agreed = a.sms_consent_at !== null && !stopped;
     const error = q.error ? html`<p class="error" role="alert">${TEXTING_ERRORS[q.error] ?? "Please enter a US mobile number."}</p>` : "";
     const wrongNumber = html`<h2>Wrong number?</h2>
 <form method="post" action="/onboarding/mobile"><input type="hidden" name="csrf" value="${csrfFor(a)}">
@@ -260,6 +263,7 @@ ${tries < 20 ? "" : html`<p class="muted">If this doesn't change in a few minute
         "Turn on texts",
         html`<h1>Turn on texts</h1><div class="card">
 ${q.updated === "1" ? html`<p role="status"><strong>Number updated.</strong></p>` : ""}${error}
+${stopped ? html`<p role="status"><strong>That phone texted STOP</strong>, so we've stopped texting it${a.offboard_at ? `, and your account closes on ${shortDate(localParts(a.offboard_at, a.timezone))}` : ""}. To carry on, text START from it. If it's the wrong number, enter the right one below.</p>` : ""}
 <p>${TEXTS_NEEDED}</p>
 <p><strong>${startByTextLine(line)}</strong> We have your number as ${maskPhone(a.mobile)}.</p>
 <p><a class="btn" href="sms:${a.texting_line}?&body=START">Text START</a></p>
@@ -504,6 +508,7 @@ ${error ? html`<p class="error" role="alert">${error}</p>` : ""}
     const b = fields(req.body);
     if (!a || !csrfOk(a, b.csrf)) return reply.redirect("/");
     if (onboardingStep(a, billingRequired) !== "texting") return reply.redirect("/onboarding");
+    if (a.sms_opted_out_at) return reply.redirect("/onboarding"); // the page says what a STOP means and what undoes it
     if (!a.sms_consent_at) return reply.redirect("/onboarding?error=agree");
     // Texts can take a minute to arrive; don't send a second one straight away.
     if (a.opt_in_prompted_at && ctx.clock.now().getTime() - a.opt_in_prompted_at.getTime() < 2 * 60_000) return reply.redirect("/onboarding?error=wait");
@@ -524,11 +529,20 @@ ${error ? html`<p class="error" role="alert">${error}</p>` : ""}
     if (await hitRateLimit(ctx, `optin_resend:${a.id}`, 3, 24 * 3600_000)) return reply.redirect("/onboarding?error=limit");
     // Agreeing to texts goes with the number: a different one needs the box again. The same number keeps the answer it has.
     const ticked = b.sms_consent === "yes";
-    const agreedAt = ticked ? ctx.clock.now() : mobile === a.mobile ? a.sms_consent_at : null;
+    // A phone that told us to stop stays stopped until it texts START, whoever ticks a box here.
+    const refused = await saidStop(ctx, a.id, mobile);
+    const agreedAt = refused ? null : ticked ? ctx.clock.now() : mobile === a.mobile ? a.sms_consent_at : null;
     if (mobile !== a.mobile) {
       // Their own half-finished sign-up under the right number is the usual reason it is taken.
       if (!(await releaseMobile(ctx, mobile, a.id))) return reply.redirect("/onboarding?error=taken");
-      await ctx.db.query(`UPDATE accounts SET mobile = $2, opt_in_prompted_at = NULL WHERE id = $1`, [a.id, mobile]);
+      // Whoever has the mistyped number may have answered STOP. That was about their phone, not this owner's
+      // account: the opt-out stays on record for that number, and the closing it scheduled is off.
+      const moved = await inTx(ctx, async (tc) => {
+        if (a.sms_opted_out_at && a.offboard_at && !(await undoScheduledCancellation(tc, a.id))) return false;
+        await tc.db.query(`UPDATE accounts SET mobile = $2, opt_in_prompted_at = NULL, sms_opted_out_at = NULL WHERE id = $1`, [a.id, mobile]);
+        return true;
+      });
+      if (!moved) return reply.redirect("/onboarding?error=closing");
     }
     await ctx.db.query(`UPDATE accounts SET sms_consent_at = $2 WHERE id = $1`, [a.id, agreedAt]);
     if (ticked || mobile !== a.mobile) await recordConsent(ctx, a.id, "sms_signup", ticked, smsDisclosure(siteFacts(ctx)), `ip:${req.ip}`, ctx.db, mobile);
