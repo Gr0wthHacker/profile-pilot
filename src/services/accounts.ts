@@ -154,6 +154,17 @@ export function isValidTimeZone(tz: string): boolean {
   }
 }
 
+const US_ZONE =
+  /^(?:US\/.+|America\/(?:New_York|Detroit|Indiana\/.+|Indianapolis|Fort_Wayne|Kentucky\/.+|Louisville|Chicago|Menominee|North_Dakota\/.+|Denver|Boise|Shiprock|Phoenix|Los_Angeles|Anchorage|Juneau|Sitka|Metlakatla|Yakutat|Nome|Adak|Atka|Puerto_Rico|Virgin|St_Thomas)|Pacific\/(?:Honolulu|Johnston|Guam|Saipan|Pago_Pago|Samoa|Midway))$/;
+
+/**
+ * The time zone a browser gave at sign-up, if it can be a US trade's. A browser that hides it says UTC, and someone signing up
+ * on holiday gives another country's: either would have us text them in the middle of the night at home.
+ */
+export function isUsTimeZone(tz: string): boolean {
+  return US_ZONE.test(tz) && isValidTimeZone(tz);
+}
+
 /** A sign-up with no card and nothing connected: it holds its mobile number for nobody. */
 export function unfinishedSignup(a: Pick<Account, "status" | "billing_status" | "google_refresh_token_enc">): boolean {
   return a.status === "pending" && a.billing_status === "none" && a.google_refresh_token_enc === null;

@@ -11,7 +11,7 @@ const secure = (ctx: AppContext) => ctx.config.PUBLIC_BASE_URL.startsWith("https
  * Cookie names. On https they carry the __Host- prefix: the browser then refuses the cookie unless it is Secure,
  * for this exact host and for the whole site, so nothing on a sibling subdomain can plant one of ours.
  */
-export function cookieName(ctx: AppContext, kind: "session" | "form" | "oauth" | "ops" | "ops_next"): string {
+export function cookieName(ctx: AppContext, kind: "session" | "form" | "oauth" | "ops" | "ops_next" | "invite"): string {
   return `${secure(ctx) ? "__Host-" : ""}pp_${kind}`;
 }
 
@@ -93,6 +93,21 @@ export function formToken(ctx: AppContext, req: FastifyRequest, reply: FastifyRe
     reply.setCookie(cookieName(ctx, "form"), v, { ...attributes(ctx), maxAge: 24 * 3600 });
   }
   return v;
+}
+
+const MAX_INVITE = 60;
+
+/**
+ * The code from an invite link (?invite=CODE), so whoever was sent one has nothing to type. Kept in a cookie, because people
+ * look at the prices first and come back to the form by another link. Only while sign-up asks for a code.
+ */
+export function inviteCode(ctx: AppContext, req: FastifyRequest, reply: FastifyReply): string | undefined {
+  if (!ctx.config.SIGNUP_INVITE_CODE) return undefined;
+  const name = cookieName(ctx, "invite");
+  const given = fields(req.query).invite?.trim().slice(0, MAX_INVITE);
+  if (!given) return req.cookies[name]?.slice(0, MAX_INVITE);
+  reply.setCookie(name, given, { ...attributes(ctx), maxAge: MAX_AGE_S });
+  return given;
 }
 
 export function checkFormToken(ctx: AppContext, req: FastifyRequest, token: unknown): boolean {

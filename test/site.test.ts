@@ -188,7 +188,7 @@ describe("the phone demo matches the app", () => {
     const block = /\/\/ answers:start([\s\S]*)\/\/ answers:end/.exec(js)![1]!;
     const readAnswer = new Function(`${block}; return readAnswer;`)() as (t: string) => string;
     const phrases = [
-      ..."YES|Yes!|yes, post it|yes please|Yes 👍|👍🏽|✅|k|approve|Sounds good|Looks good, thanks|SKIP|skip please|don’t post it|don't reply|no thank you|pass|No|nope|no way|Thanks for the kind words!|Yes we can fix that Tuesday|No problem, Sam!".split("|"),
+      ..."YES|Yes!|yes, post it|yes please|Yes 👍|👍🏽|✅|k|approve|Sounds good|Looks good, thanks|SKIP|skip please|don’t post it|don't reply|no thank you|pass|No|nope|no way|Thanks for the kind words!|Yes we can fix that Tuesday|Sí|si|¡Sí!|Si, gracias|sí por favor|Si, publícalo|Si necesita algo, llame|Sí señor, fue un placer|si no|No problem, Sam!".split("|"),
     ];
     for (const p of phrases) expect(readAnswer(p), p).toBe(isYes(p) ? "yes" : isSkip(p) ? "skip" : isNo(p) ? "no" : "own");
     for (const w of ["LINK", "review link please", "Send me my link", "QR code"]) expect([readAnswer(w), isLinkText(w)], w).toEqual(["link", true]);

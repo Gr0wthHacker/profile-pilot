@@ -8,7 +8,7 @@
     try {
       el.value = Intl.DateTimeFormat().resolvedOptions().timeZone;
     } catch {
-      /* the server falls back to Eastern time */
+      /* the server goes by the mobile's area code */
     }
   }
 
@@ -64,8 +64,8 @@
   // answers:start
   const EMOJI = /[\p{Extended_Pictographic}\p{Emoji_Modifier}\u{FE0F}\u{200D}]/gu;
   const THUMBS = /^(?:\u{1F44D}|\u{2705}|\u{1F44C}|\u{2714})(?:[\p{Emoji_Modifier}\u{FE0F}])*$/u;
-  const plain = (t) => t.trim().toLowerCase().replace(EMOJI, " ").replace(/[’]/g, "'").replace(/[.!,]+/g, " ").replace(/\s+/g, " ").trim();
-  const YES = /^(?:y|ya|yes|yess+|yep|yeah|yup|ok|okay|k|sure|post|post it|send|send it|approve|approved|looks good|sounds good|perfect|great|go ahead|do it)(?: (?:please|pls|thanks|thank you|thx|post it|send it|go ahead|do it|that's great|looks good|perfect))*$/;
+  const plain = (t) => t.normalize("NFC").trim().toLowerCase().replace(EMOJI, " ").replace(/[’]/g, "'").replace(/[.!¡,]+/g, " ").replace(/\s+/g, " ").trim();
+  const YES = /^(?:(?:y|ya|yes|yess+|yep|yeah|yup|ok|okay|k|sure|post|post it|send|send it|approve|approved|looks good|sounds good|perfect|great|go ahead|do it)(?: (?:please|pls|thanks|thank you|thx|post it|send it|go ahead|do it|that's great|looks good|perfect))*|s[ií](?: s[ií])*(?: (?:por favor|gracias|claro|adelante|est[aá] bien|perfecto|publ[ií]cal[oa]|publ[ií]quel[oa]|m[aá]ndal[oa]|env[ií]al[oa]))*)$/;
   const SKIP = /^(?:skip|skip (?:it|this|this one|that one)|pass|no thanks|no thank you|nah skip|no skip|ignore|ignore it|don'?t post|don'?t post it|do not post|do not post it|don'?t reply|no reply)(?: please| pls| thanks)?$/;
   const NO = /^(?:no|n|nope|nah|no way)$/;
   const STOPS = ["STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT", "REVOKE", "OPTOUT"];

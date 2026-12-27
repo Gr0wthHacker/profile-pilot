@@ -3,6 +3,7 @@ import type { AppContext } from "../../context.js";
 import { longDate } from "../../lib/time.js";
 import { annualOffered } from "../../services/billing.js";
 import { privacyPage, termsPage } from "../legal.js";
+import { inviteCode } from "../session.js";
 import { assetUrl, compressHtml, encodingFor, siteAssets } from "./assets.js";
 import type { SiteFacts } from "./content.js";
 import { callsPage, guidePage, howPage, plainPage, pricingPage, questionsPage, sitemap } from "./pages.js";
@@ -61,7 +62,11 @@ export function registerSite(app: FastifyInstance, ctx: AppContext): void {
   for (const [path, render] of Object.entries(pages)) {
     // Nothing on these pages depends on the visitor, so each is built once.
     let built: string | undefined;
-    app.get(path, async (req, reply) => sendSite(req, reply, (built ??= render()), "public, max-age=300"));
+    app.get(path, async (req, reply) => {
+      // An invite link can point at any page. The page is the same for everyone, the cookie it sets isn't.
+      const invited = (req.query as { invite?: unknown }).invite !== undefined && inviteCode(ctx, req, reply) !== undefined;
+      return sendSite(req, reply, (built ??= render()), invited ? "private, no-store" : "public, max-age=300");
+    });
   }
 
   app.get("/site/:file", async (req, reply) => {

@@ -21,6 +21,7 @@ import {
   currentAccount,
   fields,
   formToken,
+  inviteCode,
   oauthBindingMatches,
   setSession,
   startOAuthBinding,
@@ -64,17 +65,14 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
 
   // ---------- Landing and sign-up ----------
 
-  /** The code from an invite link (/start?invite=CODE), so whoever was sent one has nothing to type. */
-  const inviteFrom = (req: FastifyRequest) => fields(req.query).invite;
-
   app.get("/", async (req, reply) => {
     if (await current(req)) return reply.redirect("/onboarding");
-    return sendSite(req, reply, homePage(siteFacts(ctx), formToken(ctx, req, reply), { invite: inviteFrom(req) }), "private, no-cache");
+    return sendSite(req, reply, homePage(siteFacts(ctx), formToken(ctx, req, reply), { invite: inviteCode(ctx, req, reply) }), "private, no-cache");
   });
 
   app.get("/start", async (req, reply) => {
     if (await current(req)) return reply.redirect("/onboarding");
-    return sendSite(req, reply, startPage(siteFacts(ctx), formToken(ctx, req, reply), undefined, { invite: inviteFrom(req) }), "private, no-cache");
+    return sendSite(req, reply, startPage(siteFacts(ctx), formToken(ctx, req, reply), undefined, { invite: inviteCode(ctx, req, reply) }), "private, no-cache");
   });
 
   // Someone reloading the address after an error on the form.

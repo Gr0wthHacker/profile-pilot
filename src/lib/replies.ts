@@ -18,20 +18,27 @@ export function isTapback(text: string): boolean {
   );
 }
 
-/** A yes, said briefly: "YES please", "yes, post it", "Looks good", "👍🏽", "Yes 👍". */
+/**
+ * A yes in Spanish, with or without its accent: "Sí", "si", "sí, gracias", "Si, publícalo". Only when nothing else is in the text:
+ * "si" also means "if", and opens replies an owner writes to a customer ("Si necesita algo más, llámenos").
+ */
+const SI = "s[ií](?: s[ií])*(?: (?:por favor|gracias|claro|adelante|est[aá] bien|perfecto|publ[ií]cal[oa]|publ[ií]quel[oa]|m[aá]ndal[oa]|env[ií]al[oa]))*";
+
+/** A yes, said briefly: "YES please", "yes, post it", "Looks good", "👍🏽", "Yes 👍", "Sí". */
 export function isYes(text: string): boolean {
   const raw = text.trim();
   if (THUMBS.test(raw.replace(/\s+/g, ""))) return true;
-  const t = raw.replace(EMOJI, " ").toLowerCase().replace(/[.!,]+/g, " ").replace(/\s+/g, " ").trim();
+  // Some phones send the accent as a character of its own: put it back on its letter.
+  const t = raw.normalize("NFC").replace(EMOJI, " ").toLowerCase().replace(/[.!¡,]+/g, " ").replace(/\s+/g, " ").trim();
   if (!t) return false;
   const lead = "(?:y|ya|yes|yess+|yep|yeah|yup|ok|okay|k|sure|post|post it|send|send it|approve|approved|looks good|sounds good|perfect|great|go ahead|do it)";
   const tail = "(?: (?:please|pls|thanks|thank you|thx|post it|send it|go ahead|do it|that's great|looks good|perfect))*";
-  return new RegExp(`^${lead}${tail}$`).test(t);
+  return new RegExp(`^(?:${lead}${tail}|${SI})$`).test(t);
 }
 
 /** A yes that is just as often a comment on whatever was texted last: a thumbs-up, "great", "ok", "perfect thanks". */
 export function isLooseYes(text: string): boolean {
-  return isYes(text) && !/^(?:y|ya|yes+|yep|yeah|yup|post|send|approve|go|do)\b/i.test(text.trim());
+  return isYes(text) && !/^¡?(?:y|ya|yes+|yep|yeah|yup|post|send|approve|go|do|s[ií])(?![\p{L}\p{N}])/iu.test(text.normalize("NFC").trim());
 }
 
 const OPT_OUT = /\bunsubscribe\b|\bstop (?:texting|messaging|sending)\b|\bopt (?:me )?out\b/;

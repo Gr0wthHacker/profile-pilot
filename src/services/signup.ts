@@ -1,8 +1,8 @@
 import { type AppContext, signedByUs } from "../context.js";
 import { hmac, randomToken, safeEqual } from "../lib/crypto.js";
-import { normalizeUsMobile, normalizeUsPhone, pickTextingLine } from "../lib/phone.js";
+import { normalizeUsMobile, normalizeUsPhone, pickTextingLine, timeZoneOfNumber } from "../lib/phone.js";
 import { enqueue } from "../queue/queue.js";
-import { type Account, cleanEmail, cleanName, findByMobile, firstName, getAccount, isValidTimeZone, recordConsent, ValidationError } from "./accounts.js";
+import { type Account, cleanEmail, cleanName, findByMobile, firstName, getAccount, isUsTimeZone, recordConsent, ValidationError } from "./accounts.js";
 import { maskPhone } from "./messaging.js";
 import { hitRateLimit } from "./ratelimit.js";
 
@@ -47,7 +47,8 @@ export function validateSignup(input: SignupInput): CleanSignup {
   if (!ownerName) throw new ValidationError("Please enter your name.");
   if (!mobile) throw new ValidationError("Please enter a US mobile number.");
   const email = cleanEmail(input.email);
-  const timezone = input.timezone && isValidTimeZone(input.timezone) ? input.timezone : "America/New_York";
+  // Without JavaScript the form can't say. They can change it on their account page.
+  const timezone = input.timezone && isUsTimeZone(input.timezone) ? input.timezone : timeZoneOfNumber(mobile);
   return { ownerName, businessName: businessName || null, mobile, email, timezone };
 }
 
