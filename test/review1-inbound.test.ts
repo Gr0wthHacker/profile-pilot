@@ -80,4 +80,14 @@ describe("moving to a new number", () => {
     await ownerTexts(t, "START", { from: NEW });
     expect((await requireAccount(t.ctx, a.id)).mobile).toBe(NEW);
   });
+
+  it("STOP covers an account of its own that phone has set up meanwhile", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    await requestMobileChange(t.ctx, a, NEW);
+    const own = await createActiveAccount(t, { mobile: NEW, locationId: "777" });
+    await ownerTexts(t, "STOP", { from: NEW });
+    expect(await requireAccount(t.ctx, own.id)).toMatchObject({ sms_opted_out_at: expect.any(Date), offboard_at: expect.any(Date) });
+    expect(await requireAccount(t.ctx, a.id)).toMatchObject({ pending_mobile: null, sms_opted_out_at: null });
+  });
 });

@@ -69,7 +69,12 @@ export async function handleInboundSms(ctx: AppContext, sms: InboundSms): Promis
   try {
     if (moving && answer) {
       if (answer === "yes") await completeMobileChange(ctx, moving, mobile!, messageId);
-      else if (answer === "no") await declineMobileChange(ctx, moving, mobile!, messageId);
+      else if (answer === "no") {
+        await declineMobileChange(ctx, moving, mobile!, messageId);
+        // The same phone has an account of its own (set up since the move was asked for): STOP covers those texts as well.
+        const own = isNo(text) ? null : await findByMobile(ctx, mobile!);
+        if (own) return await routeInbound(ctx, own, { ...sms, media }, text, messageId, otherMedia);
+      }
       else await sendToOwner(ctx, moving, { kind: "help", body: helpText(ctx), to: mobile! });
       return "mobile_change";
     }
