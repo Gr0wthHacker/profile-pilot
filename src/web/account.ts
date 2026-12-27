@@ -19,6 +19,7 @@ export function registerAccountPages(app: FastifyInstance, ctx: AppContext, send
   const DONE: Record<string, string> = {
     details: "Saved.",
     mobile: "Almost done. We texted your new number: reply YES from that phone and it takes over. Until then nothing changes.",
+    mobile_start: "That phone told us to stop texting it, so we haven't. If it's yours, text START from it to {line} and it takes over. Until then nothing changes.",
     mobile_cancelled: "Your number stays as it was.",
     email: "Almost done. We emailed a link to the new address: open it to switch over. Until then nothing changes.",
     email_changed: "Your email is changed.",
@@ -35,7 +36,7 @@ export function registerAccountPages(app: FastifyInstance, ctx: AppContext, send
       "Account settings",
       html`<h1>Account settings</h1>
 <p><a href="/history">Back to your history</a></p>
-${done && DONE[done] ? html`<div class="banner ok" role="status">${DONE[done]}</div>` : ""}
+${done && DONE[done] ? html`<div class="banner ok" role="status">${DONE[done].replace("{line}", formatUsPhone(a.texting_line))}</div>` : ""}
 ${a.operator_hold_at ? html`<div class="banner" role="status"><strong>Your account is on hold.</strong> Review replies and posts are paused for now. Questions: <a href="mailto:${ctx.config.SUPPORT_EMAIL}">${ctx.config.SUPPORT_EMAIL}</a></div>` : ""}
 <h2 id="mobile">Mobile number</h2>
 <form class="card" method="post" action="/account/mobile">${csrf}${err("mobile")}
@@ -115,8 +116,7 @@ ${TIME_ZONES.map(([z, label]) => html`<option value="${z}" ${z === a.timezone ? 
     "/account/mobile",
     "mobile",
     async (a, b) => {
-      await requestMobileChange(ctx, a, b.mobile ?? "");
-      return "mobile";
+      return (await requestMobileChange(ctx, a, b.mobile ?? "")) === "start" ? "mobile_start" : "mobile";
     },
     "mobile",
   );

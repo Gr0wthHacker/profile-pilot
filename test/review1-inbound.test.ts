@@ -66,4 +66,18 @@ describe("moving to a new number", () => {
       expect((await requireAccount(t.ctx, a.id)).mobile).toBe(a.mobile);
     }
   });
+
+  it("a number that said stop isn't texted again when the owner asks again, but its own START still works", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    expect(await requestMobileChange(t.ctx, a, NEW)).toBe("texted");
+    await drain(t.ctx);
+    await ownerTexts(t, "Stop texting me", { from: NEW });
+    expect(lastText(t, NEW)).toBe("Profile Pilot: OK, you won't get any texts from us at this number.");
+    expect(await requestMobileChange(t.ctx, await requireAccount(t.ctx, a.id), NEW)).toBe("start");
+    await drain(t.ctx);
+    expect(textsTo(t, NEW)).toHaveLength(2);
+    await ownerTexts(t, "START", { from: NEW });
+    expect((await requireAccount(t.ctx, a.id)).mobile).toBe(NEW);
+  });
 });

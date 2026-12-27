@@ -4,7 +4,7 @@ import { formatUsPhone, normalizeUsMobile } from "../lib/phone.js";
 import { clip, stripContactsAndLinks } from "../lib/text.js";
 import { DAY } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
-import { type Account, businessName, cleanEmail, cleanName, findByMobile, firstName, getAccount, isValidTimeZone, needsCheckout, recordConsent, releaseMobile, unfinishedSignup, ValidationError } from "./accounts.js";
+import { type Account, businessName, cleanEmail, cleanName, findByMobile, firstName, getAccount, isValidTimeZone, needsCheckout, recordConsent, releaseMobile, saidStop, unfinishedSignup, ValidationError } from "./accounts.js";
 import { catchUpTrialReminder } from "./billing.js";
 import { sendToOwner } from "./messaging.js";
 import { undoScheduledCancellation } from "./offboarding.js";
@@ -125,8 +125,11 @@ export function mobileChangeText(a: Account): string {
 
 const ending = (e164: string) => `the number ending ${e164.slice(-4)}`;
 
-/** Ask to move the account to a new mobile number: nothing changes until a YES arrives from it. */
-export async function requestMobileChange(ctx: AppContext, a: Account, typed: string): Promise<void> {
+/**
+ * Ask to move the account to a new mobile number: nothing changes until a YES arrives from it. A number that has
+ * told this account to stop is never texted first again; "start" means its owner has to text START to us instead.
+ */
+export async function requestMobileChange(ctx: AppContext, a: Account, typed: string): Promise<"texted" | "start"> {
   const mobile = normalizeUsMobile(typed);
   if (!mobile) throw new ValidationError("Please enter a US mobile number.");
   if (mobile === a.mobile) throw new ValidationError("That's already the mobile number on your account.");
@@ -139,9 +142,10 @@ export async function requestMobileChange(ctx: AppContext, a: Account, typed: st
   if (holder && !unfinishedSignup(holder)) throw new ValidationError("That number already has its own Profile Pilot account.");
   const claimed = await ctx.db.query(`SELECT 1 FROM accounts WHERE pending_mobile = $1 AND id <> $2 AND pending_mobile_at > $3 AND status = 'active'`, [mobile, a.id, new Date(now.getTime() - MOBILE_CHANGE_TTL_MS)]);
   if (claimed.rowCount) throw new ValidationError("That number is being confirmed for another account. Please try again tomorrow.");
+  const refused = await saidStop(ctx, a.id, mobile);
   await inTx(ctx, async (tc) => {
     await tc.db.query(`UPDATE accounts SET pending_mobile = $2, pending_mobile_at = $3 WHERE id = $1`, [a.id, mobile, now]);
-    await sendToOwner(tc, a, { kind: "opt_in_prompt", body: mobileChangeText(a), to: mobile });
+    if (!refused) await sendToOwner(tc, a, { kind: "opt_in_prompt", body: mobileChangeText(a), to: mobile });
     // The old number hears about it first, while there is still time to stop it. (After a STOP it gets nothing.)
     if (!a.sms_opted_out_at) {
       await sendToOwner(tc, a, {
@@ -150,6 +154,7 @@ export async function requestMobileChange(ctx: AppContext, a: Account, typed: st
       });
     }
   });
+  return refused ? "start" : "texted";
 }
 
 export async function cancelMobileChange(ctx: AppContext, accountId: string): Promise<void> {
