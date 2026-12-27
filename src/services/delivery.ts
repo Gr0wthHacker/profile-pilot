@@ -125,7 +125,7 @@ export async function recordAddressEvent(ctx: AppContext, e: AddressEvent): Prom
     if (e.reason === "complaint" || a.status !== "active" || !a.sms_opt_in_at || a.sms_opted_out_at) continue;
     await sendToOwner(ctx, a, {
       kind: "email_problem",
-      body: `Profile Pilot: our emails to ${a.email} are bouncing, so you won't get copies or sign-in links there. Texts still work. To change the address, write to ${ctx.config.SUPPORT_EMAIL}.`,
+      body: `Profile Pilot: our emails to ${a.email} are bouncing, so you won't get copies or sign-in links there. Texts still work. Change the address at ${ctx.config.PUBLIC_BASE_URL}/account (sign in with Google), or write to ${ctx.config.SUPPORT_EMAIL}.`,
       once: `email_dead:${createHash("sha256").update(address).digest("hex").slice(0, 16)}`,
     });
   }
