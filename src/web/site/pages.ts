@@ -479,7 +479,7 @@ export function startPage(f: SiteFacts, token: string, error?: string, values: F
 <div class="start-next"><h2 class="small">What happens next</h2>
 <ol class="next">${setupSteps(f).slice(1).map(([h, p]) => html`<li><span><strong>${h}.</strong> ${p}</span></li>`)}</ol>
 <p>${f.calls ? `Pilot is $${PRICE.pilot} a month and Pilot + Calls is $${PRICE.calls}` : `It's $${PRICE.pilot} a month`} after ${f.trialDays} days.</p>
-<p>Stopped part way? Fill in the form again with the same mobile and we'll send you a new link. All set up? <a href="/login">Sign in with Google</a></p></div>
+<p>Stopped part way? Fill in the form again with the same mobile and we'll send you a new link. All set up? <a href="/login">Sign in</a></p></div>
 </div></section>`;
   return sitePage(f, { path: "/start", title: `${error ? "Error: " : ""}Start your free trial | Profile Pilot`, description: `Try Profile Pilot free for ${f.trialDays} days. Review replies, job photos and your Google numbers, all by text.`, top: "canary", noindex: Boolean(error) }, body);
 }

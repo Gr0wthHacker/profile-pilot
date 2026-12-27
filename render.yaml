@@ -10,7 +10,7 @@
 # - Leave a value blank to mean "not set".
 databases:
   - name: profile-pilot-db
-    plan: 0.1c-256mb # smallest; 100 connections. Move up for point-in-time recovery needs or when CPU stays busy
+    plan: 0.5c-1g # the 256 MB plan is for trying things out. Recovery to a point in time needs a Pro workspace (7 days back)
     region: oregon # can't be changed later, and all three must match
     postgresMajorVersion: "17"
     ipAllowList: [] # nothing outside Render can connect. Without this line the database is open to the internet
@@ -30,6 +30,8 @@ envVarGroups:
       - { key: S3_REGION, value: auto } # auto for Cloudflare R2; the bucket's region on AWS
       - { key: WORKER_CONCURRENCY, value: "8" }
       - { key: CALLS_TIER_ENABLED, value: "false" }
+      - { key: BILLING_GRACE_DAYS, value: "14" } # how long an account is kept after its subscription lapses
+      - { key: CONSENT_RETENTION_YEARS, value: "5" }
 
 services:
   - type: web

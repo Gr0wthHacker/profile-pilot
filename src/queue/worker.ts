@@ -2,8 +2,8 @@ import { checkForwarding, forwardingTestTimeout, processCall, provisionNumber, q
 import { randomUUID } from "node:crypto";
 import { SendRejectedError } from "../adapters/types.js";
 import { type AppContext, withLogFields } from "../context.js";
-import { offboard, purgeExpired, sweepOffboarding } from "../services/offboarding.js";
-import { sendCheckoutReminder, sendTrialEndingText } from "../services/billing.js";
+import { offboard, purgeExpired, sendClosedEmail, sweepOffboarding } from "../services/offboarding.js";
+import { sendBillingEndedNotice, sendCheckoutReminder, sendTrialEndingText, syncStripeCustomer } from "../services/billing.js";
 import { accountsDueForNoPostNudge, afterOptIn, dayThreeCheckIn, enableReviewNotifications, sendNoPostNudge } from "../services/onboarding.js";
 import { alertOnce } from "../services/alerting.js";
 import { recordReceipt, sendTextsFailingEmail } from "../services/delivery.js";
@@ -14,6 +14,7 @@ import { checkReplyState, expireDraft, expireOverdue, handleReviewNotification, 
 import { redact } from "../lib/redact.js";
 import { HOUR, nextSendableTime } from "../lib/time.js";
 import { queueDueSummaries, sendWeeklySummary } from "../services/summary.js";
+import { sendNewEmailLink } from "../services/details.js";
 import { sendSignupEmail } from "../services/signup.js";
 import { RetryAfterError } from "../lib/http.js";
 import { type Account, GoogleDisconnectedError, isServiceable } from "../services/accounts.js";
@@ -67,6 +68,10 @@ const handlers: { [T in JobType]: Handler<T> } = {
     throw new Error("no text with this id yet");
   },
   "account.texts_failing": (ctx, p) => sendTextsFailingEmail(ctx, p.accountId, p.reason),
+  "account.confirm_new_email": (ctx, p) => sendNewEmailLink(ctx, p.accountId),
+  "account.closed_email": (ctx, p) => sendClosedEmail(ctx, p.accountId),
+  "billing.ended_notice": (ctx, p) => sendBillingEndedNotice(ctx, p),
+  "billing.sync_customer": (ctx, p) => syncStripeCustomer(ctx, p.accountId),
 };
 
 /** Recurring work, run every few minutes: Monday summaries, expired drafts, daily per-account checks, the daily purge. */
@@ -113,6 +118,7 @@ async function queueDailyAccountChecks(ctx: AppContext, day: string): Promise<vo
 /** Job types whose final failure leaves a customer worse off than a missed text: page a person. */
 const ALERT_ON_FAILURE: ReadonlySet<JobType> = new Set<JobType>([
   "account.offboard",
+  "billing.ended_notice", // the one warning before a lapsed account's data is deleted
   "review.post_reply",
   "photo.process",
   "retention.purge",

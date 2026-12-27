@@ -46,7 +46,8 @@ describe("leaving", () => {
     expect(await ownerTexts(t, "STOP")).toBe("stop"); // a second STOP sends nothing more
     expect(textsTo(t).filter((m) => m.includes("unsubscribed"))).toHaveLength(1);
     expect(t.mocks.google.revoked).toEqual([]);
-    expect(await ownerTexts(t, "yes")).toBe("start"); // "yes" during the grace period resubscribes...
+    expect(await ownerTexts(t, "yes")).toBe("ignored_opted_out"); // only START lifts the carrier's block, so only START undoes a STOP
+    expect(await ownerTexts(t, "START")).toBe("start"); // START during the grace period resubscribes...
     expect(await ownerTexts(t, "STOP")).toBe("stop"); // ...and STOP again restarts the clock
 
     t.clock.advance(3 * DAY + 60_000);
@@ -124,10 +125,10 @@ describe("leaving", () => {
     expect(acct.rows[0]?.status).toBe("deleted");
   });
 
-  it("the Stripe subscription ending also offboards", async () => {
+  it("cancelling the subscription in Stripe's portal also offboards", async () => {
     const t = await createTestEnv();
     const a = await createActiveAccount(t);
-    await handleBillingEvent(t.ctx, { type: "subscription_deleted", customerId: "cus_1", subscriptionId: "sub_1" });
+    await handleBillingEvent(t.ctx, { type: "subscription_deleted", customerId: "cus_1", subscriptionId: "sub_1", reason: "cancellation_requested" });
     await drain(t.ctx);
     const acct = await t.ctx.db.query<{ status: string }>(`SELECT status FROM accounts WHERE id = $1`, [a.id]);
     expect(acct.rows[0]?.status).toBe("deleted");

@@ -149,10 +149,10 @@ export function signupForm(f: SiteFacts, token: string, error?: string, values: 
 <input type="hidden" name="form_token" value="${token}">
 <input type="hidden" name="timezone" id="tz">
 ${error ? html`<p class="error" role="alert" id="form-error" tabindex="-1"${bad ? "" : html` autofocus`}>${error}</p>` : ""}
-<div class="field"><label for="owner_name">Your name</label><input id="owner_name" name="owner_name" type="text" autocomplete="name" required${flag("owner_name")} value="${values.owner_name ?? ""}"></div>
-<div class="field"><label for="mobile">Mobile number</label><input id="mobile" name="mobile" type="tel" inputmode="tel" autocomplete="tel" required${flag("mobile", "mobile-h")} value="${values.mobile ?? ""}"><small id="mobile-h">US mobile numbers only. This is the phone we text.</small>
+<div class="field"><label for="owner_name">Your name</label><input id="owner_name" name="owner_name" type="text" autocomplete="name" maxlength="80" required${flag("owner_name")} value="${values.owner_name ?? ""}"></div>
+<div class="field"><label for="mobile">Mobile number</label><input id="mobile" name="mobile" type="tel" inputmode="tel" autocomplete="tel" maxlength="40" required${flag("mobile", "mobile-h")} value="${values.mobile ?? ""}"><small id="mobile-h">US mobile numbers only. This is the phone we text.</small>
 <p class="fine consent">${smsDisclosure(f)} See our <a href="/terms">Terms</a> and <a href="/privacy">Privacy Policy</a>.</p></div>
-<div class="field"><label for="email">Email</label><input id="email" name="email" type="email" autocomplete="email" required${flag("email", "email-h")} value="${values.email ?? ""}"><small id="email-h">Your setup link goes here, and so does a copy of every text.</small></div>
+<div class="field"><label for="email">Email</label><input id="email" name="email" type="email" autocomplete="email" maxlength="254" required${flag("email", "email-h")} value="${values.email ?? ""}"><small id="email-h">Your setup link goes here, and so does a copy of every text.</small></div>
 <button class="btn" type="submit">Email me the link</button>
 <p class="fine">No card on this step. You add one next, and new customers pay $0 today. Cancel any time by text or on the website.</p>
 </form>`;

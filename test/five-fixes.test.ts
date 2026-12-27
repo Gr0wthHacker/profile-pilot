@@ -24,7 +24,7 @@ async function cardButNoSetup(t: TestEnv) {
 async function signedIn(t: TestEnv, accountId: string) {
   const app = await buildServer(t.ctx);
   const value = `${accountId}.0.${Math.floor(t.clock.now().getTime() / 1000) + 3600}`;
-  const cookie = `pp_session=${value}.${hmac(t.ctx.sessionSecret, `session:${value}`)}`;
+  const cookie = `__Host-pp_session=${value}.${hmac(t.ctx.sessionSecret, `session:${value}`)}`;
   return {
     get: (url: string) => app.inject({ method: "GET", url, headers: { cookie } }),
     post: (url: string, form: Record<string, string>) => app.inject({ method: "POST", url, headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, payload: new URLSearchParams(form).toString() }),
@@ -67,7 +67,7 @@ describe("1. a card on file with setup unfinished", () => {
     await requestCancellation(u.ctx, c.a.id, "cancelled on the web");
     u.clock.set(new Date(c.trialEnd.getTime() - 2 * DAY + HOUR));
     await drain(u.ctx);
-    expect(u.mocks.email.sent).toHaveLength(0);
+    expect(u.mocks.email.sent.filter((m) => /trial|setup/i.test(m.subject))).toHaveLength(0);
   });
 
   it("can cancel from the setup page, and isn't charged", async () => {

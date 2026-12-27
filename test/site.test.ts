@@ -112,13 +112,13 @@ describe("public site", () => {
       method: "POST",
       url: "/signup",
       headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
-      payload: new URLSearchParams({ form_token: token, owner_name: 'Maria "M" <b>', mobile: "123", email: "maria@example.com" }).toString(),
+      payload: new URLSearchParams({ form_token: token, owner_name: 'Maria "M" O&N', mobile: "123", email: "maria@example.com" }).toString(),
     });
     expect(res.statusCode).toBe(400);
     expect(res.body).toContain("<title>Error: Start your free trial");
     expect(res.body).toMatch(/id="mobile"[^>]*aria-invalid="true" aria-describedby="form-error mobile-h" autofocus/);
     expect(res.body.match(/aria-invalid/g)).toHaveLength(1);
-    expect(res.body).toContain('value="Maria &quot;M&quot; &lt;b&gt;"');
+    expect(res.body).toContain('value="Maria &quot;M&quot; O&amp;N"');
     expect((await get(on, "/signup")).headers.location).toBe("/start");
   });
 

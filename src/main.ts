@@ -7,6 +7,7 @@ import { systemClock } from "./lib/time.js";
 import { startWorker } from "./queue/worker.js";
 import { alertOnce } from "./services/alerting.js";
 import { startWatchdog } from "./services/health.js";
+import { verifyPrices } from "./services/billing.js";
 import { buildServer } from "./web/server.js";
 
 const config = loadConfig();
@@ -24,6 +25,8 @@ await withLogFields({ service }, async () => {
   const applied = await migrate(db);
   const ctx = createContext({ config, db, adapters: buildAdapters(config), clock: systemClock });
   if (applied.length) ctx.log.info("database migrated", { applied: applied.join(", ") });
+  // A wrong price id would charge people an amount our pages never mentioned: check once, and tell a person.
+  void verifyPrices(ctx).catch((e) => ctx.log.error("price check failed", { error: (e as Error).message }));
 
   const mocked = mockModes(config);
   if (mocked.length) ctx.log.warn("running with mock adapters: nothing real is sent or posted for these", { mocked });

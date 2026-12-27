@@ -185,12 +185,17 @@ export type BillingEvent = (
       periodEnd?: Date;
       plan?: Plan;
       interval?: BillingInterval;
-      /** Stripe's pause_collection is set: the subscription stays "active" but nothing is collected. Undefined means not reported (kept as is). */
+      /** Collection is paused, or the subscription itself is (Stripe's portal can do either). Undefined means not reported (kept as is). */
       collectionPaused?: boolean;
+      /** Set to end on this date (cancelled in the portal, still running). Null: not ending. Undefined: not reported. */
+      endsAt?: Date | null;
     }
-  | { type: "subscription_deleted"; customerId: string; subscriptionId: string }
-  | { type: "trial_will_end"; customerId: string; trialEnd: Date | null }
+  /** `reason` is Stripe's: cancellation_requested, payment_failed, payment_disputed... */
+  | { type: "subscription_deleted"; accountId?: string; customerId: string; subscriptionId: string; reason?: string }
+  | { type: "trial_will_end"; accountId?: string; customerId: string; trialEnd: Date | null }
   | { type: "payment_failed"; customerId: string; subscriptionId?: string }
+  /** The bank wants the owner to confirm the payment (3D Secure). `url` is Stripe's hosted page for it. */
+  | { type: "payment_action_required"; customerId: string; subscriptionId?: string; url?: string }
   | { type: "checkout_expired"; accountId: string; customerId?: string }
   /** A card payment was disputed (charge.dispute.created). Stripe's dispute names the charge, not the customer. */
   | { type: "dispute_opened"; disputeId: string; chargeId?: string; customerId?: string; status: string; reason?: string; amount?: number; currency?: string }
@@ -216,6 +221,12 @@ export interface BillingAdapter {
   cancelSubscription(subscriptionId: string): Promise<void>;
   /** The Stripe customer a charge belongs to (a dispute event only names the charge). Null if the charge has none. */
   customerForCharge(chargeId: string): Promise<string | null>;
+  /** What a finished Checkout did, read straight from Stripe, for an owner who is back before the webhook. Null while it isn't complete. */
+  completedCheckout(sessionId: string): Promise<BillingEvent[] | null>;
+  /** Receipts and Stripe's own emails go to the address on the customer, so it follows a change here. */
+  updateCustomer(customerId: string, input: { email: string; name: string }): Promise<void>;
+  /** Compare the configured prices with what our pages say. Returns one line per problem; empty when all is well. */
+  checkPrices(expected: Record<Plan, Record<BillingInterval, number>>): Promise<string[]>;
   parseWebhook(rawBody: string, signature: string | undefined): BillingEvent;
 }
 

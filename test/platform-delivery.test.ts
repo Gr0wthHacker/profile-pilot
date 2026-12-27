@@ -170,7 +170,7 @@ describe("Telnyx's own STOP block", () => {
     expect(t.mocks.alerts.sent).toHaveLength(0);
     expect(t.mocks.email.sent).toHaveLength(1);
     expect(t.mocks.email.sent[0]!.text).toContain("Reply START before then");
-    expect(t.mocks.email.sent[0]!.text).toContain("We couldn't get this to (***) ***-0142 as a text");
+    expect(t.mocks.email.sent[0]!.text).toContain("(***) ***-0142 no longer takes texts from us");
   });
 
   it("START's confirmation waits for the block to lift; if it never does the owner is told to text START", async () => {
@@ -188,10 +188,10 @@ describe("Telnyx's own STOP block", () => {
     await drain(t.ctx);
     expect(textsTo(t).at(-1)).toContain("you're back on");
 
-    // "Yes" after STOP counts for us, but only START lifts Telnyx's block.
+    // START reached us, but Telnyx still refuses the number.
     await ownerTexts(t, "STOP");
     refusals = 100;
-    await ownerTexts(t, "YES");
+    await ownerTexts(t, "START");
     for (let i = 0; i < 4; i++) {
       t.clock.advance(10 * 60_000);
       await drain(t.ctx);

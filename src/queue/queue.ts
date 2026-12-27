@@ -37,7 +37,11 @@ export type JobPayloads = {
   "call.test_timeout": { testId: string };
   "calls.check": { accountId: string };
   "google.enable_notifications": { accountId: string };
-  "account.signup_email": { accountId: string; kind: "confirm" | "existing" };
+  "account.signup_email": { accountId: string; kind: "confirm" | "existing" | "sign_in" };
+  "account.closed_email": { accountId: string };
+  "account.confirm_new_email": { accountId: string };
+  "billing.ended_notice": { accountId: string; endedAt: string; paymentFailed: boolean; reminder: boolean };
+  "billing.sync_customer": { accountId: string };
   "message.receipt": { receipt: DeliveryReceipt };
   "account.texts_failing": { accountId: string; reason: TextFailure };
 };

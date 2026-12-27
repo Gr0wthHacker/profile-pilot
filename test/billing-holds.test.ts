@@ -81,7 +81,7 @@ describe("card disputes", () => {
     const { hmac } = await import("../src/lib/crypto.js");
     const app = await buildServer(t.ctx);
     const value = `${a.id}.0.${Math.floor(t.clock.now().getTime() / 1000) + 3600}`;
-    const res = await app.inject({ method: "GET", url: "/history", headers: { cookie: `pp_session=${value}.${hmac(t.ctx.sessionSecret, `session:${value}`)}` } });
+    const res = await app.inject({ method: "GET", url: "/history", headers: { cookie: `__Host-pp_session=${value}.${hmac(t.ctx.sessionSecret, `session:${value}`)}` } });
     expect(res.body).toContain("A card payment on this account is disputed.");
     await app.close();
   });

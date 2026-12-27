@@ -269,6 +269,19 @@ export class MockBilling implements BillingAdapter {
   async customerForCharge(chargeId: string) {
     return this.chargeCustomers.get(chargeId) ?? null;
   }
+  /** Checkout session id → what it did, as Stripe would report a finished one. */
+  completed = new Map<string, BillingEvent[]>();
+  async completedCheckout(sessionId: string) {
+    return this.completed.get(sessionId) ?? null;
+  }
+  customers = new Map<string, { email: string; name: string }>();
+  async updateCustomer(customerId: string, input: { email: string; name: string }) {
+    this.customers.set(customerId, { ...input });
+  }
+  priceProblems: string[] = [];
+  async checkPrices() {
+    return this.priceProblems;
+  }
   /** Mock webhooks are already in our BillingEvent shape. */
   parseWebhook(rawBody: string, signature: string | undefined): BillingEvent {
     if (signature !== "mock") throw new WebhookAuthError("bad mock signature");

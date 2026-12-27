@@ -93,6 +93,7 @@ export async function createTestEnv(env: Record<string, string> = {}): Promise<T
     db = openDb(dbUrl);
   } else {
     db = await createPgliteDb();
+    openDbs.push(db); // each one holds a whole Postgres in memory: closed after the test, like the real connections
   }
   await migrate(db);
   const clock = new ManualClock(T0);

@@ -1,8 +1,8 @@
 import { type AppContext, signedByUs } from "../context.js";
 import { hmac, randomToken, safeEqual } from "../lib/crypto.js";
-import { normalizeUsPhone, pickTextingLine } from "../lib/phone.js";
+import { normalizeUsMobile, normalizeUsPhone, pickTextingLine } from "../lib/phone.js";
 import { enqueue } from "../queue/queue.js";
-import { type Account, findByMobile, firstName, getAccount, ValidationError } from "./accounts.js";
+import { type Account, cleanEmail, cleanName, findByMobile, firstName, getAccount, isValidTimeZone, recordConsent, ValidationError } from "./accounts.js";
 import { maskPhone } from "./messaging.js";
 import { hitRateLimit } from "./ratelimit.js";
 
@@ -22,7 +22,15 @@ import { hitRateLimit } from "./ratelimit.js";
  *   account gets a link back in (or, for an account being closed, a note saying so).
  */
 
-export type SignupInput = { ownerName: string; businessName?: string; mobile: string; email: string; timezone?: string };
+export type SignupInput = {
+  ownerName: string;
+  businessName?: string;
+  mobile: string;
+  email: string;
+  timezone?: string;
+  /** The texting disclosure shown on the form, and where the form came from: kept as the first consent record. */
+  consent?: { text: string; source: string };
+};
 
 type CleanSignup = { ownerName: string; businessName: string | null; mobile: string; email: string; timezone: string };
 
@@ -30,25 +38,17 @@ type CleanSignup = { ownerName: string; businessName: string | null; mobile: str
 export const RESUME_TTL_SECONDS = 3600;
 /** Sign-up emails to one account per day, whatever the visitor does. */
 const EMAILS_PER_DAY = 3;
+const SIGN_IN_EMAILS_PER_DAY = 10;
 
 export function validateSignup(input: SignupInput): CleanSignup {
-  const ownerName = input.ownerName.trim();
-  const email = input.email.trim().toLowerCase();
-  const mobile = normalizeUsPhone(input.mobile);
+  const ownerName = cleanName(input.ownerName, "your name");
+  const businessName = cleanName(input.businessName ?? "", "the business name");
+  const mobile = normalizeUsMobile(input.mobile);
   if (!ownerName) throw new ValidationError("Please enter your name.");
   if (!mobile) throw new ValidationError("Please enter a US mobile number.");
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ValidationError("Please enter a valid email address.");
+  const email = cleanEmail(input.email);
   const timezone = input.timezone && isValidTimeZone(input.timezone) ? input.timezone : "America/New_York";
-  return { ownerName, businessName: input.businessName?.trim() || null, mobile, email, timezone };
-}
-
-function isValidTimeZone(tz: string): boolean {
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: tz });
-    return true;
-  } catch {
-    return false;
-  }
+  return { ownerName, businessName: businessName || null, mobile, email, timezone };
 }
 
 /** Nothing has been set up on this sign-up: its link was never used and no card was added. */
@@ -67,6 +67,7 @@ export async function startSignup(ctx: AppContext, input: SignupInput): Promise<
          VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
         [v.ownerName, v.businessName, v.mobile, v.email, v.timezone, pickTextingLine(ctx.config.fromNumbers, v.mobile), ctx.clock.now()],
       );
+      await recordSignupConsent(ctx, r.rows[0]!.id, input);
       await enqueue(ctx, "account.signup_email", { accountId: r.rows[0]!.id, kind: "confirm" });
       return;
     } catch (e) {
@@ -83,6 +84,7 @@ export async function startSignup(ctx: AppContext, input: SignupInput): Promise<
       [existing.id, v.ownerName, v.businessName, v.email, v.timezone],
     );
     if (upd.rowCount) {
+      await recordSignupConsent(ctx, existing.id, input);
       await enqueue(ctx, "account.signup_email", { accountId: existing.id, kind: "confirm" });
       return;
     }
@@ -90,23 +92,50 @@ export async function startSignup(ctx: AppContext, input: SignupInput): Promise<
   await enqueue(ctx, "account.signup_email", { accountId: existing.id, kind: "existing" });
 }
 
+/** The form's own texting disclosure (carriers ask for it), stored word for word. The YES by text is recorded separately. */
+async function recordSignupConsent(ctx: AppContext, accountId: string, input: SignupInput): Promise<void> {
+  if (input.consent) await recordConsent(ctx, accountId, "sms_signup", true, input.consent.text, input.consent.source);
+}
+
+/** An account id that matches nobody, so asking for a link does the same work whether or not there is an account. */
+const NOBODY = "00000000-0000-0000-0000-000000000000";
+/** Accounts one email address can have a link sent for (someone who runs two businesses). */
+const MAX_LINKS = 5;
+
+/**
+ * "Email me a sign-in link", by email address or mobile number. The link only ever goes to the email already on
+ * the account, and the page says the same thing whatever was typed.
+ */
+export async function startSignIn(ctx: AppContext, typed: string): Promise<void> {
+  const v = typed.trim();
+  const mobile = normalizeUsPhone(v.slice(0, 40));
+  const email = v.includes("@") ? cleanEmail(v) : null;
+  if (!mobile && !email) throw new ValidationError("Please enter the email address or mobile number on your account.");
+  const r = await ctx.db.query<{ id: string }>(
+    `SELECT id FROM accounts WHERE status <> 'deleted' AND (${email ? "email" : "mobile"} = $1) ORDER BY created_at DESC LIMIT ${MAX_LINKS}`,
+    [email ?? mobile],
+  );
+  for (const id of r.rows.length ? r.rows.map((x) => x.id) : [NOBODY]) await enqueue(ctx, "account.signup_email", { accountId: id, kind: "sign_in" });
+}
+
 /** The email a sign-up asked for. Runs as a job, so the sign-up page answers before (and whether or not) any email goes. */
-export async function sendSignupEmail(ctx: AppContext, accountId: string, kind: "confirm" | "existing"): Promise<void> {
+export async function sendSignupEmail(ctx: AppContext, accountId: string, kind: "confirm" | "existing" | "sign_in"): Promise<void> {
   const a = await getAccount(ctx, accountId);
   if (!a || a.status === "deleted") return;
-  if (await hitRateLimit(ctx, `signup_email:${a.id}`, EMAILS_PER_DAY, 24 * 3600_000)) return;
+  // Sign-in links have their own budget: someone filling in the sign-up form with an owner's number can't use up their way in.
+  if (kind === "sign_in" ? await hitRateLimit(ctx, `signin_email:${a.id}`, SIGN_IN_EMAILS_PER_DAY, 24 * 3600_000) : await hitRateLimit(ctx, `signup_email:${a.id}`, EMAILS_PER_DAY, 24 * 3600_000)) return;
   const base = ctx.config.PUBLIC_BASE_URL;
   const name = firstName(a.owner_name);
   if (a.status === "cancelled") {
     await ctx.adapters.email.send({
       to: a.email,
       subject: "Profile Pilot: your account is closing",
-      text: `Hi ${name},\n\nSomeone (hopefully you) tried to sign up for Profile Pilot with your mobile number ${maskPhone(a.mobile)}. Your account is being closed right now. Once that's done, usually within a day, you can sign up again with the same number.\n\nIf this wasn't you, you can ignore this email.\n\nProfile Pilot`,
+      text: `Hi ${name},\n\nSomeone (hopefully you) tried to ${kind === "sign_in" ? "sign in to" : "sign up for"} Profile Pilot with your ${kind === "sign_in" ? "details" : `mobile number ${maskPhone(a.mobile)}`}. Your account is being closed right now. Once that's done, usually within a day, you can sign up again with the same number.\n\nIf this wasn't you, you can ignore this email.\n\nProfile Pilot`,
     });
     return;
   }
   const link = `${base}/resume?t=${encodeURIComponent(await createResumeToken(ctx, a))}`;
-  if (kind === "confirm" && unconfirmedSignup(a)) {
+  if (kind !== "existing" && unconfirmedSignup(a)) {
     await ctx.adapters.email.send({
       to: a.email,
       subject: "Profile Pilot: confirm your email",
@@ -115,6 +144,15 @@ export async function sendSignupEmail(ctx: AppContext, accountId: string, kind: 
     return;
   }
   const setupDone = a.status === "active";
+  if (kind === "sign_in" && setupDone) {
+    const which = a.google_location_title ?? a.business_name;
+    await ctx.adapters.email.send({
+      to: a.email,
+      subject: "Profile Pilot: your sign-in link",
+      text: `Hi ${name},\n\nTap this link to sign in to Profile Pilot${which ? ` for ${which}` : ""}. It works once, for one hour.\n\n${link}\n\nIf you didn't ask for this, you can ignore this email: nothing has changed.\n\nProfile Pilot`,
+    });
+    return;
+  }
   await ctx.adapters.email.send({
     to: a.email,
     subject: setupDone ? "Profile Pilot: sign in to your account" : "Profile Pilot: continue setting up",
@@ -124,11 +162,20 @@ export async function sendSignupEmail(ctx: AppContext, accountId: string, kind: 
   });
 }
 
-/** A one-time sign-in link: the nonce is stored on the account and cleared when the link is used. */
+/**
+ * A one-time sign-in link: the nonce is stored on the account and cleared when any link carrying it is used.
+ * A second request within the hour reuses it, so it doesn't kill the link already in the owner's inbox
+ * (emails arrive out of order, and anyone can ask for a link). The nonce starts with its own expiry.
+ */
 export async function createResumeToken(ctx: AppContext, a: Pick<Account, "id">): Promise<string> {
-  const nonce = randomToken();
-  await ctx.db.query(`UPDATE accounts SET resume_nonce = $2 WHERE id = $1`, [a.id, nonce]);
-  const value = `${a.id}.${nonce}.${Math.floor(ctx.clock.now().getTime() / 1000) + RESUME_TTL_SECONDS}`;
+  const now = Math.floor(ctx.clock.now().getTime() / 1000);
+  const fresh = `${now + 2 * RESUME_TTL_SECONDS}~${randomToken()}`;
+  const r = await ctx.db.query<{ resume_nonce: string }>(
+    `UPDATE accounts SET resume_nonce = CASE WHEN resume_nonce ~ '^[0-9]{1,12}~' AND split_part(resume_nonce, '~', 1)::bigint >= $3 THEN resume_nonce ELSE $2 END WHERE id = $1 RETURNING resume_nonce`,
+    [a.id, fresh, now + RESUME_TTL_SECONDS],
+  );
+  const nonce = r.rows[0]?.resume_nonce ?? fresh;
+  const value = `${a.id}.${nonce}.${now + RESUME_TTL_SECONDS}`;
   return `${value}.${hmac(ctx.sessionSecret, `resume:${value}`)}`;
 }
 
