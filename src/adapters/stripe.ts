@@ -26,14 +26,14 @@ export class StripeBilling implements BillingAdapter {
       line_items: [{ price, quantity: 1 }],
       payment_method_collection: "always",
       subscription_data: {
-        trial_period_days: input.trialDays,
         metadata: { account_id: input.accountId, plan: input.plan },
-        trial_settings: { end_behavior: { missing_payment_method: "cancel" } },
+        // Stripe's minimum is 1 day. Someone who has had their trial gets none, so the field is left out, not sent as 0.
+        ...(input.trialDays >= 1 ? { trial_period_days: input.trialDays, trial_settings: { end_behavior: { missing_payment_method: "cancel" as const } } } : {}),
       },
       metadata: { account_id: input.accountId, plan: input.plan },
       success_url: input.successUrl,
       cancel_url: input.cancelUrl,
-    }, { idempotencyKey: `checkout:${input.accountId}:${input.plan}:${input.interval}:${Math.floor(Date.now() / 600_000)}` }); // a double click within 10 minutes gets the same session
+    }, { idempotencyKey: `checkout:${input.accountId}:${input.plan}:${input.interval}:${input.trialDays}:${Math.floor(Date.now() / 600_000)}` }); // a double click within 10 minutes gets the same session
     if (!session.url) throw new Error("Stripe returned no checkout URL");
     return { url: session.url };
   }
@@ -81,7 +81,10 @@ export class StripeBilling implements BillingAdapter {
       case "customer.subscription.updated": {
         const s = event.data.object;
         // The plan and interval follow the price on the subscription, so a switch made in Stripe's portal carries over.
-        const price = s.items?.data?.[0]?.price;
+        const item = s.items?.data?.[0];
+        const price = item?.price;
+        // Stripe moved this date from the subscription to its items in API version 2025-03-31; older webhook endpoints still send it on the subscription.
+        const periodEnd = item?.current_period_end ?? (s as { current_period_end?: number }).current_period_end;
         const priceId = price?.id;
         const plan = priceId && (priceId === this.prices.callsMonthly || priceId === this.prices.callsAnnual) ? "calls" : priceId && (priceId === this.prices.pilotMonthly || priceId === this.prices.pilotAnnual) ? "pilot" : undefined;
         const recurring = price?.recurring?.interval;
@@ -93,6 +96,7 @@ export class StripeBilling implements BillingAdapter {
           subscriptionId: s.id,
           status: s.status,
           trialEnd: s.trial_end ? new Date(s.trial_end * 1000) : null,
+          periodEnd: periodEnd ? new Date(periodEnd * 1000) : undefined,
           plan,
           interval,
           // pause_collection is null unless collection is paused (behavior keep_as_draft, mark_uncollectible or void).

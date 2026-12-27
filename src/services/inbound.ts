@@ -1,7 +1,7 @@
 import type { InboundSms } from "../adapters/types.js";
 import { type AppContext, inTx } from "../context.js";
 import { normalizeUsPhone } from "../lib/phone.js";
-import { isNo, isSkip, isStopPhrase, isTapback, isYes } from "../lib/replies.js";
+import { isNo, isSkip, isStopPhrase, isTapback, isYes, mentionsOptOut } from "../lib/replies.js";
 import { DAY, localParts, shortDate } from "../lib/time.js";
 import { type Account, findByMobile, isServiceable, recordConsent } from "./accounts.js";
 import { logInbound, sendToOwner } from "./messaging.js";
@@ -10,7 +10,7 @@ import { offboardScheduled, requestCancellation, scheduleCancellation, undoSched
 import { AUTO_REPLY_TEXT, handleOptIn, OPT_IN_TEXT, sendOptInPrompt } from "./onboarding.js";
 import { attachCaptionToRecentPhoto, receivePhoto } from "./photos.js";
 import { enqueue } from "../queue/queue.js";
-import { handleOwnerDecision, yesAfterExpiry } from "./reviews.js";
+import { handleOwnerDecision, hasAwaitingDraft, yesAfterExpiry } from "./reviews.js";
 
 /**
  * Routes a text that arrived on the shared line. The sender is matched to an account
@@ -63,7 +63,9 @@ export async function handleInboundSms(ctx: AppContext, sms: InboundSms): Promis
 
 async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, text: string, messageId: string | null, otherMedia = 0): Promise<InboundOutcome> {
   const keyword = text.toUpperCase().replace(/[^A-Z]/g, "");
-  if (STOP_WORDS.has(keyword) || (!sms.media.length && isStopPhrase(text))) {
+  // Before they've opted in there is nothing else a "stop sending" could be about, so any mention counts.
+  const optOut = isStopPhrase(text) || (!account.sms_opt_in_at && mentionsOptOut(text));
+  if (STOP_WORDS.has(keyword) || (!sms.media.length && optOut)) {
     if (!account.sms_opted_out_at) await handleStop(ctx, account, messageId);
     // Already opted out: a STOP that half-failed earlier, or a second STOP after offboarding failed. Make sure it's scheduled.
     else await ensureStopScheduled(ctx, account);
@@ -100,6 +102,15 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
 
   if (keyword === "AUTOOFF" || keyword === "AUTOON") {
     await setAutoReply(ctx, account, keyword === "AUTOON", messageId);
+    return "other";
+  }
+
+  // "Stop sending" inside a longer text: with a draft waiting it is most likely their own reply, which is read
+  // back before anything is posted (and says how to cancel). Otherwise ask, rather than close the account on a guess.
+  if (!sms.media.length && mentionsOptOut(text) && !(isServiceable(account) && (await hasAwaitingDraft(ctx, account.id)))) {
+    if (!(await hitRateLimit(ctx, `opt_out_check:${account.id}`, 5, DAY))) {
+      await sendToOwner(ctx, account, { kind: "info", body: "Profile Pilot: did you want these texts to stop? Reply STOP and I'll cancel your account. If not, you don't need to do anything." });
+    }
     return "other";
   }
 
@@ -166,6 +177,9 @@ async function mayAutoReply(ctx: AppContext, account: Account): Promise<boolean>
   return r.rowCount > 0;
 }
 
+/** Closing starts this long before a charge is due, so a retry or two still beats it. */
+const CLOSE_BEFORE_CHARGE_MS = 2 * 3600_000;
+
 /**
  * STOP (or CANCEL) means leaving. Texts stop at once and nothing more is posted; one
  * confirmation goes out; the account is closed (Google access revoked, data deleted)
@@ -174,9 +188,13 @@ async function mayAutoReply(ctx: AppContext, account: Account): Promise<boolean>
 function stopDeadline(ctx: AppContext, account: Account): Date {
   const now = ctx.clock.now();
   let at = new Date(now.getTime() + ctx.config.STOP_GRACE_DAYS * DAY);
-  // The trial-ending text says "reply CANCEL": the grace period must not run past the first charge.
-  if (account.billing_status === "trialing" && account.trial_ends_at && account.trial_ends_at.getTime() - 2 * 3600_000 < at.getTime()) {
-    at = new Date(Math.max(now.getTime(), account.trial_ends_at.getTime() - 2 * 3600_000));
+  // The grace period must not run past the next charge: the end of the trial (the trial-ending text says
+  // "reply CANCEL"), or a paid plan's renewal. A renewal date already past has been charged, and Stripe's
+  // next event replaces it.
+  const trial = account.billing_status === "trialing" ? account.trial_ends_at : null;
+  const renewal = account.current_period_ends_at && account.current_period_ends_at.getTime() > now.getTime() ? account.current_period_ends_at : null;
+  for (const charge of [trial, renewal]) {
+    if (charge && charge.getTime() - CLOSE_BEFORE_CHARGE_MS < at.getTime()) at = new Date(Math.max(now.getTime(), charge.getTime() - CLOSE_BEFORE_CHARGE_MS));
   }
   return at;
 }
@@ -222,11 +240,19 @@ async function handleStop(ctx: AppContext, account: Account, messageId: string |
 
 /** START during the STOP grace period: opted back in, nothing deleted. */
 async function handleStart(ctx: AppContext, account: Account, messageId: string | null): Promise<boolean> {
-  if (account.status !== "active" || !account.offboard_at) return false;
+  if (!["pending", "active"].includes(account.status) || !account.offboard_at) return false;
   return inTx(ctx, async (tc) => {
     if (!(await undoScheduledCancellation(tc, account.id))) return false;
     await recordConsent(tc, account.id, "sms_opt_in", true, "START", messageId ? `message:${messageId}` : "sms");
     await tc.db.query(`UPDATE accounts SET sms_opted_out_at = NULL WHERE id = $1`, [account.id]);
+    if (account.status === "pending") {
+      // They left part way through setup, and the STOP confirmation told them START undoes it.
+      await sendToOwner(tc, { ...account, sms_opted_out_at: null }, {
+        kind: "start_confirm",
+        body: `Profile Pilot: you're back on and your account stays open. ${account.consent_at ? "Reply YES to finish setting up your texting line" : `Finish setting up at ${ctx.config.PUBLIC_BASE_URL}/onboarding`}. Reply HELP for help, STOP to cancel.`,
+      });
+      return true;
+    }
     await sendToOwner(tc, { ...account, sms_opted_out_at: null }, {
       kind: "start_confirm",
       body: "Profile Pilot: you're back on. Your account stays open and review drafts will come here again. Reply HELP for help, STOP to cancel.",

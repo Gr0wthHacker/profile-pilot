@@ -29,6 +29,7 @@ export type Account = {
   stripe_subscription_id: string | null;
   billing_status: string;
   trial_ends_at: Date | null;
+  current_period_ends_at: Date | null;
   deletion_requested_at: Date | null;
   deleted_at: Date | null;
   plan: "pilot" | "calls";

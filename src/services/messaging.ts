@@ -2,11 +2,12 @@ import type { AppContext } from "../context.js";
 import type { Db } from "../db/db.js";
 import { enqueue } from "../queue/queue.js";
 import { toSmsText } from "../lib/text.js";
-import type { Account } from "./accounts.js";
+import { isoDate, localParts } from "../lib/time.js";
+import { type Account, requireAccount } from "./accounts.js";
 
 /** Most texts one account may get in 24 hours. A loop that hits this is a bug; the cap stops it costing money or annoying the owner. */
 export const DAILY_TEXT_CAP = 40;
-/** Missed-call alerts have their own budget, so a flood of calls can't hold back a review or a warning. */
+/** Missed-call texts have their own budget, so a flood of calls can't hold back a review or a warning. Past it the alerts still go out, by email. */
 export const DAILY_MISSED_CALL_CAP = 60;
 /** Notices that still go to a closed account, and by email after STOP: how to turn call forwarding off. */
 const AFTER_CLOSE = new Set(["stop_confirm", "calls_released"]);
@@ -147,6 +148,7 @@ export async function deliverMessage(ctx: AppContext, messageId: string): Promis
         [m.id, new Date(ctx.clock.now().getTime() - 24 * 3600_000), missed],
       );
       if (Number(recent.rows[0]?.n ?? 0) >= (missed ? DAILY_MISSED_CALL_CAP : DAILY_TEXT_CAP)) {
+        if (missed) return emailInsteadOfText(ctx, m.id, m.email_copy_status);
         await ctx.db.query(`UPDATE messages SET status = 'failed', error = 'daily text cap reached', email_copy_status = 'skipped' WHERE id = $1`, [m.id]);
         await ctx.adapters.alerts.send({ title: "daily text cap reached", detail: { messageId: m.id, kind: m.kind } });
         return;
@@ -158,6 +160,23 @@ export async function deliverMessage(ctx: AppContext, messageId: string): Promis
 
   // The email copy is its own job, so an email outage retries the email and never resends the text.
   if (m.email_copy_status === "queued") await enqueue(ctx, "message.email_copy", { messageId: m.id }, { dedupeKey: `email:${m.id}`, maxAttempts: 5, priority: jobPriority(m.kind) });
+}
+
+/**
+ * Past the daily cap a missed call is still somebody's job, so its alert isn't dropped: the email goes out as
+ * usual, and one text a day tells the owner to look there.
+ */
+async function emailInsteadOfText(ctx: AppContext, messageId: string, emailCopy: string | null): Promise<void> {
+  const r = await ctx.db.query<{ account_id: string }>(`UPDATE messages SET status = 'failed', error = 'daily text cap reached; emailed' WHERE id = $1 RETURNING account_id`, [messageId]);
+  if (emailCopy === "queued") await enqueue(ctx, "message.email_copy", { messageId }, { dedupeKey: `email:${messageId}`, maxAttempts: 5, priority: jobPriority("missed_call") });
+  const a = await requireAccount(ctx, r.rows[0]!.account_id);
+  const day = isoDate(localParts(ctx.clock.now(), a.timezone));
+  await sendToOwner(ctx, a, {
+    kind: "info",
+    body: `You've had ${DAILY_MISSED_CALL_CAP} missed-call texts in the last day, so the next ones are going to your email instead: ${a.email}. Check there for callers who left a message.`,
+    once: `missed_call_cap:${a.id}:${day}`,
+  });
+  await ctx.adapters.alerts.send({ title: "missed-call text cap reached: alerts going by email", detail: { messageId, accountId: a.id } });
 }
 
 /** A missed-call alert (text and email) is promised within a minute, so it goes ahead of routine work in the queue. */

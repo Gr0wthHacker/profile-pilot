@@ -54,7 +54,7 @@ export async function undoScheduledCancellation(ctx: AppContext, accountId: stri
   return ctx.db.tx(async (t) => {
     const del = await t.query(`DELETE FROM jobs WHERE dedupe_key = $1 AND status = 'queued'`, [offboardKey(accountId)]);
     if (!del.rowCount) return false;
-    await t.query(`UPDATE accounts SET offboard_at = NULL, deletion_requested_at = NULL WHERE id = $1 AND status = 'active'`, [accountId]);
+    await t.query(`UPDATE accounts SET offboard_at = NULL, deletion_requested_at = NULL WHERE id = $1 AND status IN ('pending', 'active')`, [accountId]);
     return true;
   });
 }
