@@ -205,6 +205,15 @@ export async function handleOptIn(ctx: AppContext, account: Account, inboundMess
 export async function afterOptIn(ctx: AppContext, accountId: string): Promise<void> {
   const account = await requireAccount(ctx, accountId);
   const name = firstName(account.owner_name);
+  if (!isServiceable(account)) {
+    // Their YES came after the subscription ended (or during a hold): "you're all set" would be untrue.
+    await sendToOwner(ctx, account, {
+      kind: "welcome",
+      once: `welcome:${accountId}`,
+      body: `Profile Pilot: texts to this phone are on, ${name}, but your account isn't active right now, so nothing gets posted yet. See why and fix it at ${ctx.config.PUBLIC_BASE_URL}/history\n\nReply HELP for help, STOP to cancel.`,
+    });
+    return;
+  }
   // This job retries if Google hiccups below; the welcome goes once.
   const welcomed = await ctx.db.query(`SELECT 1 FROM messages WHERE account_id = $1 AND kind = 'welcome' LIMIT 1`, [accountId]);
   if (!welcomed.rowCount) await sendToOwner(ctx, account, {

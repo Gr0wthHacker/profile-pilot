@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DAY, HOUR } from "../src/lib/time.js";
 import { schedulerTick } from "../src/queue/worker.js";
+import { handleBillingEvent } from "../src/services/billing.js";
 import type { Account } from "../src/services/accounts.js";
 import { createTestEnv, drain, lastText, OWNER_MOBILE, ownerTexts, type TestEnv, textsTo } from "./helpers.js";
 import { field, plain, toTexting } from "./review1-web.js";
@@ -67,5 +68,22 @@ describe("a STOP at the last step of setup", () => {
     t.clock.advance(4 * DAY);
     await drain(t.ctx);
     expect((await only(t)).status).toBe("active");
+  });
+});
+
+describe("a YES that comes after the subscription ended", () => {
+  it("isn't answered with \"you're all set\", and work starts once they restart", async () => {
+    const t = await createTestEnv();
+    await toTexting(t, true);
+    const a = await only(t);
+    await handleBillingEvent(t.ctx, { type: "subscription_deleted", customerId: a.stripe_customer_id!, subscriptionId: a.stripe_subscription_id!, reason: "payment_failed" });
+    await drain(t.ctx);
+    await ownerTexts(t, "YES");
+    expect(lastText(t)).toBe("Profile Pilot: texts to this phone are on, Maria, but your account isn't active right now, so nothing gets posted yet. See why and fix it at https://pilot.test/history\n\nReply HELP for help, STOP to cancel.");
+    await handleBillingEvent(t.ctx, { type: "checkout_completed", accountId: a.id, customerId: a.stripe_customer_id!, subscriptionId: "sub_2", plan: "pilot" });
+    await handleBillingEvent(t.ctx, { type: "subscription_updated", accountId: a.id, customerId: a.stripe_customer_id!, subscriptionId: "sub_2", status: "active", trialEnd: null });
+    await drain(t.ctx);
+    expect(textsTo(t).some((x) => x.includes("subscription is running again"))).toBe(true);
+    expect((await only(t)).offboard_at).toBeNull();
   });
 });
