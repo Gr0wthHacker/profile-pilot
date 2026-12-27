@@ -3,6 +3,7 @@ import formbody from "@fastify/formbody";
 import Fastify, { type FastifyInstance } from "fastify";
 import { registerCallsRoutes } from "../calls/web.js";
 import type { AppContext } from "../context.js";
+import { registerOperator } from "./operator.js";
 import { registerPages } from "./pages.js";
 import { errorPage, html, page } from "./views.js";
 import { registerWebhooks } from "./webhooks.js";
@@ -77,5 +78,6 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
   registerWebhooks(app, ctx);
   registerCallsRoutes(app, ctx);
   registerPages(app, ctx);
+  registerOperator(app, ctx);
   return app;
 }

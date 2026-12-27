@@ -36,6 +36,7 @@ export type JobPayloads = {
   "calls.check": { accountId: string };
   "google.enable_notifications": { accountId: string };
   "account.signup_email": { accountId: string; kind: "confirm" | "existing" };
+  "ops.digest": { day: string; to: string };
 };
 
 export type JobType = keyof JobPayloads;

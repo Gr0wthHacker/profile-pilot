@@ -105,7 +105,7 @@ export class LiveGoogle implements GoogleBusinessAdapter {
     if (j.id_token) {
       // The id_token came straight from Google's token endpoint over TLS, so decoding without verifying is acceptable here.
       const claims = decodeJwt(j.id_token);
-      idToken = { sub: String(claims.sub), email: typeof claims.email === "string" ? claims.email : undefined };
+      idToken = { sub: String(claims.sub), email: typeof claims.email === "string" ? claims.email : undefined, emailVerified: claims.email_verified === true };
     }
     return { accessToken: j.access_token, refreshToken: j.refresh_token, expiresAt: new Date(Date.now() + (j.expires_in - 60) * 1000), idToken, scope: j.scope };
   }

@@ -9,6 +9,7 @@ import { checkReplyState, expireDraft, expireOverdue, handleReviewNotification, 
 import { nextSendableTime } from "../lib/time.js";
 import { queueDueSummaries, sendWeeklySummary } from "../services/summary.js";
 import { sendSignupEmail } from "../services/signup.js";
+import { queueOperatorWork, sendDigest } from "../services/ops-digest.js";
 import { RetryAfterError } from "../lib/http.js";
 import { type Account, GoogleDisconnectedError, isServiceable } from "../services/accounts.js";
 import { claim, complete, enqueue, fail, heartbeat, type Job, type JobPayloads, type JobType, PermanentJobError } from "./queue.js";
@@ -54,6 +55,7 @@ const handlers: { [T in JobType]: Handler<T> } = {
   },
   "google.enable_notifications": (ctx, p) => enableReviewNotifications(ctx, p.accountId),
   "account.signup_email": (ctx, p) => sendSignupEmail(ctx, p.accountId, p.kind),
+  "ops.digest": (ctx, p) => sendDigest(ctx, p.to, p.day),
 };
 
 /** Recurring work, run every few minutes: Monday summaries, expired drafts, daily per-account checks, the daily purge. */
@@ -67,6 +69,7 @@ export async function schedulerTick(ctx: AppContext): Promise<void> {
     ["summaries", () => queueDueSummaries(ctx)],
     ["daily checks", () => queueDailyAccountChecks(ctx, day)],
     ["call forwarding checks", () => queueForwardingChecks(ctx)],
+    ["operator email", () => queueOperatorWork(ctx)],
   ];
   for (const [name, run] of steps) {
     try {

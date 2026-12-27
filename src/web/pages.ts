@@ -23,6 +23,7 @@ import {
   startOAuthBinding,
 } from "./session.js";
 import { privacyPage, SIGNUP_SMS_DISCLOSURE, termsPage } from "./legal.js";
+import { finishOperatorSignIn } from "./operator.js";
 import { errorPage, html, page } from "./views.js";
 
 type Body = Record<string, string | undefined>;
@@ -237,6 +238,8 @@ ${q.error ? html`<p class="error" role="alert">${q.error === "limit" ? "You've a
       return send(reply, errorPage("Google sign-in didn't complete. Please try again."), 400);
     }
 
+    if (row.purpose === "operator") return finishOperatorSignIn(ctx, req, reply, tokens.idToken);
+
     if (row.purpose === "login") {
       const sub = tokens.idToken?.sub;
       const r = sub ? await ctx.db.query<{ id: string }>(`SELECT id FROM accounts WHERE google_sub = $1 AND status <> 'deleted'`, [sub]) : { rows: [] };
@@ -419,6 +422,11 @@ ${error ? html`<p class="error">${error}</p>` : ""}
     } else if (a.billing_paused_at) {
       out.push(
         html`<div class="banner" role="status"><strong>Your subscription is paused.</strong> Review drafts and photo posts are on hold until you resume it.<form method="post" action="/billing/portal"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Resume</button></form></div>`,
+      );
+    }
+    if (a.operator_hold_at) {
+      out.push(
+        html`<div class="banner" role="status"><strong>Your account is on hold.</strong> Review replies and posts are paused for now. Questions: <a href="mailto:${ctx.config.SUPPORT_EMAIL}">${ctx.config.SUPPORT_EMAIL}</a></div>`,
       );
     }
     if (a.billing_status === "past_due" || a.billing_status === "unpaid") {

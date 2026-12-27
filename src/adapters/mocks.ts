@@ -46,7 +46,7 @@ export class MockGoogle implements GoogleBusinessAdapter {
   nextReplyState: ReplyState = "APPROVED";
   nextReplyPolicyReason: string | undefined;
   metrics: MetricSeries = { CALL_CLICKS: [], WEBSITE_CLICKS: [], BUSINESS_DIRECTION_REQUESTS: [] };
-  identity = { sub: "google-sub-1", email: "owner@example.com" };
+  identity: { sub: string; email: string; emailVerified?: boolean } = { sub: "google-sub-1", email: "owner@example.com", emailVerified: true };
   failNextReply = false;
   grantedScope = "openid email https://www.googleapis.com/auth/business.manage";
   /** Clock for timestamps Google would set; tests point it at their ManualClock. */
@@ -256,6 +256,15 @@ export class MockBilling implements BillingAdapter {
   }
   async cancelSubscription(id: string) {
     this.cancelled.push(id);
+  }
+  trialsExtended: Array<{ subscriptionId: string; trialEnd: Date }> = [];
+  failNextExtend = false;
+  async extendTrial(subscriptionId: string, trialEnd: Date) {
+    if (this.failNextExtend) {
+      this.failNextExtend = false;
+      throw new Error("Mock Stripe error");
+    }
+    this.trialsExtended.push({ subscriptionId, trialEnd });
   }
   /** Charge id → customer id, as Stripe would report it. */
   chargeCustomers = new Map<string, string>();

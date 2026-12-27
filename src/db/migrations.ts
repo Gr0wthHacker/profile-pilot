@@ -328,4 +328,30 @@ CREATE INDEX jobs_runnable_priority ON jobs (status, priority DESC, run_at, seq)
 ALTER TABLE accounts ADD COLUMN carrier_chosen_at timestamptz;
 `,
   },
+  {
+    id: "012_operator",
+    sql: `
+-- The private operator console: every sign-in, customer page viewed and action taken, with who and why.
+-- No foreign key to accounts: unfinished sign-ups are deleted after a week, and a record here must not block that.
+CREATE TABLE operator_audit (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  at timestamptz NOT NULL,
+  operator text NOT NULL,       -- the operator's email, or cli:<user> for the command line
+  action text NOT NULL,         -- signed_in, signed_out, viewed, searched, or the name of an action
+  account_id uuid,
+  reason text,
+  detail text,                  -- what exactly: a job id, the new trial end
+  result text NOT NULL          -- done, started (never finished), or failed and why
+);
+CREATE INDEX operator_audit_at ON operator_audit (at);
+CREATE INDEX operator_audit_account ON operator_audit (account_id, at);
+CREATE INDEX operator_audit_signed_out ON operator_audit (operator, at) WHERE action = 'signed_out';
+ALTER TABLE accounts ADD COLUMN operator_hold_at timestamptz; -- we put the account on hold by hand: no drafting or posting
+ALTER TABLE accounts ADD COLUMN first_paid_at timestamptz;    -- first seen paying after the trial, for trial conversion
+ALTER TABLE billing_disputes ADD COLUMN cleared_at timestamptz; -- a person decided this dispute no longer holds the account
+CREATE INDEX messages_out_time ON messages (created_at) WHERE direction = 'out';
+CREATE INDEX jobs_failed ON jobs (finished_at) WHERE status = 'failed';
+CREATE INDEX jobs_ticks ON jobs (finished_at) WHERE type = 'scheduler.tick';
+`,
+  },
 ];

@@ -86,6 +86,7 @@ const schema = z.object({
   SUMMARY_LOCAL_HOUR: z.coerce.number().int().min(0).max(23).default(8),
   WORKER_POLL_MS: z.coerce.number().int().default(1000),
   SUPPORT_EMAIL: z.string().default("help@example.com"), // shown in HELP replies and on the terms page
+  OPERATOR_EMAILS: z.string().default(""), // comma separated Google emails allowed into /ops; empty turns the console off
   ALERT_WEBHOOK_URL: z.string().url().optional(), // Slack-style incoming webhook for failures that need a person
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).default(1), // load balancers in front of the app
   RUN_WORKER: z
@@ -108,6 +109,8 @@ export interface Config extends Omit<z.infer<typeof schema>, "GOOGLE_MODE" | "SM
     transcribe: Mode;
   };
   fromNumbers: string[];
+  /** Lowercase. Empty: no operator console and no morning email. */
+  operatorEmails: string[];
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
@@ -126,6 +129,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       transcribe: parsed.TRANSCRIBE_MODE ?? d,
     },
     fromNumbers: parsed.TELNYX_FROM_NUMBERS.split(",").map((s) => s.trim()).filter(Boolean),
+    operatorEmails: [...new Set(parsed.OPERATOR_EMAILS.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean))],
   };
   validateLive(config);
   return config;

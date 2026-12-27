@@ -29,7 +29,7 @@ type CleanSignup = { ownerName: string; businessName: string | null; mobile: str
 /** One-time sign-in links last an hour. */
 export const RESUME_TTL_SECONDS = 3600;
 /** Sign-up emails to one account per day, whatever the visitor does. */
-const EMAILS_PER_DAY = 3;
+export const EMAILS_PER_DAY = 3;
 
 export function validateSignup(input: SignupInput): CleanSignup {
   const ownerName = input.ownerName.trim();
