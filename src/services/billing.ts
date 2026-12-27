@@ -5,6 +5,7 @@ import type { Db } from "../db/db.js";
 import { DAY, HOUR, isoDate, localParts, nextSendableTime, shortDate } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
 import { type Account, getAccount, isServiceable, requireAccount } from "./accounts.js";
+import { saveStripeReason } from "./feedback.js";
 import { sendToOwner } from "./messaging.js";
 import { requestCancellation, scheduleLapsedClosing, undoScheduledCancellation } from "./offboarding.js";
 import { hitRateLimit } from "./ratelimit.js";
@@ -218,6 +219,7 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
       await ctx.db.query(`UPDATE accounts SET billing_status = 'canceled', billing_event_at = COALESCE($2, billing_event_at) WHERE id = $1`, [a.id, ev.created ?? null]);
       // Ending the subscription on purpose (in Stripe's portal) is leaving: revoke Google access and delete data.
       if (!closing) await requestCancellation(ctx, a.id, "subscription ended");
+      if (!closing) await saveStripeReason(ctx, a.id, ev.feedback, ev.comment);
       return;
     }
     case "trial_will_end": {
@@ -483,7 +485,7 @@ export async function sendCheckoutReminder(ctx: AppContext, accountId: string): 
     subject: "Profile Pilot: your setup isn't finished",
     text:
       `Hi ${a.owner_name.split(/\s+/)[0]},\n\nYou started setting up Profile Pilot but didn't add a card, so ${trial ? `your ${days}-day free trial hasn't started` : "your plan hasn't started"} and nothing has been charged.\n\n` +
-      `To pick up where you left off, sign up again at ${ctx.config.PUBLIC_BASE_URL} with the same mobile number and we'll email you a link straight back in.\n\n` +
+      `To pick up where you left off, enter your mobile number or email at ${ctx.config.PUBLIC_BASE_URL}/login and we'll email you a link straight back in.\n\n` +
       `If you've changed your mind, there's nothing to do: this is the only reminder we'll send, and unfinished sign-ups are deleted after 7 days.\n\nProfile Pilot${companyLines(ctx)}`,
   });
 }

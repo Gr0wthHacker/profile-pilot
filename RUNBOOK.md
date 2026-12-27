@@ -164,6 +164,12 @@ A job was tried several times and stopped. The type is in the title. Open `/ops/
 - **Check:** the error, then the Stripe status page.
 - **Do:** fix the price id or turn the portal on in Stripe. Then email the customer in the alert a sign-in link so they can try again.
 
+### ending a trial early at an owner's request failed
+
+- **Means:** someone whose business had a free trial before chose to start paying today, and Stripe didn't answer properly. They were asked to try again in a minute.
+- **Check:** their subscription in Stripe. If it is active, the payment went through and their setup page moves on when they try again. It can't charge them twice.
+- **Do:** nothing if it was once and they got through. Several in a row is Stripe, or a key without permission to update subscriptions.
+
 ### Stripe prices don't match what our pages say
 
 - **Means:** a price id in the settings charges something other than what our pages promise. Checked when the app starts.
@@ -182,6 +188,17 @@ A job was tried several times and stopped. The type is in the title. Open `/ops/
 - **Do:** if they are real calls, raise the limit or talk to the owner. If not, leave it until next month.
 
 ## Look when you have a minute
+
+### an owner told us how it's going
+
+- **Means:** they answered the one question we text about a week after their first reply went up. They got a thank you that says a person reads it, so read it.
+- **Do:** open the link in the alert. The words are on their page, not in the alert. If something is wrong, call or write to them yourself the same day. The app won't ask again.
+
+### a business that had a free trial before is having another: the new owner says they took it over
+
+- **Means:** the Google profile had its trial on an earlier account, and this owner, with another Google login, says the business is theirs now. We take their word once for each profile, and they keep their trial.
+- **Check:** their page, and if you care to, the business name on the earlier account (search for it). A different person is what you'd expect to see.
+- **Do:** usually nothing. If it is plainly the same person, talk to them. Don't charge them without telling them first.
 
 ### daily text cap reached
 
@@ -244,6 +261,17 @@ The rule: the first payment, in full, if they ask within 30 days of it. A yearly
 4. **A refund doesn't end the plan.** Unless they want to stay, use **Close the account** in `/ops` the same day. Otherwise their card is charged again at the next renewal. Closing ends the subscription, removes our access to Google and deletes their data, and they get an email that says so. If they want to stay, leave the account alone: nothing in it changes.
 5. Write to them: the amount, and that their bank can take 5 to 10 business days to show it.
 6. Someone who got the service doesn't get a second free trial if they come back.
+
+## Inviting someone
+
+1. `/ops`, Invites: first name, business name, and their mobile or email if you have it. 30 free days unless you change it.
+2. Read the notes at the top of the invite. It says when that person already has an account, or had a trial before.
+3. Send the message from your own phone or mail. The app never does.
+4. Come back to the list to see who hasn't opened it, who has, which setup step they are on and who is live. Someone stuck for more than a day is on the overview with words you could send.
+
+A link that was used, withdrawn or two weeks old doesn't work any more: make a new one. Someone who never finished setup and was cancelled needs a new one too, and still gets their free days.
+
+When the web app is down: `npm run ops -- invites` and `npm run ops -- invite new "Maria" "Rivera Plumbing"`, with `PUBLIC_BASE_URL` set as well as `DATABASE_URL`.
 
 ## Announcing a price or terms change
 

@@ -266,7 +266,7 @@ export type BillingEvent = (
       endsAt?: Date | null;
     }
   /** `reason` is Stripe's: cancellation_requested, payment_failed, payment_disputed... */
-  | { type: "subscription_deleted"; accountId?: string; customerId: string; subscriptionId: string; reason?: string }
+  | { type: "subscription_deleted"; accountId?: string; customerId: string; subscriptionId: string; reason?: string; /** What they answered when Stripe's portal asked why. */ feedback?: string; comment?: string }
   | { type: "trial_will_end"; accountId?: string; customerId: string; trialEnd: Date | null }
   | { type: "payment_failed"; customerId: string; subscriptionId?: string }
   /** The bank wants the owner to confirm the payment (3D Secure). `url` is Stripe's hosted page for it. */

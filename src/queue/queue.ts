@@ -25,6 +25,7 @@ export type JobPayloads = {
   "summary.send": { accountId: string; weekKey: string };
   "onboarding.after_opt_in": { accountId: string };
   "onboarding.day3": { accountId: string };
+  "feedback.ask": { accountId: string };
   "billing.trial_ending": { accountId: string; trialEnd: string | null };
   "billing.checkout_reminder": { accountId: string };
   "nudge.no_post": { accountId: string };

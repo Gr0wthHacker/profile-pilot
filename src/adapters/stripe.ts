@@ -210,7 +210,8 @@ export class StripeBilling implements BillingAdapter {
         return this.subscriptionState(event.data.object);
       case "customer.subscription.deleted": {
         const s = event.data.object;
-        return { type: "subscription_deleted", accountId: s.metadata?.account_id, customerId: id(s.customer), subscriptionId: s.id, reason: s.cancellation_details?.reason ?? undefined };
+        const why = s.cancellation_details;
+        return { type: "subscription_deleted", accountId: s.metadata?.account_id, customerId: id(s.customer), subscriptionId: s.id, reason: why?.reason ?? undefined, ...(why?.feedback ? { feedback: why.feedback } : {}), ...(why?.comment ? { comment: why.comment } : {}) };
       }
       case "customer.subscription.trial_will_end": {
         const s = event.data.object;

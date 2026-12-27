@@ -13,6 +13,7 @@ import { alertOnce } from "../services/alerting.js";
 import { recordReceipt, sendTextsFailingEmail } from "../services/delivery.js";
 import { checkIn, WORKER_CHECK_IN_MS } from "../services/health.js";
 import { askHours, checkHours, postHours, remindHours } from "../services/hours.js";
+import { askHowItsGoing, queueCheckins } from "../services/feedback.js";
 import { queueProfileWatch, watchProfile } from "../services/profile-watch.js";
 import { sendReviewLink } from "../services/review-link.js";
 import { deliverMessage, sendEmailCopy } from "../services/messaging.js";
@@ -48,6 +49,7 @@ const handlers: { [T in JobType]: Handler<T> } = {
   "photo.process": (ctx, p, job) => processPhoto(ctx, p.photoId, job),
   "summary.send": (ctx, p) => sendWeeklySummary(ctx, p.accountId, p.weekKey),
   "onboarding.after_opt_in": (ctx, p) => afterOptIn(ctx, p.accountId),
+  "feedback.ask": (ctx, p) => askHowItsGoing(ctx, p.accountId),
   "onboarding.day3": (ctx, p) => dayThreeCheckIn(ctx, p.accountId),
   "billing.trial_ending": (ctx, p) => sendTrialEndingText(ctx, p.accountId, p.trialEnd ? new Date(p.trialEnd) : null),
   "billing.checkout_reminder": (ctx, p) => sendCheckoutReminder(ctx, p.accountId),
@@ -117,6 +119,7 @@ export async function schedulerTick(ctx: AppContext): Promise<void> {
     ["summaries", () => queueDueSummaries(ctx)],
     ["daily checks", () => queueDailyAccountChecks(ctx, day)],
     ["profile checks", () => queueProfileWatch(ctx)],
+    ["check-in questions", () => queueCheckins(ctx)],
     ["call forwarding checks", () => queueForwardingChecks(ctx)],
     ["database copy", () => queueBackups(ctx, day)],
     ["operator email", () => queueOperatorWork(ctx)],

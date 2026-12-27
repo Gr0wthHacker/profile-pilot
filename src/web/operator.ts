@@ -3,7 +3,7 @@ import type { GoogleTokens } from "../adapters/types.js";
 import { type AppContext, signedByUs } from "../context.js";
 import { hmac, randomToken } from "../lib/crypto.js";
 import { formatUsPhone } from "../lib/phone.js";
-import { localTime } from "../lib/time.js";
+import { DAY, localTime } from "../lib/time.js";
 import { type Account, businessName, getAccount } from "../services/accounts.js";
 import {
   ACTION_NAMES,
@@ -47,6 +47,10 @@ import {
 import { backupHealth, copyLine } from "../services/backup.js";
 import { announcementEmail, AUDIENCES, confirmWords, earliestDay, getAnnouncement, listAnnouncements, NOTICE_DAYS, people, progress, sendProblem, waitingFor } from "../services/announcements.js";
 import { repeatTrial } from "../services/repeat-trial.js";
+import { reasonCounts, reasonLabel, recentFeedback } from "../services/feedback.js";
+import { inviteCounts, listInvites } from "../services/invite-console.js";
+import { setupMessage, stuckInSetup } from "../services/setup-help.js";
+import { registerInvites, wordsToSend } from "./operator-invites.js";
 import { cancelsUnfinished } from "../services/unfinished.js";
 import { WORKER_SILENT, workerHealth } from "../services/health.js";
 import { pendingMobileLabel } from "../services/details.js";
@@ -96,7 +100,7 @@ const csrfText = (op: Operator): string => `ops_csrf:${op.email}:${op.issued}`;
 const csrfFor = (ctx: AppContext, op: Operator): string => hmac(ctx.sessionSecret, csrfText(op));
 
 /** Pages a sign-in may return to. Anything else goes to the overview, so the cookie can't send anyone off the site. */
-const NEXT = /^\/ops\/(?:jobs|audit|notices|customers(?:\/[0-9a-f-]{36})?)$/;
+const NEXT = /^\/ops\/(?:jobs|audit|notices|invites|customers(?:\/[0-9a-f-]{36})?)$/;
 
 /**
  * The end of an operator's Google sign-in, called by the shared /auth/google/callback once the state and the
@@ -232,9 +236,11 @@ export function registerOperator(app: FastifyInstance, ctx: AppContext): void {
 
     const show = (op: Operator, title: string, body: Html): string =>
       opsPage(title, body, {
-        nav: html`<nav><a href="/ops">Overview</a><a href="/ops/customers">Customers</a><a href="/ops/jobs">Failed jobs</a><a href="/ops/notices">Notices</a><a href="/ops/audit">Log</a><form method="post" action="/ops/logout"><input type="hidden" name="csrf" value="${csrfFor(ctx, op)}"><button class="quiet" type="submit">Sign out</button></form></nav>`,
+        nav: html`<nav><a href="/ops">Overview</a><a href="/ops/customers">Customers</a><a href="/ops/invites">Invites</a><a href="/ops/jobs">Failed jobs</a><a href="/ops/notices">Notices</a><a href="/ops/audit">Log</a><form method="post" action="/ops/logout"><input type="hidden" name="csrf" value="${csrfFor(ctx, op)}"><button class="quiet" type="submit">Sign out</button></form></nav>`,
       });
     const missing = (op: Operator, reply: FastifyReply, what: string) => send(reply, show(op, "Not found", html`<h1>Not found</h1><div class="card"><p>${what}</p></div>`), 404);
+
+    registerInvites(ops, ctx, { operator, operatorPost, show, csrf: (op) => csrfFor(ctx, op), send, missing });
 
     ops.get("/ops/login", async (req, reply) => {
       if (await hitRateLimit(ctx, `ops_login:ip:${req.ip}`, 20, 3600_000)) return send(reply, opsPage("Try later", html`<h1>Too many sign-in attempts</h1><p>Try again in an hour.</p>`), 429);
@@ -261,6 +267,9 @@ export function registerOperator(app: FastifyInstance, ctx: AppContext): void {
       const todo = shortList(await needsYou(ctx));
       const health = await workerHealth(ctx);
       const copy = await backupHealth(ctx);
+      const stuck = await stuckInSetup(ctx);
+      const left = await recentFeedback(ctx, "leaving", new Date(o.at.getTime() - 90 * DAY));
+      const invites = inviteCounts(await listInvites(ctx));
       const down = health.problems.includes(WORKER_SILENT);
       const late = !o.lastTick || o.at.getTime() - o.lastTick.getTime() > TICK_LATE_MS;
       const failed = o.failedJobs7d.reduce((t, j) => t + j.n, 0);
@@ -276,6 +285,8 @@ ${!down && (late || health.problems.length) ? html`<div class="card banner"><p c
 <h2>Needs you</h2><div class="card">${
             todo.length ? html`<ul>${todo.map((t) => html`<li>${t.accountId ? html`<a href="/ops/customers/${t.accountId}">${scrub(t.text)}</a>` : t.kind === "job" || t.link ? html`<a href="${t.link ?? "/ops/jobs"}">${scrub(t.text)}</a>` : scrub(t.text)}</li>`)}</ul>` : html`<p>Nothing. All clear.</p>`
           }</div>
+${stuck.length ? html`<h2>Stuck in setup for over a day</h2><p class="muted">Words you could send them yourself. The app sends nothing.</p>${stuck.map((x) => html`<div class="card"><p><a href="/ops/customers/${x.account.id}"><strong>${x.name}</strong></a><br><span class="muted">${STATES[x.state]}, since ${when(x.since)}</span></p>${wordsToSend(x.message, x.account, "Setting up Profile Pilot", `Message for ${x.name}`)}</div>`)}` : ""}
+${invites ? html`<h2>Invites</h2><div class="card"><p><a href="/ops/invites">${invites}</a></p></div>` : ""}
 <h2>Money</h2><div class="tiles">
 <div class="card"><div class="big">${usd(o.mrr)}</div><div class="muted">a month, from ${s(count("active"), "paying customer")}</div></div>
 <div class="card"><div class="big">${usd(o.mrrOverdue)}</div><div class="muted">a month overdue</div></div>
@@ -289,6 +300,7 @@ ${!down && (late || health.problems.length) ? html`<div class="card banner"><p c
             .map((x) => html`<li class="row"><a href="/ops/customers?state=${x.state}">${STATES[x.state]}</a><span>${x.n}${x.state.startsWith("setup") && x.overADay ? html` <span class="warn">(${x.overADay} for over a day)</span>` : ""}</span></li>`)}
 <li class="row"><span>Closed this month</span><span>${o.closedThisMonth}</span></li>
 <li class="row"><span>Google disconnected</span><span>${o.googleDisconnected}</span></li></ul></div>
+${left.length ? html`<h2>Why people left, in 90 days</h2><div class="card"><ul>${reasonCounts(left).map((r) => html`<li class="row"><span>${r.label}</span><span>${r.n}</span></li>`)}</ul>${left.filter((x) => x.answer).slice(0, 10).map((x) => html`<p class="body"><a href="/ops/customers/${x.account_id}">${x.name}</a>: ${scrub(x.answer)}</p>`)}</div>` : ""}
 <h2>Trials ending in 7 days</h2><div class="card">${
             o.trialsEnding.length ? html`<ul>${o.trialsEnding.map((t) => html`<li class="row"><a href="/ops/customers/${t.id}">${t.name}</a><span>${when(t.trialEndsAt)}${t.setupDone ? "" : html` <span class="warn">setup not finished${cancelsUnfinished(ctx) ? ", will be cancelled" : ""}</span>`}</span></li>`)}</ul>` : html`<p>None.</p>`
           }</div>
@@ -592,16 +604,21 @@ async function customerPage(ctx: AppContext, a: Account, beforeRaw: string): Pro
   const row = (k: string, v: unknown) => html`<li class="row"><span class="muted">${k}</span><span>${v}</span></li>`;
   const deleted = a.status === "deleted";
   const pending = pendingMobileLabel(ctx, a);
+  const words = await setupMessage(ctx, a, state);
+  const said = (await Promise.all((["checkin", "leaving"] as const).map(async (kind) => (await recentFeedback(ctx, kind, new Date(0), a.id)).map((x) => ({ ...x, kind }))))).flat();
   return html`<h1>${businessName(a)}</h1><p class="muted">${STATES[state]}</p>
 <div class="card${problems.length ? " banner" : ""}"><p><strong>${headline(a, state, now)}</strong></p>${problems.map((p) => html`<p>${p}</p>`)}</div>
 ${usable.length ? html`<h2>Actions</h2><div class="actions">${usable.map((x) => html`<a class="btn quiet" href="/ops/customers/${a.id}/${x}">${ACTION_NAMES[x]}</a>`)}</div>` : ""}
 ${!deleted && unavailable(ctx, a, "resend-setup") && a.status === "pending" ? html`<p class="muted">Setup text: ${unavailable(ctx, a, "resend-setup")}</p>` : ""}
+${words ? html`<h2>Words you could send them</h2><div class="card">${wordsToSend(words, a.sms_opted_out_at ? { email: a.email } : a, "Setting up Profile Pilot", "Message to send")}</div>` : ""}
+${said.length ? html`<h2>What they told us</h2><div class="card"><ul>${said.map((x) => html`<li><span class="muted">${when(x.at)}</span> <strong>${x.kind === "checkin" ? "How it's going" : `Why they left: ${reasonLabel(x.reason)}`}</strong>${x.answer ? html`<div class="body">${scrub(x.answer)}</div>` : ""}</li>`)}</ul></div>` : ""}
 <h2>Details</h2><div class="card"><ul>
 ${row("Owner", a.owner_name)}
 ${row("Mobile", `${formatUsPhone(a.mobile)}${pending ? `, moving to ${pending} once that phone answers YES` : ""}`)}
 ${row("Email", `${a.email}${emailIsDead(a) ? ". Not working: our emails to it come back" : ""}${a.pending_email ? `, changing to ${a.pending_email} once they open the link` : ""}`)}
 ${row("Their time now", `${localTime(now, a.timezone)} (${a.timezone})`)}
 ${row("Signed up", when(a.created_at))}
+${a.trial_days ? row("Invited", `${a.trial_days} free days`) : ""}
 ${row("Plan", `${a.plan === "calls" ? "Pilot + Calls" : "Pilot"}, ${a.billing_interval === "year" ? "yearly" : "monthly"}`)}
 ${row("Billing", `${a.billing_status.replace(/_/g, " ")}${a.trial_ends_at && a.trial_ends_at > now && a.billing_status === "trialing" ? `, trial ends ${when(a.trial_ends_at)}` : ""}${a.subscription_ends_at ? `, ends ${when(a.subscription_ends_at)}` : ""}${a.payment_action_url && a.billing_status === "past_due" ? ", waiting for them to confirm the payment with their bank" : ""}`)}
 ${a.stripe_customer_id && /^cus_\w+$/.test(a.stripe_customer_id) ? row("Stripe", html`<a href="https://dashboard.stripe.com/customers/${a.stripe_customer_id}" rel="noopener noreferrer">Open in Stripe</a>`) : ""}

@@ -1,6 +1,7 @@
 import type { Plan } from "../adapters/types.js";
 import type { AppContext } from "../context.js";
 import { normalizeUsPhone } from "../lib/phone.js";
+import { clip } from "../lib/text.js";
 import { addDays, DAY, HOUR, inQuietHours, isoDate, type LocalDate, localParts, localTime, nextSendableTime, shortDate } from "../lib/time.js";
 import { enqueue, type JobType } from "../queue/queue.js";
 import { type Account, billingLive, firstName, getAccount, isServiceable, onBillingHold, waitingOnGoogle } from "./accounts.js";
@@ -10,6 +11,7 @@ import { businessDaysBetween, REMOVAL_ALERT_BUSINESS_DAYS, REMOVAL_DEADLINE_BUSI
 import { onboardingStep, sendOptInPrompt } from "./onboarding.js";
 import { emailIsDead } from "./delivery.js";
 import { type AnnouncementInput, checkInput, queueTest, saveAnnouncement, sendToCustomers, unreachedNotices } from "./announcements.js";
+import { recentFeedback } from "./feedback.js";
 import { hitRateLimit } from "./ratelimit.js";
 import { repeatTrial } from "./repeat-trial.js";
 import { CANCEL_LEAD_MS, cancelsUnfinished } from "./unfinished.js";
@@ -362,7 +364,7 @@ export async function spend(ctx: AppContext, from: Date, to: Date): Promise<Spen
 // ---------- What needs a person ----------
 
 export type NeedsYou = {
-  kind: "refund" | "notice" | "setup" | "job" | "post" | "dispute" | "payment" | "text" | "email" | "closing" | "google" | "backup";
+  kind: "refund" | "notice" | "setup" | "job" | "post" | "dispute" | "payment" | "text" | "email" | "closing" | "google" | "backup" | "feedback";
   text: string;
   accountId?: string;
   /** A console page about it, for something that isn't one customer's. */
@@ -469,6 +471,8 @@ export async function needsYou(ctx: AppContext): Promise<NeedsYou[]> {
   for (const n of await unreachedNotices(ctx)) {
     out.push({ kind: "notice", link: `/ops/notices/${n.id}`, daily: n.sent_at >= ago(3), text: `Your notice "${n.subject}" didn't reach ${n.n} ${n.n === 1 ? "customer" : "customers"}. It starts ${n.starts}: reach them another way before then.` });
   }
+
+  for (const f of await recentFeedback(ctx, "checkin", ago(7))) out.push({ kind: "feedback", accountId: f.account_id, daily: f.at >= ago(1), text: `${f.name} told us how it's going: "${clip(scrub(f.answer).replace(/\s+/g, " "), 160)}"` });
 
   // Setups with a card on file: the trial is running and they are getting nothing. Without a card they are only counted.
   const stuck = await ctx.db.query<{ id: string; name: string; state: State; created_at: Date; trial_ends_at: Date | null }>(
@@ -963,6 +967,7 @@ const JOB_LABELS: Record<JobType, string> = {
   "summary.send": "Monday summary",
   "onboarding.after_opt_in": "Welcome text and sample draft",
   "onboarding.day3": "Day 3 check-in",
+  "feedback.ask": "Asking an owner how it's going",
   "billing.trial_ending": "Trial ending text",
   "billing.notice": "Emailing a trial or renewal notice",
   "billing.checkout_reminder": "Unfinished checkout email",
@@ -1040,7 +1045,7 @@ export async function jobAccount(ctx: AppContext, job: Pick<FailedJob, "payload"
 /** Jobs that text the owner at a set time: a retry at night waits for the morning. */
 const TEXTS_THE_OWNER = new Set(["message.deliver", "summary.send", "onboarding.after_opt_in", "onboarding.day3", "billing.trial_ending", "billing.ended_notice", "review.rejected_notice", "link.send", "hours.ask", "hours.remind", "calls.mobile_changed"]);
 /** Jobs that come round again by themselves, so a retry adds nothing. */
-const COMES_ROUND = new Set(["scheduler.tick", "billing.cancel_unfinished", "review.reconcile", "calls.check", "call.test_timeout", "nudge.no_post", "ops.digest", "billing.checkout_reminder", "review.expire", "profile.watch", "photo.check_post", "message.receipt", "account.texts_failing", "hours.remind", "backup.tidy"]);
+const COMES_ROUND = new Set(["scheduler.tick", "feedback.ask", "billing.cancel_unfinished", "review.reconcile", "calls.check", "call.test_timeout", "nudge.no_post", "ops.digest", "billing.checkout_reminder", "review.expire", "profile.watch", "photo.check_post", "message.receipt", "account.texts_failing", "hours.remind", "backup.tidy"]);
 /** Carrier-required answers, which go even after STOP. */
 const REQUIRED_TEXTS = new Set(["stop_confirm", "help"]);
 

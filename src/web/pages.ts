@@ -30,6 +30,8 @@ import { invitedFacts, invitedValues, inviteOverPage, looksLikeAPerson } from ".
 import { checkEmailPage, homePage, startPage } from "./site/pages.js";
 import { sendSite, siteFacts } from "./site/routes.js";
 import { smsDisclosure } from "./legal.js";
+import { leavingToken, noteAskedWhy } from "../services/feedback.js";
+import { leavingForm, registerLeaving } from "./leaving.js";
 import { registerAccountPages } from "./account.js";
 import { repeatTrial } from "../services/repeat-trial.js";
 import { registerRepeatTrial } from "./repeat-trial.js";
@@ -757,7 +759,9 @@ ${a.billing_status === "none" || a.billing_status === "trialing" ? "" : html`<p>
     await requestCancellation(ctx, a.id, "cancelled on the web");
     await ctx.db.query(`UPDATE accounts SET session_version = session_version + 1 WHERE id = $1`, [a.id]);
     clearSession(ctx, reply);
-    return send(reply, page("Cancelled", html`<h1>You're cancelled</h1><div class="card"><p>We're removing our access to your Google profile and deleting your data now, and we'll email you when it's done. Thanks for trying Profile Pilot.</p><p class="muted">Changed your mind later? You can sign up again any time.</p></div>`));
+    // The question comes after everything is done, and they can close the page: it must never stand between someone and the way out.
+    await noteAskedWhy(ctx, a.id);
+    return send(reply, page("Cancelled", html`<h1>You're cancelled</h1><div class="card"><p>We're removing our access to your Google profile and deleting your data now, and we'll email you when it's done. Thanks for trying Profile Pilot.</p><p class="muted">Changed your mind later? You can sign up again any time.</p></div>${leavingForm(leavingToken(ctx, a.id))}`));
   });
 
   // Signing out ends every session for the account (on every device), so a lost phone can be signed out from a laptop.
@@ -769,6 +773,7 @@ ${a.billing_status === "none" || a.billing_status === "trialing" ? "" : html`<p>
     return reply.redirect("/");
   });
 
+  registerLeaving(app, ctx, send);
   registerAccountPages(app, ctx, send);
 
   // ---------- Local development only ----------

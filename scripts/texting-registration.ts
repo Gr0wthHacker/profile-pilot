@@ -28,7 +28,7 @@ export function textingRegistration(o: { base: string; supportEmail: string; lin
   return {
     description:
       `Profile Pilot helps owners of US trade businesses (plumbers, roofers, electricians and similar) run their own Google Business Profile. Each customer signs up at ${o.base}/start and agrees to texts about their own account. ` +
-      `We text them drafts of replies to new reviews to approve, confirmations of the job photos and replies they asked us to post, questions about their opening hours, alerts when their Google profile changes or loses its connection, ${missed}a weekly summary of their profile's numbers, and setup and billing notices. ` +
+      `We text them drafts of replies to new reviews to approve, confirmations of the job photos and replies they asked us to post, questions about their opening hours, alerts when their Google profile changes or loses its connection, ${missed}a weekly summary of their profile's numbers, one question about how the service is working for them, and setup and billing notices. ` +
       `Customers text back to approve, change or skip. We text only the business owner who signed up. We never text the owner's customers, and we send no marketing.`,
     messageFlow:
       `Customers opt in to texts in one of two ways. Both start at ${o.base}/start; the same form is on the home page.\n\n` +

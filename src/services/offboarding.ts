@@ -5,6 +5,7 @@ import { DAY, HOUR } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
 import { type Account, deleteUnfinishedSignups, firstName, getAccount, requireAccount } from "./accounts.js";
 import { alertOnce } from "./alerting.js";
+import { noteAskedWhy, purgeFeedback, whyLine } from "./feedback.js";
 import { purgeInvites } from "./invites.js";
 import { sendToOwner } from "./messaging.js";
 import { forgetTrialUse, recordTrialUse, trialUsedBefore } from "./trials.js";
@@ -225,15 +226,17 @@ export async function sendClosedEmail(ctx: AppContext, accountId: string): Promi
   if (a.status !== "deleted" || !a.email) return;
   if (a.setup_cancelled_at) return sendSetupCancelledEmail(ctx, a);
   const paid = a.billing_status !== "none";
+  const why = await whyLine(ctx, a);
   await ctx.adapters.email.send({
     to: a.email,
     subject: "Profile Pilot: your account is closed",
     text:
       `Hi ${firstName(a.owner_name)},\n\nYour Profile Pilot account is closed. ${paid ? "Your subscription is cancelled, so you won't be charged again. " : ""}` +
       `We've removed our access to your Google profile and deleted the photos, review text and drafts we stored. Replies and photos already on Google stay there.\n\n` +
-      `We keep your name, mobile number, email and the record of what you agreed to for ${ctx.config.CONSENT_RETENTION_YEARS} years, as proof that we had your permission to text you. Then we delete those too.\n\n` +
+      `We keep your name, mobile number, email and the record of what you agreed to for ${ctx.config.CONSENT_RETENTION_YEARS} years, as proof that we had your permission to text you. Then we delete those too.\n\n${why}` +
       `If you change your mind, you can sign up again any time at ${ctx.config.PUBLIC_BASE_URL}. Questions: ${ctx.config.SUPPORT_EMAIL}\n\nProfile Pilot`,
   });
+  if (why) await noteAskedWhy(ctx, a.id);
 }
 
 /** Google's limit for removing our access and the stored data after the owner asks to leave. */
@@ -319,6 +322,7 @@ export async function purgeExpired(ctx: AppContext): Promise<{ apiContent: numbe
   await ctx.db.query(`DELETE FROM jobs WHERE status = 'failed' AND finished_at < $1`, [new Date(now.getTime() - 90 * DAY)]);
   await purgeUnfinishedSignups(ctx, new Date(now.getTime() - 7 * DAY));
   await purgeInvites(ctx);
+  await purgeFeedback(ctx);
   await purgeOldIdentities(ctx);
   let photos = 0;
   for (const p of old.rows) {
