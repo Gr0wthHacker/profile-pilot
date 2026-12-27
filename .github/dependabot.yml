@@ -5,9 +5,17 @@ updates:
     schedule: { interval: weekly }
     groups:
       minor-and-patch: { update-types: [minor, patch] }
+    ignore:
+      # The types of the Node version we run (package.json "engines", Dockerfile, ci.yml). Moved by hand, all together.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: monthly }
   - package-ecosystem: docker
     directory: /
     schedule: { interval: monthly }
+    ignore:
+      # Stay on this Node major until we choose the next long-term one.
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]

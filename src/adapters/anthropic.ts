@@ -171,7 +171,8 @@ Write the changed reply.`;
       messages: [{ role: "user", content }],
     });
     this.opts.onUsage?.({ inputTokens: response.usage.input_tokens, outputTokens: response.usage.output_tokens });
-    if (response.stop_reason === "refusal") throw new LlmDeclinedError(response.stop_details?.category);
+    const why = response.stop_details; // every kind of stop has these by now; only a refusal has a category
+    if (response.stop_reason === "refusal") throw new LlmDeclinedError(why && "category" in why ? why.category : null);
     // Cut off, or never matched the schema: half a sentence must not reach a public page.
     if (response.stop_reason !== "end_turn") throw new Error(`The model stopped early (${response.stop_reason})`);
     const text = response.content

@@ -244,7 +244,7 @@ describe("Stripe states the owner sees", () => {
   });
 });
 
-describe("Stripe webhook shapes (API 2026-11-18)", () => {
+describe("Stripe webhook shapes (API 2026-12-16)", () => {
   const secret = "whsec_test";
   const adapter = new StripeBilling("sk_test_not_a_real_key", secret, { pilotMonthly: "price_m", pilotAnnual: "price_y" });
   const read = (type: string, object: Record<string, unknown>) => {

@@ -18,7 +18,7 @@ export class StripeBilling implements BillingAdapter {
   ) {
     // The version this file was written against. Upgrading the SDK makes this line fail to compile, on purpose:
     // read Stripe's changelog first. The default 80 second timeout is far too long for someone waiting on a page.
-    this.stripe = new Stripe(secretKey, { apiVersion: "2026-11-18.endive", timeout: 20_000, maxNetworkRetries: 2 });
+    this.stripe = new Stripe(secretKey, { apiVersion: "2026-12-16.endive", timeout: 20_000, maxNetworkRetries: 2 });
   }
 
   async createCheckout(input: { accountId: string; email: string; customerId?: string; plan: Plan; interval: BillingInterval; successUrl: string; cancelUrl: string; trialDays: number }) {
