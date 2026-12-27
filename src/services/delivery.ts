@@ -88,13 +88,14 @@ export async function sendTextsFailingEmail(ctx: AppContext, accountId: string, 
   // They texted STOP and we know: silence is what they asked for.
   if (a.sms_opted_out_at) return;
   const line = formatUsPhone(a.texting_line);
+  const settingUp = !a.sms_opt_in_at;
   const what =
     reason === "blocked"
       ? `Your phone is still blocked from our texts because STOP was sent to ${line} at some point. To get texts again, text the word START to ${line} from ${maskPhone(a.mobile)}.\n\nIf you meant to cancel, you can do that at ${ctx.config.PUBLIC_BASE_URL}/history.`
       : reason === "bad_number"
-        ? `The phone company says ${maskPhone(a.mobile)} can't get texts. It may be a landline or a number that has been switched off. Email us at ${ctx.config.SUPPORT_EMAIL} with the right mobile number and we'll change it.`
+        ? `The phone company says ${maskPhone(a.mobile)} can't get texts. It may be a landline or a number that has been switched off. ${settingUp ? `Enter the right mobile number at ${ctx.config.PUBLIC_BASE_URL}/onboarding.` : `Email us at ${ctx.config.SUPPORT_EMAIL} with the right mobile number and we'll change it.`}`
         : `Our last few texts to ${maskPhone(a.mobile)} didn't arrive. Check that ${line} isn't blocked on your phone, then text HELP to it. If nothing comes back, email us at ${ctx.config.SUPPORT_EMAIL}.`;
-  await ctx.adapters.email.send({ to: a.email, subject: "Profile Pilot: our texts aren't reaching you", text: `${what}\n\nUntil then you'll get everything by email, but review replies need your YES by text before they go up.\n\nProfile Pilot` });
+  await ctx.adapters.email.send({ to: a.email, subject: "Profile Pilot: our texts aren't reaching you", text: `${what}\n\n${settingUp ? "Your setup finishes when you answer YES to our first text." : "Until then you'll get everything by email, but review replies need your YES by text before they go up."}\n\nProfile Pilot` });
 }
 
 type EmailState = Pick<Account, "email"> & { email_failed_address?: string | null };

@@ -106,6 +106,18 @@ describe("Telnyx receipts and refusals", () => {
     expect(told[0]!.text).not.toContain("5125550142");
   });
 
+  it("someone who signed up with a landline is told where to enter a mobile", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    await t.ctx.db.query(`UPDATE accounts SET status = 'pending', sms_opt_in_at = NULL`);
+    t.mocks.sms.send = async () => {
+      throw new SendRejectedError("Telnyx refused the text: 40001 Not routable", "bad_number", "40001");
+    };
+    await sendToOwner(t.ctx, a, { kind: "opt_in_prompt", body: "Reply YES" });
+    await drain(t.ctx);
+    expect(t.mocks.email.sent.find((m) => m.subject.includes("aren't reaching you"))?.text).toContain("https://pilot.test/onboarding");
+  });
+
   it("one lost text is not a pattern; two in a row are", async () => {
     const t = await createTestEnv();
     const a = await createActiveAccount(t);
@@ -212,6 +224,31 @@ describe("an inbound text is not lost to a passing database error", () => {
     const res = await app.inject({ method: "POST", url: "/webhooks/telnyx", headers: { "content-type": "application/json", "x-mock-signature": "ok" }, payload: JSON.stringify({ providerId: "in-x", from: OWNER_MOBILE, to: "+15555550100", text: "STOP" }) });
     expect(res.statusCode).toBe(200);
     expect((await t.ctx.db.query(`SELECT 1 FROM accounts WHERE sms_opted_out_at IS NOT NULL`)).rows).toHaveLength(1);
+    await app.close();
+  });
+});
+
+describe("the database going away halfway through an inbound text", () => {
+  it("doesn't leave the text looking handled", async () => {
+    const t = await createTestEnv();
+    await createActiveAccount(t);
+    // Logged, then the connection drops: neither the STOP nor the clean-up gets through the first time.
+    let down = 0;
+    const query = t.ctx.db.query.bind(t.ctx.db);
+    const tx = t.ctx.db.tx.bind(t.ctx.db);
+    t.ctx.db.tx = (async (fn: Parameters<typeof tx>[0]) => {
+      if (down++ === 0) throw new Error("connection lost");
+      return tx(fn);
+    }) as typeof tx;
+    let cleanups = 0;
+    t.ctx.db.query = (async (sql: string, p?: unknown[]) => {
+      if (sql.includes("owner_text_failed") && cleanups++ === 0) throw new Error("connection lost");
+      return query(sql, p);
+    }) as typeof query;
+    const app = await buildServer(t.ctx);
+    const res = await app.inject({ method: "POST", url: "/webhooks/telnyx", headers: { "content-type": "application/json", "x-mock-signature": "ok" }, payload: JSON.stringify({ providerId: "in-y", from: OWNER_MOBILE, to: "+15555550100", text: "STOP" }) });
+    expect(res.statusCode).toBe(200);
+    expect((await query(`SELECT 1 FROM accounts WHERE sms_opted_out_at IS NOT NULL`)).rows).toHaveLength(1);
     await app.close();
   });
 });

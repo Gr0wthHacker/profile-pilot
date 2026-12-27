@@ -56,9 +56,19 @@ export async function handleInboundSms(ctx: AppContext, sms: InboundSms): Promis
     return await routeInbound(ctx, account, { ...sms, media }, text, messageId, otherMedia);
   } catch (e) {
     // Let the carrier's retry through, so a STOP or a YES is never lost to a passing error.
-    if (messageId) await ctx.db.query(`UPDATE messages SET provider_id = NULL, kind = 'owner_text_failed' WHERE id = $1`, [messageId]);
+    if (messageId) {
+      await forgetInbound(ctx, messageId).catch(() => {
+        // The database is down, so the row still looks handled: the caller has to clear it before trying again.
+        if (e instanceof Error) Object.assign(e, { loggedAs: messageId });
+      });
+    }
     throw e;
   }
+}
+
+/** Let a text that failed halfway be handled again: without this its next delivery looks like a duplicate. */
+export async function forgetInbound(ctx: AppContext, messageId: string): Promise<void> {
+  await ctx.db.query(`UPDATE messages SET provider_id = NULL, kind = 'owner_text_failed' WHERE id = $1`, [messageId]);
 }
 
 async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, text: string, messageId: string | null, otherMedia = 0): Promise<InboundOutcome> {

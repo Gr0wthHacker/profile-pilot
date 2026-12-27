@@ -7,7 +7,7 @@ import { enqueue } from "../queue/queue.js";
 import { alertOnce } from "../services/alerting.js";
 import { handleBillingEvent } from "../services/billing.js";
 import { recordAddressEvent, recordReceipt } from "../services/delivery.js";
-import { handleInboundSms } from "../services/inbound.js";
+import { forgetInbound, handleInboundSms } from "../services/inbound.js";
 
 /** Waits between tries at an inbound text: about five seconds in all, inside the ten Telnyx allows. */
 const INBOUND_RETRY_MS = [400, 1500, 3000];
@@ -18,11 +18,15 @@ const INBOUND_RETRY_MS = [400, 1500, 3000];
  * tell a person when even that fails. handleInboundSms is safe to repeat: it knows a text it has already handled.
  */
 async function receiveText(ctx: AppContext, sms: InboundSms): Promise<void> {
+  let uncleared: string | undefined;
   for (let i = 0; ; i++) {
     try {
+      if (uncleared) await forgetInbound(ctx, uncleared);
+      uncleared = undefined;
       await handleInboundSms(ctx, sms);
       return;
     } catch (e) {
+      uncleared ??= (e as { loggedAs?: string }).loggedAs;
       const wait = INBOUND_RETRY_MS[i];
       ctx.log.warn("inbound text failed", { attempt: i + 1, error: (e as Error).message });
       if (wait === undefined) {

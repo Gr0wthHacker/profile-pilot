@@ -5,7 +5,8 @@
  *
  *   LOADTEST_DATABASE_URL=postgres://postgres@localhost:5432/postgres npm run loadtest -- --accounts 2000
  *
- * Options: --accounts 2000  --done-jobs 300000  --seconds 30  --concurrency 8  --google-ms 250  --sms-ms 150
+ * Options: --accounts 2000  --done-jobs 300000  --seconds 30  --concurrency 8  --google-ms 250  --sms-ms 150  --unspaced 0
+ * --unspaced 1 makes every queued job due at once, to see what the worker can do when nothing holds it back.
  */
 import { MockAlerts, MockBilling, MockEmail, MockGoogle, MockLlm, MockPubSubVerifier, MockSms, MockStorage } from "../src/adapters/mocks.js";
 import { MockTranscriber, MockVoice } from "../src/calls/mocks.js";
@@ -124,36 +125,50 @@ try {
   const due = await db.query<{ type: string; n: number }>(`SELECT type, count(*)::int AS n FROM jobs WHERE status = 'queued' GROUP BY type ORDER BY type`);
   print("queued by the first tick", Object.fromEntries(due.rows.map((r) => [r.type, r.n])));
 
-  // 2. Webhooks while the worker is busy with Monday morning.
+  if (arg("unspaced", 0)) await db.query(`UPDATE jobs SET run_at = $1 WHERE status = 'queued'`, [new Date(start)]);
+
+  // 2. Monday morning, with a few owners texting us each second: how long do they wait for an answer?
   const app = await buildServer(webCtx);
+  const text = (id: string, i: number) =>
+    app.inject({
+      method: "POST",
+      url: "/webhooks/telnyx",
+      headers: { "content-type": "application/json", "x-mock-signature": "ok" },
+      payload: JSON.stringify({ providerId: id, from: `+1512${String(2_000_000 + (i % ACCOUNTS))}`, to: "+15555550100", text: "HELP", media: [] }),
+    });
   stop = startWorker(ctx).stop;
   const began = Date.now();
-  const lat: number[] = [];
-  let failures = 0;
-  const senders = Array.from({ length: 20 }, async (_, s) => {
-    for (let n = 0; Date.now() - began < SECONDS * 1000; n++) {
-      const t = performance.now();
-      const res = await app.inject({
-        method: "POST",
-        url: "/webhooks/telnyx",
-        headers: { "content-type": "application/json", "x-mock-signature": "ok" },
-        payload: JSON.stringify({ providerId: `load-${s}-${n}`, from: `+1512${String(2_000_000 + ((s * 97 + n) % ACCOUNTS))}`, to: "+15555550100", text: "thanks", media: [] }),
-      });
-      lat.push(performance.now() - t);
-      if (res.statusCode !== 200) failures++;
-      await sleep(50);
-    }
-  });
-  await Promise.all(senders);
+  for (let n = 0; Date.now() - began < SECONDS * 1000; n++) {
+    await text(`owner-${n}`, n * 97);
+    await sleep(200);
+  }
   await stop();
   stop = null;
   const secs = (Date.now() - began) / 1000;
-  const done = await db.query<{ type: string; n: number }>(`SELECT type, count(*)::int AS n FROM jobs WHERE status = 'done' AND finished_at > $1 GROUP BY type ORDER BY type`, [new Date(start + 1)]);
-  const total = done.rows.reduce((n, r) => n + Number(r.n), 0);
-  print(`jobs per minute (concurrency ${CONCURRENCY}, ${GOOGLE_MS} ms Google calls)`, Math.round((total / secs) * 60));
-  print("jobs finished by type", Object.fromEntries(done.rows.map((r) => [r.type, r.n])));
-  print("inbound text webhooks answered", `${lat.length} (${Math.round(lat.length / secs)} a second), ${failures} failed`);
-  print("webhook latency ms", { p50: Math.round(pct(lat, 50)), p95: Math.round(pct(lat, 95)), p99: Math.round(pct(lat, 99)), max: Math.round(Math.max(...lat)) });
+  const done = await db.query<{ type: string; n: number; wait: number }>(
+    `SELECT type, count(*)::int AS n, round(percentile_cont(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM finished_at - run_at))::numeric, 1)::float AS wait
+     FROM jobs WHERE status = 'done' AND finished_at > $1 GROUP BY type ORDER BY type`,
+    [new Date(start + 1)],
+  );
+  print(`jobs a minute (${CONCURRENCY} slots, ${GOOGLE_MS} ms Google calls)`, Math.round((done.rows.reduce((n, r) => n + Number(r.n), 0) / secs) * 60));
+  for (const r of done.rows) print(`  ${r.type}`, `${r.n} done, 95% within ${r.wait} s of being due`);
+
+  // 3. A burst of webhooks: 20 at a time for ten seconds.
+  const lat: number[] = [];
+  let failures = 0;
+  const burst = Date.now();
+  await Promise.all(
+    Array.from({ length: 20 }, async (_, s) => {
+      for (let n = 0; Date.now() - burst < 10_000; n++) {
+        const t = performance.now();
+        const res = await text(`burst-${s}-${n}`, s * 97 + n);
+        lat.push(performance.now() - t);
+        if (res.statusCode !== 200) failures++;
+      }
+    }),
+  );
+  print("webhook burst, 20 at a time", `${Math.round(lat.length / 10)} a second, ${failures} failed`);
+  print("webhook time in ms", { p50: Math.round(pct(lat, 50)), p95: Math.round(pct(lat, 95)), p99: Math.round(pct(lat, 99)), max: Math.round(Math.max(...lat)) });
   await app.close();
 } finally {
   await stop?.();

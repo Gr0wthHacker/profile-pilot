@@ -265,3 +265,17 @@ export async function dueForNoPostNudge(ctx: AppContext, account: Account): Prom
   const recentNudge = await ctx.db.query(`SELECT 1 FROM messages WHERE account_id = $1 AND kind = 'nudge' AND created_at > $2 LIMIT 1`, [account.id, cutoff]);
   return recentNudge.rowCount === 0;
 }
+
+/** dueForNoPostNudge for many accounts in one query (the daily check looks at every customer). */
+export async function accountsDueForNoPostNudge(ctx: AppContext, accounts: Account[]): Promise<Account[]> {
+  const cutoff = new Date(ctx.clock.now().getTime() - NO_POST_DAYS * DAY);
+  const old = accounts.filter((a) => a.sms_opt_in_at && a.sms_opt_in_at <= cutoff);
+  if (!old.length) return [];
+  const recent = await ctx.db.query<{ account_id: string }>(
+    `SELECT account_id FROM photos WHERE account_id = ANY($1::uuid[]) AND status = 'posted' AND posted_at > $2
+     UNION SELECT account_id FROM messages WHERE account_id = ANY($1::uuid[]) AND kind = 'nudge' AND created_at > $2`,
+    [old.map((a) => a.id), cutoff],
+  );
+  const skip = new Set(recent.rows.map((r) => r.account_id));
+  return old.filter((a) => !skip.has(a.id));
+}

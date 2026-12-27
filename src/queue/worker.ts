@@ -4,7 +4,7 @@ import { SendRejectedError } from "../adapters/types.js";
 import { type AppContext, withLogFields } from "../context.js";
 import { offboard, purgeExpired, sweepOffboarding } from "../services/offboarding.js";
 import { sendCheckoutReminder, sendTrialEndingText } from "../services/billing.js";
-import { afterOptIn, dayThreeCheckIn, dueForNoPostNudge, enableReviewNotifications, sendNoPostNudge } from "../services/onboarding.js";
+import { accountsDueForNoPostNudge, afterOptIn, dayThreeCheckIn, enableReviewNotifications, sendNoPostNudge } from "../services/onboarding.js";
 import { alertOnce } from "../services/alerting.js";
 import { recordReceipt, sendTextsFailingEmail } from "../services/delivery.js";
 import { checkIn, WORKER_CHECK_IN_MS } from "../services/health.js";
@@ -103,14 +103,7 @@ async function queueDailyAccountChecks(ctx: AppContext, day: string): Promise<vo
     [day],
   );
   const due = r.rows.filter(isServiceable);
-  const nudges: Account[] = [];
-  for (const a of due) {
-    try {
-      if (await dueForNoPostNudge(ctx, a)) nudges.push(a);
-    } catch (e) {
-      ctx.log.error("daily check failed", { accountId: a.id, error: (e as Error).message });
-    }
-  }
+  const nudges = await accountsDueForNoPostNudge(ctx, due);
   // Nudges first: once an account has its reconcile job for the day, this doesn't look at it again.
   const opts = { spacingMs: DAILY_CHECK_SPACING_MS, priority: PRIORITY.bulk, reviveFailed: false };
   await enqueueForAccounts(ctx, "nudge.no_post", nudges.map((a) => ({ payload: { accountId: a.id }, dedupeKey: `nudge:${a.id}:${day}`, runAt: nextSendableTime(ctx.clock.now(), a.timezone) })), opts);
