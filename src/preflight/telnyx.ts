@@ -28,10 +28,10 @@ export async function checkTelnyx(i: CheckInput, a: Area): Promise<void> {
     else a.ok("Balance", `$${left.toFixed(2)} to spend. Turn on automatic top-up so it never runs out.`);
   } else a.look("Balance", "This key may not read the balance.", "In the Telnyx portal: Billing. Keep at least $10 there and turn on automatic top-up.");
   a.look("Account level", "Telnyx doesn't let a program read it.", "In the Telnyx portal: your account's levels page must say Verified. Registering texts needs it.");
-  await profile(i, a, get);
+  const profileFound = await profile(i, a, get);
   const numbers = ourNumbers(c);
   if (!numbers.length) a.todo("Texting number", "No texting number yet (TELNYX_FROM_NUMBERS).", "Buy a local number with SMS and MMS in the Telnyx portal and put it there as +1 and ten digits.");
-  for (const n of numbers) await number(i, a, get, n);
+  for (const n of numbers) await number(i, a, get, n, profileFound);
 }
 
 /** Telnyx's API doesn't show the signing key. A text we accepted proves ours, because each one is checked against it. */
@@ -52,15 +52,28 @@ async function publicKey(i: CheckInput, a: Area): Promise<void> {
   else a.look("Public key", "The right shape, but no text has come in yet to prove it.", `${where} Compare it with TELNYX_PUBLIC_KEY, then sign up yourself and text HELP to the line. An answer means it works.`);
 }
 
-async function profile(i: CheckInput, a: Area, get: Get): Promise<void> {
+/** False when there is no profile to compare the numbers with. */
+async function profile(i: CheckInput, a: Area, get: Get): Promise<boolean> {
   const c = i.config;
   const id = c.TELNYX_MESSAGING_PROFILE_ID;
   const where = "In the Telnyx portal: Messaging, open the profile";
-  if (!id) return a.todo("Messaging profile", "No messaging profile yet (TELNYX_MESSAGING_PROFILE_ID).", "In the Telnyx portal: Messaging, create a profile and copy its id. Then run this again: it checks every setting in it.");
+  if (!id) {
+    a.todo("Messaging profile", "No messaging profile yet (TELNYX_MESSAGING_PROFILE_ID).", "In the Telnyx portal: Messaging, create a profile and copy its id. Then run this again: it checks every setting in it.");
+    return false;
+  }
   const r = await get(`/messaging_profiles/${encodeURIComponent(id)}`);
-  if (!r.got) return a.down("Messaging profile", "Telnyx", r.why);
-  if (r.status === 403) return a.look("Messaging profile", "This key may not read messaging profiles.", `${where} and compare it with README, "Telnyx messaging profile".`);
-  if (r.status !== 200) return a.fix("Messaging profile", "Telnyx has no messaging profile with the id in TELNYX_MESSAGING_PROFILE_ID.", "In the Telnyx portal: Messaging, open the profile and copy its id again.");
+  if (!r.got) {
+    a.down("Messaging profile", "Telnyx", r.why);
+    return false;
+  }
+  if (r.status === 403) {
+    a.look("Messaging profile", "This key may not read messaging profiles.", `${where} and compare it with README, "Telnyx messaging profile".`);
+    return false;
+  }
+  if (r.status !== 200) {
+    a.fix("Messaging profile", "Telnyx has no messaging profile with the id in TELNYX_MESSAGING_PROFILE_ID.", "In the Telnyx portal: Messaging, open the profile and copy its id again.");
+    return false;
+  }
   const p = at(r.body, "data");
   if (at(p, "enabled") === false) a.fix("Messaging profile", "The profile is switched off, so no text goes out or comes in.", `${where} and turn it on.`);
   else a.ok("Messaging profile", "Found and on.");
@@ -78,6 +91,7 @@ async function profile(i: CheckInput, a: Area, get: Get): Promise<void> {
   if (at(p, "redaction_enabled") === true && at(p, "redaction_level") !== 1) a.fix("Message redaction", "Redaction is on at level 2, which blanks the texts and photos sent to us.", "Ask Telnyx support for level 1.");
   if (at(p, "features", "ai_opt_out_detection_enabled") === true) a.fix("AI opt-out detection", "It is on. A review reply like \"Stop by anytime!\" could unsubscribe an owner.", `${where} > Opt-out settings: turn AI opt-out detection off.`);
   await autoReplies(a, get, id, where);
+  return true;
 }
 
 type Rule = { op: string; country: string; keywords: string[]; reply: string };
@@ -118,10 +132,10 @@ const CAMPAIGN_DONE = new Set(["MNO_PROVISIONED", "ACTIVE"]);
 const CAMPAIGN_WAITING = new Set(["TCR_PENDING", "TCR_ACCEPTED", "TELNYX_ACCEPTED", "MNO_PENDING", "MNO_ACCEPTED"]);
 const CAMPAIGN_BAD = new Set(["TCR_SUSPENDED", "TCR_EXPIRED", "TCR_FAILED", "TELNYX_FAILED", "MNO_REJECTED", "MNO_PROVISIONING_FAILED"]);
 
-async function number(i: CheckInput, a: Area, get: Get, n: string): Promise<void> {
+async function number(i: CheckInput, a: Area, get: Get, n: string, profileFound: boolean): Promise<void> {
   const name = `Number ${n}`;
   if (!/^\+1[2-9]\d{9}$/.test(n)) return a.fix(name, "TELNYX_FROM_NUMBERS must be a US number written as +1 and ten digits, with no spaces.", "Correct it. More than one: a comma between them.");
-  const found = await get(`/phone_numbers?filter[phone_number]=${n.slice(1)}`);
+  const found = await get(`/phone_numbers?${new URLSearchParams({ "filter[phone_number]": n.slice(1) })}`);
   if (!found.got) return a.down(name, "Telnyx", found.why);
   if (found.status === 403) return a.look(name, "This key may not read phone numbers.", "In the Telnyx portal: Numbers. It must be there, on our messaging profile and on the approved campaign.");
   const mine = rows(at(found.body, "data")).find((x) => str(x.phone_number) === n);
@@ -136,7 +150,7 @@ async function number(i: CheckInput, a: Area, get: Get, n: string): Promise<void
   const wrong: string[] = [];
   if (!at(set, "features", "mms")) wrong.push("it can't receive photos (no MMS), so owners couldn't text one in");
   const onProfile = str(at(set, "messaging_profile_id"));
-  if (i.config.TELNYX_MESSAGING_PROFILE_ID && onProfile !== i.config.TELNYX_MESSAGING_PROFILE_ID) wrong.push(`it is on ${onProfile ? "another" : "no"} messaging profile, so texts to it never reach us`);
+  if (profileFound && onProfile !== i.config.TELNYX_MESSAGING_PROFILE_ID) wrong.push(`it is on ${onProfile ? "another" : "no"} messaging profile, so texts to it never reach us`);
   if (wrong.length) a.fix(name, `Found, but ${wrong.join(", and ")}.`, "In the Telnyx portal: Numbers, open it > Messaging, and pick our profile. If it has no MMS, use another number.");
   else a.ok(name, "Ours, sends and receives texts and photos, on our profile.");
   if (/toll/i.test(str(at(set, "type")))) return a.look(`${name}, registration`, "A toll-free number isn't registered with a campaign but with a toll-free verification.", "In the Telnyx portal: Messaging > Toll-free verification must say verified.");
@@ -182,7 +196,7 @@ export async function checkCalls(i: CheckInput, a: Area): Promise<void> {
   if (!c.TELNYX_CONNECTION_ID) a.todo("Call application", "No Call Control application yet (TELNYX_CONNECTION_ID).", "In the Telnyx portal: Voice > Programmable Voice, create an application and copy its id.");
   else await callApp(i, a, get, c.TELNYX_CONNECTION_ID);
   if (!c.CALLS_TEST_FROM_NUMBER) return a.todo("Test call number", "No number for test calls yet (CALLS_TEST_FROM_NUMBER).", "Buy a number with voice, put it on the call application, and put it there as +1 and ten digits.");
-  const r = await get(`/phone_numbers?filter[phone_number]=${c.CALLS_TEST_FROM_NUMBER.replace(/\D/g, "")}`);
+  const r = await get(`/phone_numbers?${new URLSearchParams({ "filter[phone_number]": c.CALLS_TEST_FROM_NUMBER.replace(/\D/g, "") })}`);
   if (!r.got) return a.down("Test call number", "Telnyx", r.why);
   const mine = rows(at(r.body, "data")).find((x) => str(x.phone_number) === c.CALLS_TEST_FROM_NUMBER);
   if (!mine) a.fix("Test call number", "The number in CALLS_TEST_FROM_NUMBER isn't in the Telnyx account.", "Copy it from the Telnyx portal > Numbers, as +1 and ten digits.");

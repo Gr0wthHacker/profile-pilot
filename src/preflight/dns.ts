@@ -31,9 +31,12 @@ export function liveDns(): Lookups {
 
 export async function checkDns(i: CheckInput, a: Area): Promise<void> {
   const c = i.config;
+  // Behind some networks every name "doesn't exist". One that surely does tells whether answers here mean anything.
+  const works = Boolean((await i.dns.address("google.com").catch(() => null))?.length);
   // One failed lookup must not hide the others.
   const guarded = async (name: string, byHand: string, run: () => Promise<void>) => {
     try {
+      if (!works) throw new Error("no name lookups here");
       await run();
     } catch {
       a.look(name, "Can't be checked from here: the name lookup got no answer.", byHand);
@@ -63,7 +66,7 @@ export async function checkDns(i: CheckInput, a: Area): Promise<void> {
     const spf = ((await i.dns.txt(d)) ?? []).filter((t) => /^v=spf1(\s|$)/i.test(t));
     if (spf.length > 1) a.fix("SPF", `${d} has ${spf.length} SPF records. With more than one, mail servers ignore them all.`, "Where your DNS is: merge them into one record that starts with v=spf1.");
     else if (spf.length) a.ok("SPF", "One record, as it should be.");
-    else a.look("SPF", `${d} has no SPF record. Postmark doesn't need one (it uses its own Return-Path), but the service behind ${support} probably does.`, "Add the SPF record your mailbox provider shows.");
+    else a.look("SPF", `${d} has no SPF record. Postmark doesn't need one (it uses its own Return-Path), but the service behind your mailboxes there does.`, "Add the SPF record your mailbox provider shows.");
   });
   await guarded("Return-Path", "In Postmark: Sender Signatures, open the domain. Return-Path must say verified.", async () => {
     const to = await i.dns.cname(`pm-bounces.${d}`);

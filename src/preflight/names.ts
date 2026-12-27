@@ -1,7 +1,7 @@
 import type { Config } from "../config.js";
 
-/** The app's public address without a slash at the end, for building the addresses suppliers should have. */
-export const base = (c: Config): string => c.PUBLIC_BASE_URL.replace(/\/+$/, "");
+/** The address suppliers should have: always https and nothing after the host, even while PUBLIC_BASE_URL itself is wrong (said once, under The app). */
+export const base = (c: Config): string => `https://${siteHost(c)}`;
 
 /** The address in `Profile Pilot <pilot@example.com>`, or the whole thing when it is bare. */
 export function emailIn(v: string): string {

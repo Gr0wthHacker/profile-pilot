@@ -105,7 +105,7 @@ export function goodWorld(): World {
     asked: [],
     overrides: {},
     buckets: { photos: new FakeBucket(), copies: new FakeBucket() },
-    dns: { "address pilot-shop.net": ["203.0.113.7"], "mx pilot-shop.net": ["mx.mail.test"], "txt pilot-shop.net": ["v=spf1 include:_spf.mail.test ~all", "other=1"], "cname pm-bounces.pilot-shop.net": ["pm.mtasv.net"], "txt _dmarc.pilot-shop.net": ["v=DMARC1; p=none"] },
+    dns: { "address google.com": ["203.0.113.8"], "address pilot-shop.net": ["203.0.113.7"], "mx pilot-shop.net": ["mx.mail.test"], "txt pilot-shop.net": ["v=spf1 include:_spf.mail.test ~all", "other=1"], "cname pm-bounces.pilot-shop.net": ["pm.mtasv.net"], "txt _dmarc.pilot-shop.net": ["v=DMARC1; p=none"] },
     answers: {
       [`GET ${SITE}/healthz`]: { body: { ok: true } },
       [`GET ${SITE}/readyz`]: { body: { ok: true } },

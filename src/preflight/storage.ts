@@ -14,6 +14,8 @@ export interface Bucket {
   /** Rules that delete files by age, or "hidden" when this key may not read the bucket's settings. */
   expiry(): Promise<ExpiryRule[] | "hidden">;
 }
+/** The full name of a setting for this bucket, for the sentences. */
+type Setting = (field: "BUCKET" | "ENDPOINT" | "REGION" | "ACCESS_KEY_ID" | "SECRET_ACCESS_KEY") => string;
 export type Buckets = (s: BucketSettings) => Bucket;
 
 const codeOf = (e: unknown): string => (e as { name?: string; Code?: string }).Code ?? (e as Error).name ?? "";
@@ -53,7 +55,7 @@ export async function checkStorage(i: CheckInput, a: Area): Promise<void> {
   if (!c.S3_BUCKET || !c.S3_ACCESS_KEY_ID || !c.S3_SECRET_ACCESS_KEY) {
     const missing = (["S3_BUCKET", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"] as const).filter((k) => !c[k]);
     a.todo("Photo bucket", `Not set up yet (${missing.join(", ")} blank).`, "Make a private bucket (on Cloudflare: R2) and a key that may read and write only that bucket.");
-  } else await bucket(i, a, "Photo bucket", "S3_", { bucket: c.S3_BUCKET, region: c.S3_REGION, endpoint: c.S3_ENDPOINT, accessKeyId: c.S3_ACCESS_KEY_ID, secretAccessKey: c.S3_SECRET_ACCESS_KEY }, "");
+  } else await bucket(i, a, "Photo bucket", (f) => `S3_${f}`, { bucket: c.S3_BUCKET, region: c.S3_REGION, endpoint: c.S3_ENDPOINT, accessKeyId: c.S3_ACCESS_KEY_ID, secretAccessKey: c.S3_SECRET_ACCESS_KEY }, "");
   await copies(i, a);
 }
 
@@ -71,7 +73,8 @@ async function copies(i: CheckInput, a: Area): Promise<void> {
   else if (!own) a.look("Copies bucket", "BACKUP_S3_BUCKET is blank, so copies go to the photo bucket, with the same key.", "It works, but one stolen key then reaches both. Make a second bucket with a key of its own (README, Copies of the database).");
   else {
     const s = copySettings(c);
-    if (s) await bucket(i, a, "Copies bucket", "BACKUP_S3_", s, "backups/");
+    // A blank one is the photo bucket's, and that is the one to correct then.
+    if (s) await bucket(i, a, "Copies bucket", (f) => (c[`BACKUP_S3_${f}`] ? `BACKUP_S3_${f}` : `S3_${f}`), s, "backups/");
     else a.fix("Copies bucket", "BACKUP_S3_BUCKET is set without a key to open it.", "Set BACKUP_S3_ACCESS_KEY_ID and BACKUP_S3_SECRET_ACCESS_KEY on the worker.");
   }
   const proof = "In the worker's shell: node dist/scripts/backup.js run. Then on your own computer: npm run backup -- check latest, with the private key. Only that proves a copy opens.";
@@ -90,7 +93,7 @@ function copySettings(c: Config): BucketSettings | null {
   return { bucket: c.BACKUP_S3_BUCKET!, region: c.BACKUP_S3_REGION ?? c.S3_REGION, endpoint: c.BACKUP_S3_ENDPOINT ?? c.S3_ENDPOINT, accessKeyId, secretAccessKey };
 }
 
-async function bucket(i: CheckInput, a: Area, name: string, prefix: string, s: BucketSettings, folder: string): Promise<void> {
+async function bucket(i: CheckInput, a: Area, name: string, setting: Setting, s: BucketSettings, folder: string): Promise<void> {
   if (s.endpoint) {
     let u: URL | null = null;
     try {
@@ -98,9 +101,9 @@ async function bucket(i: CheckInput, a: Area, name: string, prefix: string, s: B
     } catch {
       // Said below.
     }
-    if (!u || u.protocol !== "https:") return a.fix(name, `${prefix}ENDPOINT isn't a web address that starts with https://.`, "On Cloudflare R2 it is https://ACCOUNT-ID.r2.cloudflarestorage.com");
-    if (u.pathname.replace(/\/+$/, "")) return a.fix(name, `${prefix}ENDPOINT has something after the host name. Cloudflare shows it with the bucket's name at the end, and it must be without.`, `Set it to ${u.origin}`);
-  } else if (s.region === "auto") return a.fix(name, `${prefix}ENDPOINT is blank and ${prefix}REGION is "auto", which only Cloudflare R2 understands.`, `On R2 set ${prefix}ENDPOINT. On Amazon S3 set ${prefix}REGION to the bucket's region.`);
+    if (!u || u.protocol !== "https:") return a.fix(name, `${setting("ENDPOINT")} isn't a web address that starts with https://.`, "On Cloudflare R2 it is https://ACCOUNT-ID.r2.cloudflarestorage.com");
+    if (u.pathname.replace(/\/+$/, "")) return a.fix(name, `${setting("ENDPOINT")} has something after the host name. Cloudflare shows it with the bucket's name at the end, and it must be without.`, `Set it to ${u.origin}`);
+  } else if (s.region === "auto") return a.fix(name, `${setting("ENDPOINT")} is blank and ${setting("REGION")} is "auto", which only Cloudflare R2 understands.`, `On R2 set ${setting("ENDPOINT")}. On Amazon S3 set ${setting("REGION")} to the bucket's region.`);
 
   const b = i.buckets(s);
   // Never in backups/: a lock that keeps copies from being deleted would keep this too.
@@ -109,7 +112,7 @@ async function bucket(i: CheckInput, a: Area, name: string, prefix: string, s: B
   try {
     await b.put(key, data);
   } catch (e) {
-    return refused(a, name, prefix, e);
+    return refused(a, name, setting, e);
   }
   let open = false;
   let readable = false;
@@ -147,12 +150,12 @@ async function bucket(i: CheckInput, a: Area, name: string, prefix: string, s: B
   else a.ok(`${name}, deletion rule`, `Deletes files after ${Math.min(...days)} days.`);
 }
 
-function refused(a: Area, name: string, prefix: string, e: unknown): void {
+function refused(a: Area, name: string, setting: Setting, e: unknown): void {
   const code = codeOf(e);
-  if (code === "NoSuchBucket") return a.fix(name, `There is no bucket with the name in ${prefix}BUCKET.`, "Copy the name again. Small and capital letters count.");
-  if (["InvalidAccessKeyId", "SignatureDoesNotMatch", "Unauthorized", "InvalidArgument"].includes(code)) return a.fix(name, `The storage provider refuses the key in ${prefix}ACCESS_KEY_ID and ${prefix}SECRET_ACCESS_KEY.`, "Make a new key and paste both halves whole. On Cloudflare: R2 > API tokens, and use the S3 values, not the token itself.");
-  if (["AccessDenied", "Forbidden"].includes(code)) return a.fix(name, `The key may not write to the bucket in ${prefix}BUCKET.`, "Give the key read and write on exactly this bucket (on Cloudflare: Object Read & Write).");
+  if (code === "NoSuchBucket") return a.fix(name, `There is no bucket with the name in ${setting("BUCKET")}.`, "Copy the name again. Small and capital letters count.");
+  if (["InvalidAccessKeyId", "SignatureDoesNotMatch", "Unauthorized", "InvalidArgument"].includes(code)) return a.fix(name, `The storage provider refuses the key in ${setting("ACCESS_KEY_ID")} and ${setting("SECRET_ACCESS_KEY")}.`, "Make a new key and paste both halves whole. On Cloudflare: R2 > API tokens, and use the S3 values, not the token itself.");
+  if (["AccessDenied", "Forbidden"].includes(code)) return a.fix(name, `The key may not write to the bucket in ${setting("BUCKET")}.`, "Give the key read and write on exactly this bucket (on Cloudflare: Object Read & Write).");
   const status = (e as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
-  if (status && status >= 400 && status < 500) return a.fix(name, `The storage provider refused a test file (${status}).`, `Check ${prefix}BUCKET, ${prefix}ENDPOINT, ${prefix}REGION and the key.`);
-  a.look(name, "Couldn't reach the storage provider, so this isn't checked. That doesn't mean it is wrong.", `Check that ${prefix}ENDPOINT is spelled right, then run this again in a few minutes.`);
+  if (status && status >= 400 && status < 500) return a.fix(name, `The storage provider refused a test file (${status}).`, `Check ${setting("BUCKET")}, ${setting("ENDPOINT")}, ${setting("REGION")} and the key.`);
+  a.look(name, "Couldn't reach the storage provider, so this isn't checked. That doesn't mean it is wrong.", `Check that ${setting("ENDPOINT")} is spelled right, then run this again in a few minutes.`);
 }

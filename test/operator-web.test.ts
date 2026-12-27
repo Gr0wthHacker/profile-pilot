@@ -85,6 +85,8 @@ function routes(accountId: string, jobId: string): Array<["GET" | "POST", string
     ["GET", "/ops/jobs"],
     ["GET", `/ops/jobs/${jobId}/retry`],
     ["GET", "/ops/audit"],
+    ["GET", "/ops/setup"],
+    ["POST", "/ops/setup"],
     ...actions.map((a): ["GET", string] => ["GET", `/ops/customers/${accountId}/${a}`]),
     ...actions.map((a): ["POST", string] => ["POST", `/ops/customers/${accountId}/${a}`]),
     ["POST", `/ops/jobs/${jobId}/retry`],
