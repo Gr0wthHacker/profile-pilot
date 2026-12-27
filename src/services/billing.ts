@@ -305,8 +305,12 @@ async function subscriptionLapsed(ctx: AppContext, a: Account, ev: Extract<Billi
 /** Tell the owner their subscription ended and until when they can restart it: by text (with its email copy), or by email alone if they don't take texts. */
 export async function sendBillingEndedNotice(ctx: AppContext, p: { accountId: string; endedAt: string; paymentFailed: boolean; reminder: boolean }): Promise<void> {
   const a = await getAccount(ctx, p.accountId);
-  // Restarted, closed, or lapsed again since this was queued. After STOP they are leaving and have been told so.
-  if (!a || !["active", "pending"].includes(a.status) || a.sms_opted_out_at || !a.offboard_at || a.billing_ended_at?.toISOString() !== p.endedAt) return;
+  // Restarted, closed, or lapsed again since this was queued.
+  if (!a || !["active", "pending"].includes(a.status) || !a.offboard_at || a.billing_ended_at?.toISOString() !== p.endedAt) return;
+  // STOP since then, or a STOP's own closing already on the way: they are leaving and have been told so. An older
+  // STOP, from before they paid again on the web, only means this goes by email.
+  const lapseCloses = a.billing_ended_at.getTime() + ctx.config.BILLING_GRACE_DAYS * DAY;
+  if (a.sms_opted_out_at && (a.sms_opted_out_at > a.billing_ended_at || a.offboard_at.getTime() < lapseCloses)) return;
   const by = shortDate(localParts(a.offboard_at, a.timezone));
   const url = `${ctx.config.PUBLIC_BASE_URL}/history`;
   const why = p.paymentFailed ? "ended because the payment didn't go through" : "has ended";
@@ -315,7 +319,7 @@ export async function sendBillingEndedNotice(ctx: AppContext, p: { accountId: st
     : p.reminder
     ? `Profile Pilot: your account closes on ${by} because your subscription ended. To keep it, restart at ${url}. If you don't want it, there's nothing to do.`
     : `Your Profile Pilot subscription ${why}, so review replies and posts are on hold. Restart by ${by} at ${url} to keep your account. After that we close it and delete its data.`;
-  if (a.status === "active" && a.sms_opt_in_at) {
+  if (a.status === "active" && a.sms_opt_in_at && !a.sms_opted_out_at) {
     await sendToOwner(ctx, a, { kind: "billing_ended", body, once: `billing_ended:${p.endedAt}:${p.reminder ? "reminder" : "first"}` });
     return;
   }

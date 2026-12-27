@@ -107,7 +107,7 @@ describe("trial emails", () => {
     await subscription(t, a.id);
     expect((await dueNotices(t.ctx)).map((n) => n.kind)).toEqual(["started"]);
     for (const set of [
-      `sms_opted_out_at = now()`,
+      `sms_opted_out_at = now(), offboard_at = now()`,
       `offboard_at = now()`,
       `status = 'cancelled'`,
       `status = 'deleted'`,

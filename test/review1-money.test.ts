@@ -92,3 +92,38 @@ describe("STOP from someone whose subscription lapsed", () => {
     expect((await requireAccount(t.ctx, a.id)).status).toBe("active");
   });
 });
+
+describe("someone who texted STOP after a lapse, then paid again on the web", () => {
+  it("still hears about every charge and about the next lapse, by email, and gets no text", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    await lapse(t);
+    await pass(t, 1);
+    await ownerTexts(t, "STOP");
+    await handleBillingEvent(t.ctx, { type: "checkout_completed", accountId: a.id, customerId: "cus_1", subscriptionId: "sub_2", plan: "pilot" });
+    await subscription(t, a.id, { subscriptionId: "sub_2", status: "active", trialEnd: null, periodEnd: at(t, 365), interval: "year" });
+    const texts = t.mocks.sms.sent.length;
+    await pass(t, 1);
+    expect((await requireAccount(t.ctx, a.id)).status).toBe("active");
+    const about = (words: string) => t.mocks.email.sent.filter((m) => m.subject.includes(words));
+    expect(about("your subscription has started")).toHaveLength(1);
+    t.clock.advance(332 * DAY);
+    await pass(t, 1);
+    expect(about("your yearly plan renews on")).toHaveLength(1);
+    expect(about("your yearly plan renews on")[0]!.text).not.toContain("text CANCEL");
+    t.mocks.email.sent.length = 0;
+    await lapse(t, "sub_2");
+    await pass(t, 13, 12 * HOUR);
+    expect(about("your subscription ended")).toHaveLength(2);
+    expect(t.mocks.sms.sent.slice(texts)).toEqual([]);
+  });
+
+  it("someone leaving by STOP isn't written to about restarting", async () => {
+    const t = await createTestEnv();
+    await createActiveAccount(t);
+    await lapse(t);
+    await ownerTexts(t, "STOP");
+    await pass(t, 2.5);
+    expect(t.mocks.email.sent.filter((m) => m.text.includes("Restart by") && m.subject.includes("ended"))).toEqual([]);
+  });
+});

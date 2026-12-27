@@ -17,7 +17,7 @@ import { recordAddressEvent } from "./delivery.js";
  * - year: once a year for a plan paid monthly, before it has run another twelve months.
  *
  * They go to everyone with a running subscription, whether or not setup is finished and whether or not they take
- * texts. A row in billing_notices means a notice went; its key names the subscription or the charge date, so a
+ * texts. (After a STOP the account is closing and the subscription ends with it, unless they restarted on the web.) A row in billing_notices means a notice went; its key names the subscription or the charge date, so a
  * trial that is extended gets a new notice and nothing is ever said twice.
  */
 export type NoticeKind = "started" | "trial7" | "renew35" | "renew10" | "year";
@@ -45,7 +45,7 @@ export async function dueNotices(ctx: AppContext, accountId: string | null = nul
               ((subscription_started_at AT TIME ZONE 'UTC') + make_interval(years => 1 + GREATEST(0, extract(year FROM age($6::timestamptz AT TIME ZONE 'UTC', subscription_started_at AT TIME ZONE 'UTC'))::int))) AT TIME ZONE 'UTC' AS mark
        FROM accounts
        WHERE status IN ('pending', 'active') AND stripe_subscription_id IS NOT NULL AND billing_status IN ('trialing', 'active')
-         AND sms_opted_out_at IS NULL AND offboard_at IS NULL AND billing_paused_at IS NULL AND disputed_at IS NULL
+         AND offboard_at IS NULL AND billing_paused_at IS NULL AND disputed_at IS NULL
          AND email_failed_address IS DISTINCT FROM lower(email) AND ($2::uuid IS NULL OR id = $2::uuid)
      ), due AS (
        SELECT id, 'started' AS kind, 'started:' || sub AS key, CASE WHEN billing_status = 'trialing' THEN trial_ends_at ELSE started END AS charge_at, subscription_ends_at
