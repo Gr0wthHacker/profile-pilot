@@ -1,0 +1,170 @@
+import { SendRejectedError } from "../adapters/types.js";
+import type { AppContext } from "../context.js";
+import { formatUsPhone } from "../lib/phone.js";
+import { DAY, HOUR, localParts, longDate } from "../lib/time.js";
+import { enqueueForAccounts, PRIORITY } from "../queue/queue.js";
+import { type Account, firstName, getAccount } from "./accounts.js";
+import { priceLabel } from "./billing.js";
+import { recordAddressEvent } from "./delivery.js";
+
+/**
+ * Emails about money that has to be announced before (or right after) it moves.
+ *
+ * - started: the trial, or the plan itself for someone who has had a trial, has just begun.
+ * - trial7: seven days before a trial's first charge. Card networks and several states ask for a notice in that week.
+ * - renew35 and renew10: before a yearly plan renews. States ask for windows such as 25 to 40, 30 to 60,
+ *   15 to 45 and 5 to 30 days; these two dates fall inside all of them.
+ * - year: once a year for a plan paid monthly, before it has run another twelve months.
+ *
+ * They go to everyone with a running subscription, whether or not setup is finished and whether or not they take
+ * texts. A row in billing_notices means a notice went; its key names the subscription or the charge date, so a
+ * trial that is extended gets a new notice and nothing is ever said twice.
+ */
+export type NoticeKind = "started" | "trial7" | "renew35" | "renew10" | "year";
+
+export type DueNotice = { account_id: string; kind: NoticeKind; key: string; charge_at: Date };
+
+/** How long after a subscription starts its "has started" email may still go (an outage, or a late webhook). */
+const STARTED_WINDOW_DAYS = 3;
+/** The scheduler looks every five minutes, so an hour's lead never lets the seven days slip to less. */
+const TRIAL_NOTICE_MS = 7 * DAY + HOUR;
+/** A shorter trial's first email is notice enough: a second one would land within a day of it. */
+const TRIAL_NOTICE_MIN_TRIAL_DAYS = 8;
+
+/**
+ * What is due now, for every account or for one. Closed and closing accounts, paused or disputed ones, dead
+ * addresses, subscriptions set to end before the charge and notices already sent are all left out here.
+ */
+export async function dueNotices(ctx: AppContext, accountId: string | null = null): Promise<DueNotice[]> {
+  const now = ctx.clock.now();
+  const at = (days: number) => new Date(now.getTime() + days * DAY);
+  const r = await ctx.db.query<DueNotice>(
+    `WITH a AS (
+       SELECT id, stripe_subscription_id AS sub, billing_status, billing_interval, trial_ends_at, current_period_ends_at, subscription_ends_at, subscription_started_at AS started,
+              -- the next twelve-month mark at least 15 days away
+              ((subscription_started_at AT TIME ZONE 'UTC') + make_interval(years => 1 + GREATEST(0, extract(year FROM age($6::timestamptz AT TIME ZONE 'UTC', subscription_started_at AT TIME ZONE 'UTC'))::int))) AT TIME ZONE 'UTC' AS mark
+       FROM accounts
+       WHERE status IN ('pending', 'active') AND stripe_subscription_id IS NOT NULL AND billing_status IN ('trialing', 'active')
+         AND sms_opted_out_at IS NULL AND offboard_at IS NULL AND billing_paused_at IS NULL AND disputed_at IS NULL
+         AND email_failed_address IS DISTINCT FROM lower(email) AND ($2::uuid IS NULL OR id = $2::uuid)
+     ), due AS (
+       SELECT id, 'started' AS kind, 'started:' || sub AS key, CASE WHEN billing_status = 'trialing' THEN trial_ends_at ELSE started END AS charge_at, subscription_ends_at
+         FROM a WHERE started > $3 AND (billing_status = 'active' OR trial_ends_at IS NOT NULL)
+       UNION ALL
+       SELECT id, 'trial7', 'trial7:' || to_char(trial_ends_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), trial_ends_at, subscription_ends_at
+         FROM a WHERE billing_status = 'trialing' AND trial_ends_at > $1 AND trial_ends_at <= $4 AND trial_ends_at - COALESCE(started, trial_ends_at - interval '14 days') >= make_interval(days => $9)
+       UNION ALL
+       SELECT id, CASE WHEN current_period_ends_at <= $5 THEN 'renew10' ELSE 'renew35' END,
+              CASE WHEN current_period_ends_at <= $5 THEN 'renew10:' ELSE 'renew35:' END || to_char(current_period_ends_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), current_period_ends_at, subscription_ends_at
+         FROM a WHERE billing_status = 'active' AND billing_interval = 'year' AND current_period_ends_at > $1
+          AND (current_period_ends_at <= $5 OR (current_period_ends_at > $6 AND current_period_ends_at <= $7))
+       UNION ALL
+       SELECT id, 'year', 'year:' || to_char(mark AT TIME ZONE 'UTC', 'YYYY-MM-DD'), mark, subscription_ends_at
+         FROM a WHERE billing_status = 'active' AND billing_interval = 'month' AND started IS NOT NULL AND mark <= $7
+     )
+     SELECT id AS account_id, kind, key, charge_at FROM due
+     WHERE (subscription_ends_at IS NULL OR subscription_ends_at > charge_at + $8 * interval '1 hour')
+       AND NOT EXISTS (SELECT 1 FROM billing_notices n WHERE n.account_id = due.id AND n.key = due.key)
+     ORDER BY charge_at, id`,
+    [now, accountId, at(-STARTED_WINDOW_DAYS), new Date(now.getTime() + TRIAL_NOTICE_MS), at(10), at(15), at(35), 1, TRIAL_NOTICE_MIN_TRIAL_DAYS],
+  );
+  return r.rows;
+}
+
+/** One scheduler step: a job for each notice due. A job that failed for good is tried again the next day. */
+export async function queueBillingNotices(ctx: AppContext): Promise<number> {
+  const due = await dueNotices(ctx);
+  const day = ctx.clock.now().toISOString().slice(0, 10);
+  return enqueueForAccounts(
+    ctx,
+    "billing.notice",
+    due.map((n) => ({ payload: { accountId: n.account_id, key: n.key }, dedupeKey: `billing_notice:${n.account_id}:${n.key}:${day}` })),
+    { spacingMs: 100, priority: PRIORITY.bulk, reviveFailed: false },
+  );
+}
+
+/** Send one notice, if it is still due: they may have cancelled, or been told, since it was queued. */
+export async function sendBillingNotice(ctx: AppContext, accountId: string, key: string): Promise<void> {
+  const n = (await dueNotices(ctx, accountId)).find((x) => x.key === key);
+  const a = n && (await getAccount(ctx, accountId));
+  if (!n || !a) return;
+  // The row goes in first, so a crash right after sending can't send it twice. A refused email takes it out again.
+  const mine = await ctx.db.query(`INSERT INTO billing_notices (account_id, key, sent_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING key`, [accountId, key, ctx.clock.now()]);
+  if (!mine.rowCount) return;
+  try {
+    await ctx.adapters.email.send({ to: a.email, ...noticeEmail(ctx, a, n) });
+  } catch (e) {
+    await ctx.db.query(`DELETE FROM billing_notices WHERE account_id = $1 AND key = $2`, [accountId, key]);
+    if (e instanceof SendRejectedError && e.reason !== "sender") await recordAddressEvent(ctx, { address: a.email, dead: true, reason: "bounce" });
+    throw e;
+  }
+}
+
+/** The words of each notice. Plain text, the date and the amount first, and a cancel link that works signed out. */
+export function noticeEmail(ctx: AppContext, a: Account, n: Pick<DueNotice, "kind" | "charge_at">): { subject: string; text: string } {
+  const { PUBLIC_BASE_URL: base, SUPPORT_EMAIL: support, BILLING_AUTOMATIC_TAX: tax } = ctx.config;
+  const day = (d: Date) => longDate(localParts(d, a.timezone));
+  const name = a.plan === "calls" ? "Pilot + Calls" : "Pilot";
+  const label = priceLabel(a.billing_interval, a.plan); // "$24 a month"
+  const amount = `${label.split(" ")[0]}${tax ? " plus any sales tax" : ""}`;
+  const every = a.billing_interval === "year" ? "every year" : "every month";
+  const on = day(n.charge_at);
+  // Texting CANCEL closes the account, and only means something once our texts have started.
+  const texts = a.sms_opt_in_at !== null && a.sms_opted_out_at === null;
+  const cancel = texts ? `text CANCEL to ${formatUsPhone(a.texting_line)}, or open ${base}/account/cancel` : `open ${base}/account/cancel`;
+  const signIn = "If you're signed out, we'll email you a sign-in link first.";
+  const wrap = (body: string) => `Hi ${firstName(a.owner_name)},\n\n${body}\n\nQuestions? Write to ${support}.\n\nProfile Pilot`;
+
+  switch (n.kind) {
+    case "started":
+      return a.billing_status === "trialing"
+        ? {
+            subject: "Profile Pilot: your free trial has started",
+            text: wrap(
+              `Your free trial of Profile Pilot has started. You haven't been charged anything.\n\n` +
+                `Plan: ${name}, ${label}\nFirst charge: ${amount} on ${on}\nAfter that: ${amount} ${every}, until you cancel\n\n` +
+                `To cancel, ${cancel}. Cancel before ${on} and you pay nothing. ${signIn}`,
+            ),
+          }
+        : {
+            subject: "Profile Pilot: your subscription has started",
+            text: wrap(
+              `Your Profile Pilot subscription has started.\n\n` +
+                `Plan: ${name}, ${label}\nCharged on ${on}: ${amount}\nAfter that: ${amount} ${every}, until you cancel${a.current_period_ends_at && a.current_period_ends_at > n.charge_at ? `\nNext charge: ${day(a.current_period_ends_at)}` : ""}\n\n` +
+                `To cancel, ${cancel}. ${signIn}`,
+            ),
+          };
+    case "trial7":
+      return {
+        subject: `Profile Pilot: your free trial ends on ${on}`,
+        text: wrap(
+          `Your free trial of Profile Pilot ends on ${on}. That day your card is charged ${amount} for ${name}, and then ${amount} ${every} until you cancel.\n\n` +
+            `${a.sms_opt_in_at ? "" : `You haven't finished setting up yet. You can pick it up at ${base}/onboarding, and the charge goes ahead either way unless you cancel.\n\n`}` +
+            `Want to keep it? There's nothing to do. To cancel and pay nothing, ${cancel} before ${on}. ${signIn}`,
+        ),
+      };
+    case "renew35":
+    case "renew10":
+      return {
+        subject: `Profile Pilot: your yearly plan renews on ${on}`,
+        text: wrap(
+          `Your yearly Profile Pilot plan (${name}) renews on ${on}. That day your card is charged ${amount} for another year, and it renews every year until you cancel.\n\n` +
+            `Want to keep it? There's nothing to do. To stop it, ${cancel} before ${on}. ${signIn}`,
+        ),
+      };
+    case "year":
+      return {
+        subject: "Profile Pilot: your yearly reminder about your plan",
+        text: wrap(
+          `On ${on} you'll have had Profile Pilot for ${yearsBetween(a.subscription_started_at, n.charge_at)}. Your plan (${name}) keeps renewing at ${amount} ${every} until you cancel.` +
+            `${a.current_period_ends_at && a.current_period_ends_at > ctx.clock.now() ? ` The next charge is on ${day(a.current_period_ends_at)}.` : ""}\n\n` +
+            `Want to keep it? There's nothing to do. To cancel, ${cancel}. ${signIn}`,
+        ),
+      };
+  }
+}
+
+function yearsBetween(from: Date | null, to: Date): string {
+  const n = from ? Math.max(1, to.getUTCFullYear() - from.getUTCFullYear()) : 1;
+  return n === 1 ? "a year" : `${n} years`;
+}

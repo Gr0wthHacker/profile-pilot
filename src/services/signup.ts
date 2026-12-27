@@ -28,8 +28,8 @@ export type SignupInput = {
   mobile: string;
   email: string;
   timezone?: string;
-  /** The texting disclosure shown on the form, and where the form came from: kept as the first consent record. */
-  consent?: { text: string; source: string };
+  /** The texting box on the form: its exact words, whether it was ticked, and where the form came from. Kept as the first consent record. */
+  consent?: { text: string; source: string; granted: boolean };
 };
 
 type CleanSignup = { ownerName: string; businessName: string | null; mobile: string; email: string; timezone: string };
@@ -59,13 +59,14 @@ export function unconfirmedSignup(a: Pick<Account, "status" | "email_confirmed_a
 /** Start or restart a sign-up. Throws ValidationError only for badly formed input, never because an account exists. */
 export async function startSignup(ctx: AppContext, input: SignupInput): Promise<void> {
   const v = validateSignup(input);
+  const agreedAt = input.consent?.granted ? ctx.clock.now() : null;
   let existing = await findByMobile(ctx, v.mobile);
   if (!existing) {
     try {
       const r = await ctx.db.query<{ id: string }>(
-        `INSERT INTO accounts (owner_name, business_name, mobile, email, timezone, texting_line, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-        [v.ownerName, v.businessName, v.mobile, v.email, v.timezone, pickTextingLine(ctx.config.fromNumbers, v.mobile), ctx.clock.now()],
+        `INSERT INTO accounts (owner_name, business_name, mobile, email, timezone, texting_line, created_at, sms_consent_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+        [v.ownerName, v.businessName, v.mobile, v.email, v.timezone, pickTextingLine(ctx.config.fromNumbers, v.mobile), ctx.clock.now(), agreedAt],
       );
       await recordSignupConsent(ctx, r.rows[0]!.id, input);
       await enqueue(ctx, "account.signup_email", { accountId: r.rows[0]!.id, kind: "confirm" });
@@ -79,9 +80,9 @@ export async function startSignup(ctx: AppContext, input: SignupInput): Promise<
   }
   if (unconfirmedSignup(existing)) {
     const upd = await ctx.db.query(
-      `UPDATE accounts SET owner_name = $2, business_name = $3, email = $4, timezone = $5, resume_nonce = NULL
+      `UPDATE accounts SET owner_name = $2, business_name = $3, email = $4, timezone = $5, sms_consent_at = $6, resume_nonce = NULL
        WHERE id = $1 AND status = 'pending' AND email_confirmed_at IS NULL AND billing_status = 'none' AND google_sub IS NULL`,
-      [existing.id, v.ownerName, v.businessName, v.email, v.timezone],
+      [existing.id, v.ownerName, v.businessName, v.email, v.timezone, agreedAt],
     );
     if (upd.rowCount) {
       await recordSignupConsent(ctx, existing.id, input);
@@ -92,10 +93,15 @@ export async function startSignup(ctx: AppContext, input: SignupInput): Promise<
   await enqueue(ctx, "account.signup_email", { accountId: existing.id, kind: "existing" });
 }
 
-/** The form's own texting disclosure (carriers ask for it), stored word for word. The YES by text is recorded separately. */
+/** The answer to the form's texting box, with its words. The YES (or START) by text is recorded separately. */
 async function recordSignupConsent(ctx: AppContext, accountId: string, input: SignupInput): Promise<void> {
-  if (input.consent) await recordConsent(ctx, accountId, "sms_signup", true, input.consent.text, input.consent.source);
+  if (input.consent) await recordConsent(ctx, accountId, "sms_signup", input.consent.granted, input.consent.text, input.consent.source);
 }
+
+/** Pages a sign-in link may lead to, by name. Never a path from the address bar: that would let anyone send people elsewhere. */
+export const SIGN_IN_NEXT = { cancel: "/account/cancel" } as const;
+export type SignInNext = keyof typeof SIGN_IN_NEXT;
+export const signInNext = (v: unknown): SignInNext | undefined => (v === "cancel" ? v : undefined);
 
 /** An account id that matches nobody, so asking for a link does the same work whether or not there is an account. */
 const NOBODY = "00000000-0000-0000-0000-000000000000";
@@ -106,7 +112,7 @@ const MAX_LINKS = 5;
  * "Email me a sign-in link", by email address or mobile number. The link only ever goes to the email already on
  * the account, and the page says the same thing whatever was typed.
  */
-export async function startSignIn(ctx: AppContext, typed: string): Promise<void> {
+export async function startSignIn(ctx: AppContext, typed: string, next?: SignInNext): Promise<void> {
   const v = typed.trim();
   const mobile = normalizeUsPhone(v.slice(0, 40));
   const email = v.includes("@") ? cleanEmail(v) : null;
@@ -115,11 +121,11 @@ export async function startSignIn(ctx: AppContext, typed: string): Promise<void>
     `SELECT id FROM accounts WHERE status <> 'deleted' AND (${email ? "email" : "mobile"} = $1) ORDER BY created_at DESC LIMIT ${MAX_LINKS}`,
     [email ?? mobile],
   );
-  for (const id of r.rows.length ? r.rows.map((x) => x.id) : [NOBODY]) await enqueue(ctx, "account.signup_email", { accountId: id, kind: "sign_in" });
+  for (const id of r.rows.length ? r.rows.map((x) => x.id) : [NOBODY]) await enqueue(ctx, "account.signup_email", { accountId: id, kind: "sign_in", ...(next ? { next } : {}) });
 }
 
 /** The email a sign-up asked for. Runs as a job, so the sign-up page answers before (and whether or not) any email goes. */
-export async function sendSignupEmail(ctx: AppContext, accountId: string, kind: "confirm" | "existing" | "sign_in"): Promise<void> {
+export async function sendSignupEmail(ctx: AppContext, accountId: string, kind: "confirm" | "existing" | "sign_in", next?: SignInNext): Promise<void> {
   const a = await getAccount(ctx, accountId);
   if (!a || a.status === "deleted") return;
   // Sign-in links have their own budget: someone filling in the sign-up form with an owner's number can't use up their way in.
@@ -134,7 +140,7 @@ export async function sendSignupEmail(ctx: AppContext, accountId: string, kind: 
     });
     return;
   }
-  const link = `${base}/resume?t=${encodeURIComponent(await createResumeToken(ctx, a))}`;
+  const link = `${base}/resume?t=${encodeURIComponent(await createResumeToken(ctx, a))}${next ? `&next=${next}` : ""}`;
   if (kind !== "existing" && unconfirmedSignup(a)) {
     await ctx.adapters.email.send({
       to: a.email,

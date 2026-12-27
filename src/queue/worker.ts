@@ -1,3 +1,4 @@
+import { queueBillingNotices, sendBillingNotice } from "../services/billing-notices.js";
 import { checkForwarding, followUpCall, forwardingTestTimeout, onOwnerMobileChanged, processCall, provisionNumber, queueForwardingChecks, releaseNumber, sweepCall } from "../calls/service.js";
 import { randomUUID } from "node:crypto";
 import { SendRejectedError } from "../adapters/types.js";
@@ -74,7 +75,7 @@ const handlers: { [T in JobType]: Handler<T> } = {
   "hours.check": (ctx, p) => checkHours(ctx, p.requestId, p.attempt),
   "hours.remind": (ctx, p) => remindHours(ctx, p.accountId, p.attempt),
   "profile.watch": (ctx, p) => watchProfile(ctx, p.accountId, p),
-  "account.signup_email": (ctx, p) => sendSignupEmail(ctx, p.accountId, p.kind),
+  "account.signup_email": (ctx, p) => sendSignupEmail(ctx, p.accountId, p.kind, p.next),
   "message.receipt": async (ctx, p, job) => {
     if (await recordReceipt(ctx, p.receipt)) return;
     // Still no such text after a few minutes: it was sent by hand from the Telnyx portal, or by a test.
@@ -87,6 +88,7 @@ const handlers: { [T in JobType]: Handler<T> } = {
   "billing.ended_notice": (ctx, p) => sendBillingEndedNotice(ctx, p),
   "billing.sync_customer": (ctx, p) => syncStripeCustomer(ctx, p.accountId),
   "ops.digest": (ctx, p) => sendDigest(ctx, p.to, p.day),
+  "billing.notice": (ctx, p) => sendBillingNotice(ctx, p.accountId, p.key),
 };
 
 /** Recurring work, run every few minutes: Monday summaries, expired drafts, daily per-account checks, the daily purge. */
@@ -97,6 +99,7 @@ export async function schedulerTick(ctx: AppContext): Promise<void> {
     ["expire", () => expireOverdue(ctx)],
     ["purge", () => enqueue(ctx, "retention.purge", {}, { dedupeKey: `purge:${day}`, reviveFailed: false })],
     ["closings", () => enqueue(ctx, "retention.offboard_sweep", {}, { dedupeKey: `offboard_sweep:${day}`, reviveFailed: false })],
+    ["billing notices", () => queueBillingNotices(ctx)],
     ["summaries", () => queueDueSummaries(ctx)],
     ["daily checks", () => queueDailyAccountChecks(ctx, day)],
     ["profile checks", () => queueProfileWatch(ctx)],
@@ -138,6 +141,7 @@ async function queueDailyAccountChecks(ctx: AppContext, day: string): Promise<vo
 /** Job types whose final failure leaves a customer worse off than a missed text: page a person. */
 const ALERT_ON_FAILURE: ReadonlySet<JobType> = new Set<JobType>([
   "account.offboard",
+  "billing.notice", // announces a charge: the law and the card networks expect it
   "billing.ended_notice", // the one warning before a lapsed account's data is deleted
   "review.post_reply",
   "photo.process",

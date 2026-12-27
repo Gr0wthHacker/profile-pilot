@@ -56,7 +56,7 @@ export function registerCallsRoutes(app: FastifyInstance, ctx: AppContext): void
             ? html`<p class="error">Your phone or voicemail picked up the test call. If you didn't answer it, forwarding isn't on yet: we've texted you what to try. If you did, try again and let it ring.</p>`
             : test?.status === "failed"
               ? html`<p class="error">The test call didn't reach us. We texted you what to try.</p>`
-              : html`<p>Once you've dialed the code, place a test call. Don't answer it.</p>`;
+              : html`<p>Once forwarding is on, place a test call. Don't answer it.</p>`;
     return send(
       reply,
       page(
@@ -69,8 +69,8 @@ export function registerCallsRoutes(app: FastifyInstance, ctx: AppContext): void
 ${(CARRIER_CHOICES as readonly string[]).includes(s.carrierLabel) ? "" : html`<option value="" selected>${a.carrier ? s.carrierLabel : "Not sure"}</option>`}
 ${CARRIER_CHOICES.map((c) => (c === s.carrierLabel ? html`<option selected>${c}</option>` : html`<option>${c}</option>`))}
 </select></label> <button class="btn-quiet btn" type="submit">Show my codes</button></form>
-<h2>1. ${s.pickOne ? "Dial the code for your carrier" : "Dial this on your phone"}</h2>
-<ul class="log">${s.dial.map((d) => html`<li><strong>${d.code}</strong> then Call<br><span class="muted">${d.what}</span></li>`)}</ul>
+<h2>1. ${!s.dial.length ? `Ask ${s.carrierLabel}` : s.pickOne ? "Dial the code for your carrier" : "Dial this on your phone"}</h2>
+${s.dial.length ? html`<ul class="log">${s.dial.map((d) => html`<li><strong>${d.code}</strong> then Call<br><span class="muted">${d.what}</span></li>`)}</ul>` : ""}
 ${s.turnOff ? html`<p class="muted">To turn it off later, dial ${s.turnOff}.</p>` : ""}
 ${s.tips.map((t) => html`<p class="muted">${t}</p>`)}
 <h2>2. Test it</h2>

@@ -178,7 +178,7 @@ function setupSteps(f: SiteFacts): Array<[string, string]> {
     ["Fill in the form", "Your name, mobile and email. We email you a link that works once, for an hour."],
     [f.calls ? "Pick a plan and add a card" : "Add a card", `Your ${f.trialDays} free days start here, and you pay $0 today.`],
     ["Connect Google", "Sign in, choose your business and tick the box that lets us post for you."],
-    ["Answer our text with YES", "If you have reviews, a first draft comes next."],
+    ["Answer our text with YES", "Didn't tick the texting box? Text us START instead. If you have reviews, a first draft comes next."],
   ];
 }
 
@@ -393,9 +393,9 @@ ${CARRIER_CHOICES.map((c, i) => {
     const s = forwardingSteps(c === "Other carrier" ? null : c, slot);
     return html`<section class="carrier-card paper${i ? "" : " show"}" id="c${i}"><h3>${c}</h3>
 ${s.pickOne ? html`<p>${c === "Other carrier" ? "Dial the one for the network your phone runs on." : `${c} phones can run on more than one network, so your setup page shows both.`}</p>` : ""}
-<ul class="codes">${s.dial.map((d) => html`<li>${code(d.code)}<span>${d.what}</span></li>`)}</ul>
+${s.dial.length ? html`<ul class="codes">${s.dial.map((d) => html`<li>${code(d.code)}<span>${d.what}</span></li>`)}</ul>` : ""}
 ${s.turnOff ? html`<p>To turn it off again: <code>${s.turnOff}</code></p>` : ""}
-${s.tips.slice(2).map((t) => html`<p class="fine">${t}</p>`)}</section>`;
+${s.tips.slice(s.dial.length ? 2 : 0).map((t) => html`<p class="fine">${t}</p>`)}</section>`;
   })}
 </div>
 <p><strong>Two settings to check.</strong> On an iPhone, turn off Live Voicemail. On a Google Pixel, turn off automatic Call Screen. Either one can pick up before the call is forwarded.</p></div></details></div>

@@ -153,6 +153,7 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
           `UPDATE accounts SET stripe_customer_id = $2, stripe_subscription_id = $3, billing_status = $4, trial_ends_at = $5, billing_event_at = COALESCE($6, billing_event_at),
              billing_interval = COALESCE($7, billing_interval), billing_paused_at = $8, subscription_ends_at = $9,
              current_period_ends_at = COALESCE($11, current_period_ends_at),
+             subscription_started_at = COALESCE($12, CASE WHEN stripe_subscription_id = $3 THEN subscription_started_at END, $13),
              payment_action_url = CASE WHEN $4::text = 'past_due' THEN payment_action_url END,
              billing_ended_at = CASE WHEN $10::boolean THEN NULL ELSE billing_ended_at END WHERE id = $1`,
           [
@@ -167,6 +168,8 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
             ev.endsAt === undefined ? before.subscription_ends_at : ev.endsAt,
             goodStanding,
             ev.periodEnd ?? null,
+            ev.startedAt ?? null,
+            now,
           ],
         );
         const after: Account = { ...before, billing_status: ev.status, billing_paused_at: pausedAt };
@@ -442,6 +445,12 @@ export async function syncStripeCustomer(ctx: AppContext, accountId: string): Pr
   await ctx.adapters.billing.updateCustomer(a.stripe_customer_id, { email: a.email, name: a.owner_name });
 }
 
+/** The company's legal name and postal address, for the foot of an email that asks someone to buy (US law wants an address there). */
+function companyLines(ctx: AppContext): string {
+  const lines = [ctx.config.COMPANY_NAME, ctx.config.COMPANY_POSTAL_ADDRESS].filter(Boolean);
+  return lines.length ? `\n${lines.join("\n")}` : "";
+}
+
 /** One email after an abandoned checkout. No text: they haven't opted in to texts yet. */
 export async function sendCheckoutReminder(ctx: AppContext, accountId: string): Promise<void> {
   const a = await getAccount(ctx, accountId);
@@ -454,7 +463,7 @@ export async function sendCheckoutReminder(ctx: AppContext, accountId: string): 
     text:
       `Hi ${a.owner_name.split(/\s+/)[0]},\n\nYou started setting up Profile Pilot but didn't add a card, so ${trial ? `your ${ctx.config.TRIAL_DAYS}-day free trial hasn't started` : "your plan hasn't started"} and nothing has been charged.\n\n` +
       `To pick up where you left off, sign up again at ${ctx.config.PUBLIC_BASE_URL} with the same mobile number and we'll email you a link straight back in.\n\n` +
-      `If you've changed your mind, there's nothing to do: unfinished sign-ups are deleted after 7 days.\n\nProfile Pilot`,
+      `If you've changed your mind, there's nothing to do: this is the only reminder we'll send, and unfinished sign-ups are deleted after 7 days.\n\nProfile Pilot${companyLines(ctx)}`,
   });
 }
 

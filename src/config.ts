@@ -71,6 +71,19 @@ const schema = z.object({
   STRIPE_PRICE_PILOT_MONTHLY: z.string().optional(),
   STRIPE_PRICE_PILOT_ANNUAL: z.string().optional(), // $240 a year; the yearly choice is offered only when this is set (always in mock mode)
   TRIAL_DAYS: z.coerce.number().int().default(14),
+  BILLING_AUTOMATIC_TAX: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((v) => v === "true"), // Stripe Tax works out sales tax at checkout; turn it on once you are registered in a state
+
+  // The company, on emails that need an address and on the terms and privacy pages
+  COMPANY_NAME: z.string().optional(), // legal name, e.g. Profile Pilot LLC
+  COMPANY_POSTAL_ADDRESS: z.string().optional(), // one line; a PO box is fine
+  REFUND_POLICY_TEXT: z.string().optional(), // replaces the refund sentence on the terms page and the pricing answers
+  LEGAL_EFFECTIVE_DATE: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "must look like 2026-12-26")
+    .default("2026-12-26"), // the date the terms and privacy pages took effect
 
   // Calls tier ($39). Off until the flag is set.
   CALLS_TIER_ENABLED: z
@@ -203,7 +216,7 @@ function validateLive(c: Config): void {
 /** Settings the app runs without, but shouldn't in production: logged at every start. */
 export function missingRecommended(c: Config): string[] {
   if (c.NODE_ENV !== "production") return [];
-  return (["ALERT_WEBHOOK_URL", "POSTMARK_WEBHOOK_SECRET", "TRIAL_HASH_SECRET", "TELNYX_MESSAGING_PROFILE_ID"] as const).filter((k) => !c[k]);
+  return (["ALERT_WEBHOOK_URL", "POSTMARK_WEBHOOK_SECRET", "TRIAL_HASH_SECRET", "TELNYX_MESSAGING_PROFILE_ID", "COMPANY_NAME", "COMPANY_POSTAL_ADDRESS"] as const).filter((k) => !c[k]);
 }
 
 /** True when any adapter is a mock: used to warn loudly at startup and to gate dev-only routes. */

@@ -20,6 +20,18 @@ export type SiteFacts = {
   summaryHour: string;
   supportEmail: string;
   baseUrl: string;
+  /** Days a lapsed subscription can be restarted before the account closes. */
+  billingGraceDays: number;
+  /** Years that consent records outlive the account. */
+  consentYears: number;
+  /** Stripe Tax is on, so prices are before sales tax. */
+  salesTax: boolean;
+  /** What happens to money already paid when someone leaves, in one or two sentences. */
+  refundPolicy: string;
+  /** "December 26, 2026": when the terms and privacy pages took effect. */
+  legalDate: string;
+  companyName?: string;
+  companyAddress?: string;
 };
 
 export const PRICE = PLAN_PRICE;
@@ -346,7 +358,7 @@ export function faqs(f: SiteFacts): FaqGroup[] {
         {
           id: "q-reject",
           q: "Can Google reject a reply?",
-          a: ["It can. We watch for about a day after posting, and if yours is rejected we text you and ask for new wording."],
+          a: ["It can, and Google may take up to 30 days to decide. We keep checking, and if yours is rejected we text you and ask for new wording."],
         },
         {
           id: "q-old",
@@ -410,7 +422,7 @@ export function faqs(f: SiteFacts): FaqGroup[] {
               {
                 id: "q-carrier",
                 q: "Does it work with my phone company?",
-                a: ["AT&T, T-Mobile, Verizon and the brands that run on them can forward missed calls, and your setup page shows the codes for yours. On Verizon and the brands that use its network, calls while your phone is off or has no signal still go to your carrier's voicemail. Boost and Xfinity don't always forward missed calls, so run the test call during your trial."],
+                a: ["AT&T, T-Mobile, Verizon and the brands that run on them can forward missed calls, and your setup page shows the codes for yours. On Verizon and the brands that use its network, calls while your phone is off or has no signal still go to your carrier's voicemail. Google Fi can't forward only the calls you miss, and some Boost phones can't either, so ask Boost first. Run the test call during your trial."],
               },
               {
                 id: "q-recordings",
@@ -429,13 +441,13 @@ export function faqs(f: SiteFacts): FaqGroup[] {
           id: "q-cost",
           q: "What does it cost?",
           a: [
-            `Pilot is ${money(PRICE.pilot)} a month${yearly}.${f.calls ? ` Pilot + Calls is ${money(PRICE.calls)} a month${f.callsYearly ? ` or ${money(YEARLY.calls)} a year` : ""}.` : ""} The first ${f.trialDays} days are free. After that your plan renews until you cancel. Your phone company's normal message rates apply.`,
+            `Pilot is ${money(PRICE.pilot)} a month${yearly}.${f.calls ? ` Pilot + Calls is ${money(PRICE.calls)} a month${f.callsYearly ? ` or ${money(YEARLY.calls)} a year` : ""}.` : ""} The first ${f.trialDays} days are free. After that your plan renews until you cancel. ${f.salesTax ? "Sales tax is added where it applies. " : ""}Your phone company's normal message rates apply.`,
           ],
         },
         {
           id: "q-card",
           q: "Why do you need a card for a free trial?",
-          a: [`It lets the service carry on without a gap if you like it, and it helps stop fake sign-ups. You aren't charged for the first ${f.trialDays} days. The trial starts when you add the card, so finish setting up soon after. We remind you two days before it ends, with the date and the price.`],
+          a: [`It lets the service carry on without a gap if you like it, and it helps stop fake sign-ups. You aren't charged for the first ${f.trialDays} days. The trial starts when you add the card, so finish setting up soon after. We email you a week before it ends and text you two days before, with the date and the price.`],
         },
         {
           id: "q-cancel",
@@ -444,6 +456,7 @@ export function faqs(f: SiteFacts): FaqGroup[] {
           a: [
             `Text CANCEL or STOP, or use the cancel button on the website. By text, we stop texting and posting at once. The account closes ${f.stopGraceDays} days later, or just before your next charge if that's sooner. Text START before then to keep it.`,
             "On the website it closes right away.",
+            f.refundPolicy,
             "Replies and photos already on Google stay there. They're yours.",
           ],
         },

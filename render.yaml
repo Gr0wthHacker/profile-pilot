@@ -58,6 +58,10 @@ services:
       - { key: TRUST_PROXY_HOPS, value: "2" }
       - { key: PUBLIC_BASE_URL, sync: false }
       - { key: SUPPORT_EMAIL, sync: false }
+      - { key: COMPANY_NAME, sync: false }
+      - { key: COMPANY_POSTAL_ADDRESS, sync: false }
+      - { key: REFUND_POLICY_TEXT, sync: false }
+      - { key: LEGAL_EFFECTIVE_DATE, sync: false }
       - { key: ALERT_WEBHOOK_URL, sync: false }
       - { key: OPERATOR_EMAILS, sync: false }
       - { key: GOOGLE_CLIENT_ID, sync: false }
@@ -81,6 +85,7 @@ services:
       - { key: STRIPE_WEBHOOK_SECRET, sync: false }
       - { key: STRIPE_PRICE_PILOT_MONTHLY, sync: false }
       - { key: STRIPE_PRICE_PILOT_ANNUAL, sync: false }
+      - { key: BILLING_AUTOMATIC_TAX, sync: false }
       # Calls tier: leave blank until CALLS_TIER_ENABLED is true.
       - { key: TELNYX_CONNECTION_ID, sync: false }
       - { key: CALLS_TEST_FROM_NUMBER, sync: false }
@@ -103,6 +108,8 @@ services:
       - { key: SHUTDOWN_GRACE_SECONDS, value: "50" }
       - { key: PUBLIC_BASE_URL, fromService: { type: web, name: profile-pilot-web, envVarKey: PUBLIC_BASE_URL } }
       - { key: SUPPORT_EMAIL, fromService: { type: web, name: profile-pilot-web, envVarKey: SUPPORT_EMAIL } }
+      - { key: COMPANY_NAME, fromService: { type: web, name: profile-pilot-web, envVarKey: COMPANY_NAME } }
+      - { key: COMPANY_POSTAL_ADDRESS, fromService: { type: web, name: profile-pilot-web, envVarKey: COMPANY_POSTAL_ADDRESS } }
       - { key: ALERT_WEBHOOK_URL, fromService: { type: web, name: profile-pilot-web, envVarKey: ALERT_WEBHOOK_URL } }
       - { key: OPERATOR_EMAILS, fromService: { type: web, name: profile-pilot-web, envVarKey: OPERATOR_EMAILS } }
       - { key: GOOGLE_CLIENT_ID, fromService: { type: web, name: profile-pilot-web, envVarKey: GOOGLE_CLIENT_ID } }
@@ -126,6 +133,7 @@ services:
       - { key: STRIPE_WEBHOOK_SECRET, fromService: { type: web, name: profile-pilot-web, envVarKey: STRIPE_WEBHOOK_SECRET } }
       - { key: STRIPE_PRICE_PILOT_MONTHLY, fromService: { type: web, name: profile-pilot-web, envVarKey: STRIPE_PRICE_PILOT_MONTHLY } }
       - { key: STRIPE_PRICE_PILOT_ANNUAL, fromService: { type: web, name: profile-pilot-web, envVarKey: STRIPE_PRICE_PILOT_ANNUAL } }
+      - { key: BILLING_AUTOMATIC_TAX, fromService: { type: web, name: profile-pilot-web, envVarKey: BILLING_AUTOMATIC_TAX } }
       - { key: TELNYX_CONNECTION_ID, fromService: { type: web, name: profile-pilot-web, envVarKey: TELNYX_CONNECTION_ID } }
       - { key: CALLS_TEST_FROM_NUMBER, fromService: { type: web, name: profile-pilot-web, envVarKey: CALLS_TEST_FROM_NUMBER } }
       - { key: DEEPGRAM_API_KEY, fromService: { type: web, name: profile-pilot-web, envVarKey: DEEPGRAM_API_KEY } }

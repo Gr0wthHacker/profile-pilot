@@ -125,13 +125,14 @@ describe("carrier detection and forwarding codes", () => {
     expect(v.tips[0]).toContain("Live Voicemail");
   });
 
-  it("warns about Boost and Xfinity, and asks the owner to pick when the carrier is unknown", () => {
+  it("tells Boost owners to ask first, trusts Xfinity's *71, and shows both sets when the carrier is unknown", () => {
     const b = forwardingSteps("Boost Mobile", "+15125550170");
     expect(b.pickOne).toBe(true);
-    expect(b.tips.join(" ")).toContain("Boost Mobile supports little conditional forwarding");
+    expect(b.tips.join(" ")).toContain('Ask Boost Mobile support for "forward when unanswered"');
     const x = forwardingSteps("Xfinity Mobile", "+15125550170");
     expect(x.group).toBe("verizon");
-    expect(x.tips.join(" ")).toContain("Xfinity Mobile supports little conditional forwarding");
+    expect(x.dial[0]?.code).toBe("*715125550170");
+    expect(x.tips.join(" ")).not.toContain("Xfinity");
   });
 });
 

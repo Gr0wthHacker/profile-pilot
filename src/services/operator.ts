@@ -883,6 +883,7 @@ const JOB_LABELS: Record<JobType, string> = {
   "onboarding.after_opt_in": "Welcome text and sample draft",
   "onboarding.day3": "Day 3 check-in",
   "billing.trial_ending": "Trial ending text",
+  "billing.notice": "Emailing a trial or renewal notice",
   "billing.checkout_reminder": "Unfinished checkout email",
   "nudge.no_post": "Photo reminder",
   "account.offboard": "Closing an account",

@@ -41,11 +41,12 @@ export type JobPayloads = {
   "calls.check": { accountId: string };
   "calls.mobile_changed": { accountId: string };
   "google.enable_notifications": { accountId: string };
-  "account.signup_email": { accountId: string; kind: "confirm" | "existing" | "sign_in" };
+  "account.signup_email": { accountId: string; kind: "confirm" | "existing" | "sign_in"; next?: "cancel" };
   "account.closed_email": { accountId: string };
   "account.confirm_new_email": { accountId: string };
   "billing.ended_notice": { accountId: string; endedAt: string; paymentFailed: boolean; reminder: boolean };
   "billing.sync_customer": { accountId: string };
+  "billing.notice": { accountId: string; key: string };
   "message.receipt": { receipt: DeliveryReceipt };
   "account.texts_failing": { accountId: string; reason: TextFailure };
   "link.send": { accountId: string };

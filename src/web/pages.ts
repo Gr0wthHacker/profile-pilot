@@ -3,13 +3,13 @@ import type { AppContext } from "../context.js";
 import { randomToken } from "../lib/crypto.js";
 import { formatUsPhone, normalizeUsMobile } from "../lib/phone.js";
 import { localParts, localTime, shortDate } from "../lib/time.js";
-import { type Account, getAccount, needsCheckout, releaseMobile, ValidationError } from "../services/accounts.js";
-import { checkResumeToken, startSignIn, startSignup, useResumeToken, validateSignup } from "../services/signup.js";
+import { type Account, getAccount, needsCheckout, recordConsent, releaseMobile, ValidationError } from "../services/accounts.js";
+import { checkResumeToken, SIGN_IN_NEXT, type SignInNext, signInNext, startSignIn, startSignup, useResumeToken, validateSignup } from "../services/signup.js";
 import { hitRateLimit } from "../services/ratelimit.js";
 import { allowedPlan, annualOffered, applyCheckoutReturn, handleBillingEvent, priceLabel, startCheckout, trialDaysFor } from "../services/billing.js";
 import { maskPhone } from "../services/messaging.js";
 import { requestCancellation } from "../services/offboarding.js";
-import { AUTO_REPLY_TEXT, CONSENT_TEXT, connectGoogle, FREE_NOTICE, giveConsent, listLocationsFor, onboardingStep, selectLocation, sendOptInPrompt, UserFacingError } from "../services/onboarding.js";
+import { AUTO_REPLY_TEXT, CONSENT_TEXT, connectGoogle, FREE_NOTICE, giveConsent, listLocationsFor, onboardingStep, selectLocation, sendOptInPrompt, startByTextLine, TEXTS_NEEDED, UserFacingError } from "../services/onboarding.js";
 import {
   checkCsrf,
   checkFormToken,
@@ -82,7 +82,7 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
     const b = fields(req.body);
     const token = formToken(ctx, req, reply);
     if (!checkFormToken(ctx, req, b.form_token)) return send(reply, signupPage(token, "Your session expired. Please try again.", b), 400);
-    const input = { ownerName: b.owner_name ?? "", businessName: b.business_name, mobile: b.mobile ?? "", email: b.email ?? "", timezone: b.timezone, consent: { text: String(smsDisclosure(siteFacts(ctx))), source: `ip:${req.ip}` } };
+    const input = { ownerName: b.owner_name ?? "", businessName: b.business_name, mobile: b.mobile ?? "", email: b.email ?? "", timezone: b.timezone, consent: { text: smsDisclosure(siteFacts(ctx)), source: `ip:${req.ip}`, granted: b.sms_consent === "yes" } };
     try {
       // Mistakes first, uncounted: three typos must not lock someone out until tomorrow.
       const { mobile } = validateSignup(input);
@@ -109,6 +109,7 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
   // Opening the link only shows a button: mail scanners that fetch links must not use it up or sign in.
   app.get("/resume", async (req, reply) => {
     const t = String(fields(req.query).t ?? "");
+    const next = signInNext(fields(req.query).next);
     const found = await checkResumeToken(ctx, t);
     if (!found) return send(reply, expiredLink(), 400);
     // Say whose account this is: a link someone else forwards must not quietly sign you in to theirs.
@@ -117,7 +118,7 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
       reply,
       page(
         title,
-        html`<h1>${title}</h1><form class="card" method="post" action="/resume"><input type="hidden" name="t" value="${t}"><p>This is the account of <strong>${found.a.owner_name}</strong>, mobile ${maskPhone(found.a.mobile)}.</p><button type="submit">Continue</button><p class="muted">Not you? Close this page.</p></form>`,
+        html`<h1>${title}</h1><form class="card" method="post" action="/resume"><input type="hidden" name="t" value="${t}">${next ? html`<input type="hidden" name="next" value="${next}">` : ""}<p>This is the account of <strong>${found.a.owner_name}</strong>, mobile ${maskPhone(found.a.mobile)}.</p><button type="submit">Continue</button><p class="muted">Not you? Close this page.</p></form>`,
       ),
     );
   });
@@ -127,17 +128,19 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
     const a = await useResumeToken(ctx, t);
     if (!a) return send(reply, expiredLink(), 400);
     setSession(ctx, reply, a.id, a.session_version);
-    return reply.redirect("/onboarding");
+    const next = signInNext(fields(req.body).next);
+    return reply.redirect(next ? SIGN_IN_NEXT[next] : "/onboarding");
   });
 
   // ---------- Sign in ----------
 
-  function loginPage(token: string, error?: string, typed = ""): string {
+  function loginPage(token: string, error?: string, typed = "", next?: SignInNext): string {
     return page(
       "Sign in",
       html`<h1>Sign in</h1>
+${next === "cancel" ? html`<p>Sign in to cancel your account. The link we email you opens the cancel page.</p>` : ""}
 <form class="card" method="post" action="/login">
-<input type="hidden" name="form_token" value="${token}">
+<input type="hidden" name="form_token" value="${token}">${next ? html`<input type="hidden" name="next" value="${next}">` : ""}
 ${error ? html`<p class="error" role="alert" id="login_error">${error}</p>` : ""}
 <label for="who">Email or mobile number on your account</label>
 <input id="who" name="who" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="254" required value="${typed}" ${error ? html`aria-invalid="true" aria-describedby="login_error"` : ""}>
@@ -150,20 +153,22 @@ ${error ? html`<p class="error" role="alert" id="login_error">${error}</p>` : ""
   }
 
   app.get("/login", async (req, reply) => {
-    if (await current(req)) return reply.redirect("/history");
-    return send(reply, loginPage(formToken(ctx, req, reply)));
+    const next = signInNext(fields(req.query).next);
+    if (await current(req)) return reply.redirect(next ? SIGN_IN_NEXT[next] : "/history");
+    return send(reply, loginPage(formToken(ctx, req, reply), undefined, "", next));
   });
 
   app.post("/login", async (req, reply) => {
     const b = fields(req.body);
     const token = formToken(ctx, req, reply);
     const who = b.who ?? "";
-    if (!checkFormToken(ctx, req, b.form_token)) return send(reply, loginPage(token, "Your session expired. Please try again.", who), 400);
-    if (await hitRateLimit(ctx, `signin:ip:${req.ip}`, 10, 3600_000)) return send(reply, loginPage(token, "Too many sign-in links from this network. Please try again in an hour.", who), 429);
+    const next = signInNext(b.next);
+    if (!checkFormToken(ctx, req, b.form_token)) return send(reply, loginPage(token, "Your session expired. Please try again.", who, next), 400);
+    if (await hitRateLimit(ctx, `signin:ip:${req.ip}`, 10, 3600_000)) return send(reply, loginPage(token, "Too many sign-in links from this network. Please try again in an hour.", who, next), 429);
     try {
-      await startSignIn(ctx, who);
+      await startSignIn(ctx, who, next);
     } catch (e) {
-      if (e instanceof ValidationError) return send(reply, loginPage(token, e.message, who), 400);
+      if (e instanceof ValidationError) return send(reply, loginPage(token, e.message, who, next), 400);
       throw e;
     }
     // The same words whether or not there is an account.
@@ -172,7 +177,7 @@ ${error ? html`<p class="error" role="alert" id="login_error">${error}</p>` : ""
       page(
         "Check your email",
         html`<h1>Check your email</h1><div class="card"><p>If that's on a Profile Pilot account, we've emailed a sign-in link to the address on it. It works once, for one hour.</p>
-<p class="muted">Nothing after a few minutes? Check your spam folder, or <a href="/login">try again</a>. If you can't get into that email any more, write to ${ctx.config.SUPPORT_EMAIL}.</p></div>`,
+<p class="muted">Nothing after a few minutes? Check your spam folder, or <a href="${next ? `/login?next=${next}` : "/login"}">try again</a>. If you can't get into that email any more, write to ${ctx.config.SUPPORT_EMAIL}.</p></div>`,
       ),
     );
   });
@@ -233,6 +238,47 @@ ${tries < 20 ? "" : html`<p class="muted">If this doesn't change in a few minute
     );
   }
 
+  const TEXTING_ERRORS: Record<string, string> = {
+    limit: "You've asked for a few texts already. Please try again later.",
+    wait: "We just sent it. Texts can take a minute or two to arrive.",
+    taken: "That number already has an account.",
+    agree: "Tick the texting box first, or text START from your phone.",
+  };
+
+  /** The last step. With the texting box ticked at sign-up we have texted them; without it their own START turns texts on. */
+  function textingPage(a: Account, q: Body): string {
+    const line = formatUsPhone(a.texting_line);
+    const agreed = a.sms_consent_at !== null;
+    const error = q.error ? html`<p class="error" role="alert">${TEXTING_ERRORS[q.error] ?? "Please enter a US mobile number."}</p>` : "";
+    const wrongNumber = html`<h2>Wrong number?</h2>
+<form method="post" action="/onboarding/mobile"><input type="hidden" name="csrf" value="${csrfFor(a)}">
+<label for="new_mobile">Your mobile number</label><input id="new_mobile" name="mobile" type="tel" inputmode="tel" autocomplete="tel" maxlength="40" required>
+<label class="check"><input type="checkbox" name="sms_consent" value="yes"> <span>${smsDisclosure(siteFacts(ctx))} <em>(Optional.)</em></span></label>
+<button class="btn btn-quiet" type="submit">Update my number</button></form>`;
+    if (!agreed) {
+      return page(
+        "Turn on texts",
+        html`<h1>Turn on texts</h1><div class="card">
+${q.updated === "1" ? html`<p role="status"><strong>Number updated.</strong></p>` : ""}${error}
+<p>${TEXTS_NEEDED}</p>
+<p><strong>${startByTextLine(line)}</strong> We have your number as ${maskPhone(a.mobile)}.</p>
+<p><a class="btn" href="sms:${a.texting_line}?&body=START">Text START</a></p>
+<p>By texting START: ${smsDisclosure(siteFacts(ctx))} See our <a href="/terms">Terms</a> and <a href="/privacy">Privacy Policy</a>.</p>
+<p><a class="btn btn-quiet" href="/onboarding">I've sent it, check now</a></p>
+${wrongNumber}</div>${leave(a)}`,
+      );
+    }
+    return page(
+      "Check your phone",
+      html`<h1>Check your phone</h1><div class="card">
+${q.sent === "1" ? html`<p role="status"><strong>Sent again.</strong></p>` : ""}${error}
+<p>We texted ${maskPhone(a.mobile)} from ${line}. Reply <strong>YES</strong> to finish setup.</p>
+<p class="muted">Save ${line} as "Profile Pilot" so you know it's us.</p>
+<form method="post" action="/onboarding/resend"><input type="hidden" name="csrf" value="${csrfFor(a)}"><button class="btn btn-quiet" type="submit">Text me again</button></form>
+${wrongNumber}</div>${leave(a)}`,
+    );
+  }
+
   app.get("/onboarding", async (req, reply) => {
     const a = await current(req);
     if (!a) return reply.redirect("/login");
@@ -257,22 +303,7 @@ ${tries < 20 ? "" : html`<p class="muted">If this doesn't change in a few minute
       case "consent":
         return reply.redirect("/onboarding/consent");
       case "texting":
-        return send(
-          reply,
-          page(
-            "Check your phone",
-            html`<h1>Check your phone</h1><div class="card">
-${q.sent === "1" ? html`<p role="status"><strong>Sent again.</strong></p>` : ""}
-${q.error ? html`<p class="error" role="alert">${q.error === "limit" ? "You've asked for a few texts already. Please try again later." : q.error === "wait" ? "We just sent it. Texts can take a minute or two to arrive." : q.error === "taken" ? "That number already has an account." : "Please enter a US mobile number."}</p>` : ""}
-<p>We texted ${maskPhone(a.mobile)} from ${formatUsPhone(a.texting_line)}. Reply <strong>YES</strong> to finish setup.</p>
-<p class="muted">Save ${formatUsPhone(a.texting_line)} as "Profile Pilot" so you know it's us.</p>
-<form method="post" action="/onboarding/resend"><input type="hidden" name="csrf" value="${csrfFor(a)}"><button class="btn btn-quiet" type="submit">Text me again</button></form>
-<h2>Wrong number?</h2>
-<form method="post" action="/onboarding/mobile" class="inline"><input type="hidden" name="csrf" value="${csrfFor(a)}">
-<div style="flex:1 1 200px"><label for="new_mobile">Your mobile number</label><input id="new_mobile" name="mobile" type="tel" inputmode="tel" autocomplete="tel" maxlength="40" required></div>
-<button class="btn btn-quiet" type="submit">Update and text me</button></form></div>${leave(a)}`,
-          ),
-        );
+        return send(reply, textingPage(a, q));
       case "done":
         return reply.redirect("/history");
     }
@@ -473,6 +504,7 @@ ${error ? html`<p class="error" role="alert">${error}</p>` : ""}
     const b = fields(req.body);
     if (!a || !csrfOk(a, b.csrf)) return reply.redirect("/");
     if (onboardingStep(a, billingRequired) !== "texting") return reply.redirect("/onboarding");
+    if (!a.sms_consent_at) return reply.redirect("/onboarding?error=agree");
     // Texts can take a minute to arrive; don't send a second one straight away.
     if (a.opt_in_prompted_at && ctx.clock.now().getTime() - a.opt_in_prompted_at.getTime() < 2 * 60_000) return reply.redirect("/onboarding?error=wait");
     if (await hitRateLimit(ctx, `optin_resend:${a.id}`, 3, 24 * 3600_000)) return reply.redirect("/onboarding?error=limit");
@@ -490,13 +522,18 @@ ${error ? html`<p class="error" role="alert">${error}</p>` : ""}
     const mobile = normalizeUsMobile(b.mobile ?? "");
     if (!mobile) return reply.redirect("/onboarding?error=invalid");
     if (await hitRateLimit(ctx, `optin_resend:${a.id}`, 3, 24 * 3600_000)) return reply.redirect("/onboarding?error=limit");
+    // Agreeing to texts goes with the number: a different one needs the box again. The same number keeps the answer it has.
+    const ticked = b.sms_consent === "yes";
+    const agreedAt = ticked ? ctx.clock.now() : mobile === a.mobile ? a.sms_consent_at : null;
     if (mobile !== a.mobile) {
       // Their own half-finished sign-up under the right number is the usual reason it is taken.
       if (!(await releaseMobile(ctx, mobile, a.id))) return reply.redirect("/onboarding?error=taken");
       await ctx.db.query(`UPDATE accounts SET mobile = $2, opt_in_prompted_at = NULL WHERE id = $1`, [a.id, mobile]);
     }
-    await sendOptInPrompt(ctx, { ...a, mobile, opt_in_prompted_at: null });
-    return reply.redirect("/onboarding?sent=1");
+    await ctx.db.query(`UPDATE accounts SET sms_consent_at = $2 WHERE id = $1`, [a.id, agreedAt]);
+    if (ticked || mobile !== a.mobile) await recordConsent(ctx, a.id, "sms_signup", ticked, smsDisclosure(siteFacts(ctx)), `ip:${req.ip}`, ctx.db, mobile);
+    await sendOptInPrompt(ctx, { ...a, mobile, sms_consent_at: agreedAt, opt_in_prompted_at: null });
+    return reply.redirect(agreedAt ? "/onboarding?sent=1" : "/onboarding?updated=1");
   });
 
   // ---------- History, billing, cancel ----------
@@ -626,7 +663,7 @@ ${photos.rows.length ? html`<h2>Photos posted</h2><div class="card"><ul class="l
 
   app.get("/account/cancel", async (req, reply) => {
     const a = await current(req);
-    if (!a) return reply.redirect("/login");
+    if (!a) return reply.redirect("/login?next=cancel");
     return send(
       reply,
       page(

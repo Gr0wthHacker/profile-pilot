@@ -41,7 +41,7 @@ describe("audit: each onboarding step needs the ones before it", () => {
     const b = browser(app);
     const VICTIM = "+12145550123";
     const home = await b.go("GET", "/");
-    await b.go("POST", "/signup", { form_token: field(home.body, "form_token"), owner_name: "X", mobile: VICTIM, email: "attacker@example.com" });
+    await b.go("POST", "/signup", { form_token: field(home.body, "form_token"), owner_name: "X", mobile: VICTIM, email: "attacker@example.com", sms_consent: "yes" });
 
     // Skip /onboarding/billing entirely.
     await b.follow("/auth/google/start");

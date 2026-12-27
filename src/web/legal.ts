@@ -1,4 +1,5 @@
 import { PLAN_PRICE, PLAN_YEARLY_PRICE } from "../services/billing.js";
+import { smsConsentText } from "../services/onboarding.js";
 import type { SiteFacts } from "./site/content.js";
 import { type Html, html } from "./views.js";
 
@@ -7,45 +8,87 @@ import { type Html, html } from "./views.js";
  * looks for: program name, what the texts are, message frequency, rates, HELP and STOP, and a
  * promise not to share mobile numbers for marketing.
  *
- * DRAFT wording for a lawyer to review before launch. It describes what the code does.
+ * DRAFT wording for a lawyer to review before launch. It describes what the code does: change it
+ * in the same commit as the behaviour, and move LEGAL_EFFECTIVE_DATE when it changes for owners.
  */
-export const smsDisclosure = (f: Pick<SiteFacts, "calls">): string =>
-  `By giving this number you agree to get texts from Profile Pilot about your account: review drafts, photo confirmations, a Monday report,${f.calls ? " missed-call alerts," : ""} and billing and account notices. Message frequency varies. Message and data rates may apply. Reply HELP for help or STOP to cancel, which also closes your account. We don't share mobile numbers or text consent with anyone for their marketing.`;
+
+/** The label of the optional texting box, and the wording stored with each answer to it. */
+export const smsDisclosure = (f: Pick<SiteFacts, "calls">): string => smsConsentText(f.calls);
+
+const mail = (f: SiteFacts): Html => html`<a href="mailto:${f.supportEmail}">${f.supportEmail}</a>`;
+
+/** "Profile Pilot LLC, 1 Main St, Austin, TX 78701. Write to help@..." with whatever is set. */
+function contact(f: SiteFacts): Html {
+  const who = [f.companyName, f.companyAddress].filter(Boolean).join(", ");
+  return html`<h2>Contact</h2>
+<p>${who ? `${who}. ` : ""}Email ${mail(f)}.</p>`;
+}
 
 export function termsPage(f: SiteFacts): Html {
   const price = (plan: "pilot" | "calls", yearly: boolean) => `$${PLAN_PRICE[plan]} a month${yearly ? ` or $${PLAN_YEARLY_PRICE[plan]} a year` : ""}`;
+  const yearly = f.pilotYearly || f.callsYearly;
   return html`<h1>Terms of service</h1>
+<p>In effect from ${f.legalDate}.${f.companyName ? ` "We" and "Profile Pilot" mean ${f.companyName}.` : ""}</p>
 <h2>The service</h2>
-<p>Profile Pilot helps run your Google Business Profile by text: it drafts replies to new reviews for you to approve, posts job photos you text in, and sends a Monday summary. It is an independent service and is not affiliated with or endorsed by Google.</p>
-${f.calls ? html`<p>On Pilot + Calls, calls you forward to your Profile Pilot number are answered by a computer voice. Callers are told the call is recorded and asked for their name, the job and how urgent it is, and we send you their answers by text and email. We don't contact your callers.</p>` : ""}
+<p>Profile Pilot helps run your Google Business Profile by text: it drafts replies to new reviews for you to approve, posts job photos you text in, changes your hours for days you tell it about, texts you when your profile changes, and sends a Monday summary. It can also send you your Google review link to pass on. We never text your customers. It is an independent service and is not affiliated with or endorsed by Google. Google Business Profile itself is free from Google.</p>
+${f.calls ? html`<p>On Pilot + Calls, calls you forward to your Profile Pilot number are answered by a computer voice. Callers are told the call is recorded and asked for their name, the job and how urgent it is, and we send you their answers by text and email. We don't contact your callers. It isn't an emergency line, and a call can be missed if your phone company doesn't forward it.</p>` : ""}
 <h2>Your approval</h2>
-<p>We post a review reply only after you approve it by text, unless you turn on auto-replies. With auto-replies on, 4 and 5 star reviews that have no written comment get a short thank-you without waiting for you. You can turn them off by texting AUTO OFF. A photo you text us is posted to your profile as you asked. After each post or reply we text you to confirm what changed.</p>
-<h2>Billing</h2>
-<p>Pilot is ${price("pilot", f.pilotYearly)}${f.calls ? `, and Pilot + Calls is ${price("calls", f.callsYearly)},` : ""} after a ${f.trialDays}-day free trial. A card is needed to start the trial, and each person and business gets one trial. Plans renew until you cancel. You can cancel any time by texting STOP or CANCEL, which closes the account ${f.stopGraceDays} days later (or just before your next charge, if that's sooner), or on the web, which closes it right away.</p>
+<p>We post a review reply only after you approve it by text, unless you turn on auto-replies. With auto-replies on, 4 and 5 star reviews that have no written comment get a short thank-you without waiting for you. You can turn them off by texting AUTO OFF. A photo you text us is posted to your profile as you asked. Your hours change only after we read the change back and you answer YES. After each post, reply or change we text you to confirm it.</p>
+<p>Drafts and captions are written by an AI model and can be wrong. Read each draft before you answer YES. What goes on your profile is posted in your business's name, and you're responsible for it. Send only photos you have the right to use.</p>
+<h2>Free trial</h2>
+<p>The first ${f.trialDays} days are free. A card is needed to start, and each person and business gets one trial. We email you when the trial starts${f.trialDays >= 8 ? " and again 7 days before it ends" : ""}, with the date and amount of the first charge. If you don't cancel before the trial ends, your card is charged that day, even if you haven't finished setting up.</p>
+<h2>Price and renewal</h2>
+<p>Pilot is ${price("pilot", f.pilotYearly)}${f.calls ? `, and Pilot + Calls is ${price("calls", f.callsYearly)}` : ""}.${f.salesTax ? " Sales tax is added where it applies." : ""} <strong>Your plan renews automatically at the end of each ${yearly ? "month or year" : "month"}, and your card is charged again, until you cancel.</strong> ${yearly ? "On a yearly plan we email you 35 days and 10 days before each renewal. On a monthly plan we email you a reminder once a year." : "We email you a reminder once a year."}</p>
+<p>If a payment fails, your card is tried again over the following days and we text you if you've turned texts on. If the subscription ends because it couldn't be paid, the work stops and you have ${f.billingGraceDays} days to restart it. After that we close your account.</p>
+<h2>Cancelling and refunds</h2>
+<p>You can cancel any time. Text STOP or CANCEL, and the account closes ${f.stopGraceDays} days later, or just before your next charge if that's sooner. Or <a href="/account/cancel">cancel on the web</a>, which closes it right away. Closing your account ends the subscription, so you aren't charged again.</p>
+<p>${f.refundPolicy}</p>
 <h2>Text messages</h2>
-<p>Program: Profile Pilot account alerts. We text the mobile number you signed up with about your own account: review drafts, photo confirmations, ${f.calls ? "missed-call alerts, " : ""}billing notices and a weekly summary. Message frequency varies. Message and data rates may apply. Reply HELP for help or STOP to cancel; texting STOP also cancels your account. Carriers are not liable for delayed or undelivered messages. Help: <a href="mailto:${f.supportEmail}">${f.supportEmail}</a>.</p>
-<h2>Leaving</h2>
-<p>When you cancel we remove our access to your Google profile and delete stored profile data within 7 business days, as Google's policy requires.</p>`;
+<p>Program: Profile Pilot account alerts. If you agree to texts, we text the mobile number you gave us about your own account: review drafts, photo confirmations, questions about your hours, alerts about your Google profile, a weekly summary, ${f.calls ? "missed-call alerts, " : ""}and setup and billing notices. Message frequency varies. Message and data rates may apply. Reply HELP for help or STOP to cancel; texting STOP also cancels your account. Agreeing to texts isn't a condition of buying, but the service works by text, so without them you can't approve replies or send photos. Carriers are not liable for delayed or undelivered messages. Help: ${mail(f)}.</p>
+<h2>When you leave</h2>
+<p>When your account closes we remove our access to your Google profile and delete stored profile data within 7 business days, as Google's policy requires. Replies and photos already on Google stay there. You can <a href="/account">download a copy of your data</a> first.</p>
+<h2>Changes to these terms</h2>
+<p>If we change these terms or your price in a way that affects you, we'll email you before the change takes effect, and the date at the top of this page will change. If you don't agree, you can cancel before then.</p>
+${contact(f)}`;
 }
 
 export function privacyPage(f: SiteFacts): Html {
   return html`<h1>Privacy policy</h1>
+<p>In effect from ${f.legalDate}.${f.companyName ? ` "We" means ${f.companyName}, which runs Profile Pilot.` : ""}</p>
 <h2>What we keep</h2>
-<p>Your name, business name, mobile number, email, time zone, a record of the permissions you gave and the internet address you gave them from, your Google account's email address, a log of the texts between us, the job photos you text us, and the reply drafts we wrote for you. Your Google access tokens are stored encrypted.</p>
+<p>Your name, business name, mobile number, email, time zone, a record of the permissions you gave and the internet address you gave them from, your Google account's email address, a log of the texts between us, the job photos you text us, and the reply drafts we wrote for you. Your Google access tokens are stored encrypted. We also keep your plan and your customer number with Stripe. Card details and your billing address go straight to Stripe, and we never see your card number.</p>
 <h2>Google data</h2>
-<p>Our copies of reviews and profile metrics, and the texts that quoted them, are deleted after ${f.retentionDays} days. Replies we drafted stay until you close your account and can include a reviewer's first name. We don't sell any of it. We pass it only to the providers listed below, to run the service for you.</p>
+<p>With your permission we read your business profile's details, reviews and performance numbers, and post the replies, photos and hours you approve. We keep the latest copy of your profile's details, so we can tell you when something changes. Our copies of reviews and profile metrics, and the texts that quoted them, are deleted after ${f.retentionDays} days. Replies we drafted stay until you close your account and can include a reviewer's first name. We don't sell any of it. We pass it only to the providers listed below, to run the service for you.</p>
 ${
   f.calls
-    ? html`<h2>Missed calls</h2>
-<p>On Pilot + Calls we record what callers say after the greeting and turn it into text. The recording, the transcript, the caller's name and the details of the job are deleted after ${f.callRetentionDays} days. We keep that a call came in, from which number, when, and how urgent it sounded.</p>`
+    ? html`<h2>Missed calls, and people who call</h2>
+<p>On Pilot + Calls we record what callers say after the greeting and turn it into text for the business they called. The greeting says the call is recorded. The recording, the transcript, the caller's name and the details of the job are deleted after ${f.callRetentionDays} days. We keep that a call came in, from which number, when, and how urgent it sounded.</p>
+<p>If you left a message on one of these lines and want it deleted sooner, write to ${mail(f)} from any address with the phone number you called from. We'll delete what we hold about that number, for every business you called.</p>`
     : ""
 }
+<h2>Text messages</h2>
+<p>No mobile information will be sold or shared with third parties for promotional or marketing purposes. The categories under "Who we share with" exclude text messaging originator opt-in data and consent, which we don't share with any third party.</p>
 <h2>Who we share with</h2>
-<p>Only the providers that run the service: text messages${f.calls ? " and phone calls" : ""} (Telnyx), email (Postmark), payments (Stripe), photo${f.calls ? " and recording" : ""} storage, ${f.calls ? "speech to text (Deepgram), " : ""}our hosting company, and an AI model (Anthropic) that reads reviews, your past replies and your photos to write drafts${f.calls ? ", captions and call summaries" : " and captions"}. We don't sell or share mobile numbers or text opt-in data with third parties or affiliates for marketing or promotional purposes.</p>
+<p>Only the providers that run the service for us:</p>
+<ul>
+<li>Google: your business profile, as you allowed.</li>
+<li>Telnyx: text messages${f.calls ? " and phone calls" : ""}.</li>
+<li>Postmark: email.</li>
+<li>Stripe: payments.</li>
+<li>Anthropic: the AI model that reads reviews, your past replies and your photos to write drafts and captions${f.calls ? ", and callers' answers to write call summaries" : ""}.</li>
+${f.calls ? html`<li>Deepgram: turns callers' recorded answers into text.</li>` : ""}
+<li>Render: hosts the app and its database.</li>
+<li>A cloud storage provider: holds photos${f.calls ? " and call recordings" : ""} until they're deleted.</li>
+</ul>
+<p>We may also share information if the law requires it.</p>
 <h2>How long we keep it</h2>
-<p>Photos you text us are deleted from our storage after ${f.retentionDays} days; the ones on Google stay there. Captions, reply drafts and the log of texts stay until you close your account. The internet address a sign-up came from is kept for up to 7 days to stop abuse. We also keep your plan and your customer number with Stripe. Card details go straight to Stripe, and we never see them.</p>
+<p>Photos you text us are deleted from our storage after ${f.retentionDays} days; the ones on Google stay there. Captions, reply drafts and the log of texts stay until you close your account. The internet address a sign-up came from is kept for up to 7 days to stop abuse. Sign-ups that never add a card are deleted after 7 days.</p>
+<p>After you close your account we keep your name, business name, mobile number, email and the record of what you agreed to for ${f.consentYears} years, as proof that we had your permission to text you, with a scrambled record that you've had a free trial. Then we delete those too.</p>
 <h2>Cookies</h2>
-<p>Three, all needed for the site to work: one keeps you signed in, one protects the sign-up form and one protects the Google sign-in. There are no advertising or tracking cookies.</p>
+<p>Three, all needed for the site to work: one keeps you signed in, one protects the sign-up form and one protects the Google sign-in. There are no advertising or tracking cookies. We don't follow you across other websites, so the site works the same whether or not your browser sends a do-not-track signal.</p>
 <h2>Your choices</h2>
-<p>Text STOP or cancel on the web to close your account; we then delete your stored profile data. We keep your name, business name, mobile number, email and the record of your permissions, and a scrambled record that you've had a free trial. Questions: <a href="mailto:${f.supportEmail}">${f.supportEmail}</a>.</p>`;
+<p>On <a href="/account">your account page</a> you can download a copy of your data and change your name, email or mobile number. Text STOP or <a href="/account/cancel">cancel on the web</a> to close your account; we then delete your stored profile data. For anything else about your information, including asking us to correct or delete it, write to ${mail(f)}.</p>
+<h2>Changes to this policy</h2>
+<p>If we change how we use your information, we'll email you before the change takes effect, and the date at the top of this page will change.</p>
+${contact(f)}`;
 }
