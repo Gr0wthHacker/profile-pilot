@@ -35,6 +35,21 @@ owner("Thanks Dana, sorry about the wait. We've changed how we schedule Sunday c
 await ownerTexts(t, "Thanks Dana, sorry about the wait. We've changed how we schedule Sunday calls.");
 show("Owner writes their own reply to the second");
 
+owner("YES");
+await ownerTexts(t, "YES");
+show("And approves the read-back");
+
+const r3 = t.mocks.google.addReview({ reviewerName: "Ana López", starRating: 5, comment: "Excelente trabajo, llegaron muy rápido y todo quedó bien." });
+await enqueue(t.ctx, "review.notification", { accountId: a.id, reviewName: r3.name, notificationType: "NEW_REVIEW" });
+await drain(t.ctx);
+show("A review in Spanish");
+
+owner("Yes but make it shorter");
+await ownerTexts(t, "Yes but make it shorter");
+owner("YES");
+await ownerTexts(t, "YES");
+show("Owner asks for a change, then approves it");
+
 const url = "https://media.telnyx.example/job.jpg";
 t.mocks.sms.media.set(url, { data: fakeJpeg(1600, 1200), contentType: "image/jpeg" });
 owner("new tankless heater in a garage");

@@ -925,15 +925,13 @@ async function catchUp(ctx: AppContext, account: Account, token: string): Promis
     });
     return;
   }
-  const recent = await ctx.db.query<{ decision: string | null; created_at: Date }>(`SELECT decision, created_at FROM review_drafts WHERE account_id = $1 AND catch_up ORDER BY created_at DESC LIMIT ${CATCHUP_PER_DAY}`, [account.id]);
-  if (recent.rows.filter((d) => now.getTime() - d.created_at.getTime() < DAY - HOUR).length >= CATCHUP_PER_DAY) return;
-  // They stopped answering: stop sending. No nagging.
-  const ignored = recent.rows.length >= 2 && recent.rows.slice(0, 2).every((d) => d.decision === "timeout" && d.created_at > on);
-  const old = ignored ? [] : await olderUnanswered(ctx, account, token);
+  const recent = await ctx.db.query(`SELECT 1 FROM review_drafts WHERE account_id = $1 AND catch_up AND created_at > $2 LIMIT ${CATCHUP_PER_DAY}`, [account.id, new Date(now.getTime() - DAY + HOUR)]);
+  if (recent.rowCount >= CATCHUP_PER_DAY) return;
+  const old = await olderUnanswered(ctx, account, token);
   if (!old.length) {
     await inTx(ctx, async (tc) => {
       await tc.db.query(`UPDATE accounts SET catchup_on_at = NULL WHERE id = $1`, [account.id]);
-      if (!ignored) await sendToOwner(tc, account, { kind: "info", body: "That's all of your older reviews. New ones will come to you as they arrive." });
+      await sendToOwner(tc, account, { kind: "info", body: "That's all of your older reviews. New ones will come to you as they arrive." });
     });
     return;
   }
@@ -941,6 +939,14 @@ async function catchUp(ctx: AppContext, account: Account, token: string): Promis
     const draft = await draftForReview(ctx, account, review, token, { catchUp: true });
     if (draft) await routeNewDraft(ctx, account, draft, review);
   }
+}
+
+/** Two older reviews in a row went unanswered: stop sending them. No nagging. CATCHUP starts again. */
+async function stopIgnoredCatchUp(tc: AppContext, accountId: string): Promise<void> {
+  const last = await tc.db.query<{ decision: string | null }>(`SELECT decision FROM review_drafts WHERE account_id = $1 AND catch_up AND decided_at IS NOT NULL ORDER BY decided_at DESC LIMIT 2`, [accountId]);
+  if (last.rows.length < 2 || last.rows.some((d) => d.decision !== "timeout")) return;
+  await tc.db.query(`UPDATE accounts SET catchup_on_at = NULL WHERE id = $1`, [accountId]);
+  await tc.db.query(`UPDATE review_drafts SET status = 'skipped', decision = 'stale' WHERE account_id = $1 AND catch_up AND status = 'queued'`, [accountId]);
 }
 
 /** CATCHUP starts on the older reviews; CATCHUP OFF stops. */
@@ -960,11 +966,12 @@ async function handleCatchUpWord(ctx: AppContext, account: Account, text: string
 export async function expireDraft(ctx: AppContext, draftId: string): Promise<void> {
   const now = ctx.clock.now();
   await inTx(ctx, async (tc) => {
-    const r = await tc.db.query<{ account_id: string }>(
+    const r = await tc.db.query<{ account_id: string; catch_up: boolean }>(
       `UPDATE review_drafts SET status = 'expired', decision = 'timeout', decided_at = $2, pending_edit = NULL
-       WHERE id = $1 AND status = 'awaiting' AND expires_at <= $2 RETURNING account_id`,
+       WHERE id = $1 AND status = 'awaiting' AND expires_at <= $2 RETURNING account_id, catch_up`,
       [draftId, now],
     );
+    if (r.rows[0]?.catch_up) await stopIgnoredCatchUp(tc, r.rows[0].account_id);
     // No nagging: an unanswered draft is dropped quietly, and the next one (if any) goes out.
     if (r.rows[0]) await enqueue(tc, "review.prompt_next", { accountId: r.rows[0].account_id });
   });
