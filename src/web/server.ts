@@ -109,6 +109,7 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
     const status = err.statusCode && err.statusCode >= 400 ? err.statusCode : 500;
     const route = req.routeOptions.url ?? "(no such page)";
     ctx.log[status >= 500 ? "error" : "warn"]("request failed", { method: req.method, route, status, error: err.message, ...(status >= 500 ? { stack: err.stack?.split("\n").slice(1, 6).join(" | ") } : {}) });
+    if (status >= 500) ctx.errors.capture(err, { where: `${req.method} ${route}`, tags: { reqId: req.id } });
     if (status >= 500) await alertOnce(ctx, `http:${route}`, 3600_000, { title: "a page or webhook failed", detail: { route, error: err.message, reqId: req.id } });
     // A body we can't read stays unreadable: only ask the sender to try again when the fault is ours.
     if (req.url.startsWith("/webhooks/")) return reply.code(status).send({ error: status >= 500 ? "internal error" : "bad request" });

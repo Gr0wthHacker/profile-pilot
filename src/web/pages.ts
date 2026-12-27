@@ -56,6 +56,7 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
   async function stripeProblem(reply: FastifyReply, what: string, a: Account, e: unknown): Promise<FastifyReply> {
     const error = (e as Error).message;
     ctx.log.error(`${what} failed`, { accountId: a.id, error });
+    ctx.errors.capture(e, { where: what });
     if (!(await hitRateLimit(ctx, `alert:${what}`, 1, 3600_000))) await ctx.adapters.alerts.send({ title: `${what} failed: customers may be unable to pay`, detail: { accountId: a.id, error } }).catch(() => undefined);
     return send(reply, errorPage(`We couldn't open the payment page just now, and nothing was charged. Please try again in a few minutes. If it keeps happening, write to ${ctx.config.SUPPORT_EMAIL}.`), 503);
   }
@@ -416,6 +417,7 @@ ${wrongNumber}</div>${leave(a)}`,
     } catch (e) {
       if (e instanceof UserFacingError) return send(reply, errorPage(e.message), 400);
       ctx.log.error("google connect failed", { error: (e as Error).message });
+      ctx.errors.capture(e, { where: "google connect" });
       return send(reply, errorPage("We couldn't connect your Google profile. Please try again in a minute."), 400);
     }
     return reply.redirect("/onboarding");

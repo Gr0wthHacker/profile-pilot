@@ -15,6 +15,7 @@ import { sendReviewLink } from "../services/review-link.js";
 import { deliverMessage, sendEmailCopy } from "../services/messaging.js";
 import { checkPostState, processPhoto } from "../services/photos.js";
 import { checkReplyState, expireDraft, expireOverdue, handleReviewNotification, postReply, promptNext, reconcileReviews, reviseDraft, sendRejectedNotice } from "../services/reviews.js";
+import { looksLikeABug } from "../lib/error-report.js";
 import { redact } from "../lib/redact.js";
 import { HOUR, nextSendableTime } from "../lib/time.js";
 import { queueDueSummaries, sendWeeklySummary } from "../services/summary.js";
@@ -111,6 +112,7 @@ export async function schedulerTick(ctx: AppContext): Promise<void> {
       await run();
     } catch (e) {
       ctx.log.error("scheduler step failed", { step: name, error: (e as Error).message });
+      ctx.errors.capture(e, { where: `scheduler: ${name}` });
       await alertOnce(ctx, `scheduler:${name}`, HOUR, { title: `scheduler step ${name} failed`, detail: { error: (e as Error).message } });
     }
   }
@@ -192,6 +194,8 @@ async function runClaimed(ctx: AppContext, job: Job, opts: { heartbeatMs?: numbe
     const outcome = await fail(ctx, job, e, wait);
     const error = (e as Error).message;
     ctx.log[outcome === "retry" ? "warn" : "error"]("job failed", { attempt: job.attempts, outcome, error, ...(wait ? { waitMs: wait } : {}) });
+    // A service that is down sorts itself out on a retry: report it once we give up. A bug won't, so report it the first time.
+    if (!disconnected && !refused && (outcome === "failed" || (outcome === "retry" && looksLikeABug(e)))) ctx.errors.capture(e, { where: job.type, tags: { jobId: job.id, attempt: String(job.attempts) } });
     if (outcome === "failed") await onFinalFailure(ctx, job, error, ALERT_ON_FAILURE.has(job.type) && !disconnected && !refused);
   } finally {
     if (beat) clearInterval(beat);
@@ -282,6 +286,7 @@ export function startWorker(ctx: AppContext, opts: { concurrency?: number } = {}
         else await pause(ctx.config.WORKER_POLL_MS);
       } catch (e) {
         ctx.log.error("worker loop error", { error: (e as Error).message });
+        ctx.errors.capture(e, { where: "worker loop" });
         await pause(ctx.config.WORKER_POLL_MS * 5);
       }
     }

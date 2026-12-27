@@ -114,6 +114,8 @@ const schema = z.object({
   SHUTDOWN_GRACE_SECONDS: z.coerce.number().int().min(1).max(290).default(25), // the host kills us at 30 unless told otherwise
   SUPPORT_EMAIL: z.string().default("help@example.com"), // shown in HELP replies and on the terms page
   OPERATOR_EMAILS: z.string().default(""), // comma separated Google emails allowed into /ops; empty turns the console off
+  SENTRY_DSN: z.string().optional(), // send unexpected errors to this Sentry project (src/lib/error-report.ts); blank turns it off
+  RENDER_GIT_COMMIT: z.string().optional(), // set by Render itself: names the release in error reports
   ALERT_WEBHOOK_URL: z.string().url().optional(), // Slack-style incoming webhook for failures that need a person
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).default(1), // load balancers in front of the app
   CLIENT_IP_HEADER: z.string().optional(), // a header the edge always sets itself, e.g. cf-connecting-ip on Render; wins over TRUST_PROXY_HOPS

@@ -3,6 +3,7 @@ import type { Adapters } from "./adapters/types.js";
 import type { Config } from "./config.js";
 import type { Db } from "./db/db.js";
 import { DEV_SESSION_SECRET, DEV_TOKEN_KEY, hmac, safeEqual, TokenCipher } from "./lib/crypto.js";
+import { type ErrorReporter, noReports } from "./lib/error-report.js";
 import { redactFields } from "./lib/redact.js";
 import type { Clock } from "./lib/time.js";
 import { retryOn401 } from "./services/google-retry.js";
@@ -25,6 +26,8 @@ export type AppContext = {
   /** Still accepted when checking a signature, while a secret is being replaced. */
   oldSessionSecrets: string[];
   log: Logger;
+  /** Where unexpected errors go besides the log. Does nothing unless SENTRY_DSN is set. */
+  errors: ErrorReporter;
 };
 
 /** Fields added to every line logged while `fn` runs: which request or job it belongs to. */
@@ -46,7 +49,7 @@ export const consoleLogger: Logger = {
 
 export const silentLogger: Logger = { info: () => {}, warn: () => {}, error: () => {} };
 
-export function createContext(parts: { config: Config; db: Db; adapters: Adapters; clock: Clock; log?: Logger }): AppContext {
+export function createContext(parts: { config: Config; db: Db; adapters: Adapters; clock: Clock; log?: Logger; errors?: ErrorReporter }): AppContext {
   const ctx: AppContext = {
     ...parts,
     adapters: { ...parts.adapters, google: retryOn401(() => ctx, parts.adapters.google) },
@@ -54,6 +57,7 @@ export function createContext(parts: { config: Config; db: Db; adapters: Adapter
     sessionSecret: parts.config.SESSION_SECRET ?? DEV_SESSION_SECRET,
     oldSessionSecrets: parts.config.oldSessionSecrets,
     log: parts.log ?? consoleLogger,
+    errors: parts.errors ?? noReports,
   };
   return ctx;
 }
