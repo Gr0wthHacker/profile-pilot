@@ -84,7 +84,7 @@ const AT_NIGHT: Record<OutboundKind, "any" | "answer" | "day"> = {
   photo_posted: "answer",
   photo_problem: "answer",
   calls_setup: "answer",
-  review_prompt: "day",
+  review_prompt: "answer", // a new draft waits for the morning by itself (promptNext); this is for one they are changing right now
   reply_rejected: "day",
   summary: "day",
   trial_ending: "day",
@@ -256,6 +256,18 @@ export async function deliverMessage(ctx: AppContext, messageId: string, attempt
 
   // The email copy is its own job, so an email outage retries the email and never resends the text.
   if (m.email_copy_status === "queued") await enqueue(ctx, "message.email_copy", { messageId: m.id }, { dedupeKey: `email:${m.id}`, maxAttempts: 5, priority: jobPriority(m.kind) });
+}
+
+/**
+ * A question to the owner that hasn't reached their phone yet: held for the morning, or stuck behind an outage.
+ * What they answer now can't be about it, and must never approve words they haven't seen. They are plainly
+ * awake, so it goes out at once. Returns whether there was one.
+ */
+export async function sendHeldQuestion(ctx: AppContext, accountId: string): Promise<boolean> {
+  const held = await ctx.db.query<{ id: string }>(`SELECT id FROM messages WHERE account_id = $1 AND direction = 'out' AND status = 'queued' AND kind IN ('review_prompt', 'hours_question')`, [accountId]);
+  if (!held.rowCount) return false;
+  await ctx.db.query(`UPDATE jobs SET run_at = $2 WHERE type = 'message.deliver' AND status = 'queued' AND run_at > $2 AND payload->>'messageId' = ANY($1::text[])`, [held.rows.map((m) => m.id), ctx.clock.now()]);
+  return true;
 }
 
 /** When a text must wait for the morning, the time it may go. Null: send it now. */

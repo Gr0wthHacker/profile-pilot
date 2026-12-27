@@ -5,7 +5,7 @@ import { catchUpWord, isNo, isSkip, isStopPhrase, isTapback, isYes, mentionsOptO
 import { DAY, localParts, shortDate } from "../lib/time.js";
 import { completeMobileChange, declineMobileChange, pendingMobileChange } from "./details.js";
 import { type Account, findByMobile, isServiceable, recordConsent } from "./accounts.js";
-import { logInbound, sendToOwner } from "./messaging.js";
+import { logInbound, sendHeldQuestion, sendToOwner } from "./messaging.js";
 import { hitRateLimit } from "./ratelimit.js";
 import { offboardScheduled, requestCancellation, scheduleCancellation, scheduleLapsedClosing, undoScheduledCancellation } from "./offboarding.js";
 import { AUTO_REPLY_TEXT, handleOptIn, OPT_IN_TEXT, sendOptInPrompt } from "./onboarding.js";
@@ -189,6 +189,11 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
     return "photo";
   }
   if (await postAnywayWithoutPhoto(ctx, account, text)) return "photo";
+  if ((isYes(text) || isNo(text) || isSkip(text)) && (await sendHeldQuestion(ctx, account.id))) {
+    // An hours question they had seen may be what this was for: come back to it once the new one is settled.
+    await enqueue(ctx, "hours.remind", { accountId: account.id, attempt: 1 }, { runAt: new Date(ctx.clock.now().getTime() + 60_000) });
+    return "other";
+  }
   // Owner tools come before captions and drafts: LINK or "closed Friday" is never a caption or a review reply.
   if (await handleLinkText(ctx, account, text)) return "link";
   const hours = await handleHoursText(ctx, account, text, messageId);
