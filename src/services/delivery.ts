@@ -7,6 +7,7 @@ import { DAY, HOUR } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
 import { type Account, getAccount } from "./accounts.js";
 import { alertOnce } from "./alerting.js";
+import { noteBounce } from "./announcements.js";
 import { maskPhone, sendToOwner } from "./messaging.js";
 
 /**
@@ -114,6 +115,7 @@ export async function recordAddressEvent(ctx: AppContext, e: AddressEvent): Prom
     await ctx.db.query(`UPDATE accounts SET email_failed_address = NULL, email_failed_at = NULL, email_failed_reason = NULL WHERE lower(email) = $1 AND email_failed_address IS NOT NULL`, [address]);
     return;
   }
+  if (e.reason === "bounce") await noteBounce(ctx, address);
   const hit = await ctx.db.query<Account>(
     `UPDATE accounts SET email_failed_address = $1, email_failed_at = $2, email_failed_reason = $3
      WHERE lower(email) = $1 AND status IN ('pending', 'active') AND email_failed_address IS DISTINCT FROM $1 RETURNING *`,

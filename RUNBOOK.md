@@ -28,6 +28,7 @@ A job was tried several times and stopped. The type is in the title. Open `/ops/
 - `calls.release`: a call line wasn't given back after a move to Pilot. It costs about $1 a month. Retry.
 - `billing.ended_notice`: someone whose subscription ended may not know their account is about to close and be deleted. Retry today. If it fails again, write to them yourself.
 - `billing.notice`: an email that has to announce a charge (trial started, trial ending, yearly renewal) didn't go. Fix the cause, usually Postmark, and retry before the charge. If you can't, write to them yourself.
+- `announcement.send`: a customer didn't get your notice about a price or terms change. Fix the cause, usually Postmark or the stream ID in `POSTMARK_NOTICES_STREAM`, then retry it, or send again from the notice's page. Nobody gets it twice. If it can't be fixed, call or write to them before the change starts.
 - `account.signup_email`: someone who asked for a sign-up or sign-in link didn't get it. Many at once is Postmark: a wrong token, or sending paused. Once it works, use "Email them a sign-in link" on the customer's page.
 - `message.email_copy`: a text's email copy didn't go. The text itself is not affected. Many at once is Postmark, as above.
 - `hours.post`: a change to someone's hours may not have reached Google. The owner is told when it fails. Look at the customer's page before you retry.
@@ -40,6 +41,23 @@ A job was tried several times and stopped. The type is in the title. Open `/ops/
 - **Means:** no copy outside the host has worked for 8 days. Nothing is lost, but if the host went away now you would lose more than a week. It comes once a day until a copy works.
 - **Check:** `/ops/jobs` for "Copying the database to other storage" and its error, then the storage provider's status page and whether the key or the bucket was changed.
 - **Do:** fix it, then in the worker's shell run `node dist/scripts/backup.js run`. It makes a copy at once and says what it holds.
+
+### a setup that was never finished isn't cancelled yet: the card may be charged
+
+- **Means:** someone added a card, never finished setting up, and was told they won't be charged. Their charge is less than three hours away (or just past) and our cancel hasn't gone through. Nearly always Stripe is down or refusing us.
+- **Check:** `chargeAt` in the alert, and `subscriptionId` in Stripe. Stripe takes the money about an hour after a trial ends.
+- **Do:** if Stripe's dashboard works, cancel the subscription there now, immediately and not at the end of the period. The account then closes by itself. If the money was taken, refund it (see "Giving a refund").
+
+### someone who never finished setup was charged: refund them
+
+- **Means:** we were too late, and Stripe took the first payment from someone we had promised not to charge. The subscription is cancelled and the owner has an email saying the money is on its way back.
+- **Do:** refund it today, all of it (see "Giving a refund"). Then find out why the cancel was late: the worker or Stripe was down for hours.
+
+### an owner asked for a refund by text
+
+- **Means:** they texted something like "I want my money back". They got one text saying that we'll email them, where the rule is, and that CANCEL ends the plan. Nothing was refunded.
+- **Check:** `firstCharge` in the alert against the 30 days, and the payment in Stripe.
+- **Do:** email them within a business day. If it is within 30 days of the first payment, refund it (see "Giving a refund"). If not, say so and why. If they haven't been charged, tell them that.
 
 ### could not cancel a subscription on a closed account
 
@@ -216,6 +234,27 @@ A job was tried several times and stopped. The type is in the title. Open `/ops/
 - **Check:** the calls on the customer's page for one number over and over.
 - **Do:** usually nothing. If it's a robocaller, tell the owner how to block the number on their phone.
 
+## Giving a refund
+
+The rule: the first payment, in full, if they ask within 30 days of it. A yearly plan's first payment counts the same. The exact words are in `REFUND_POLICY_TEXT`.
+
+1. Open the customer in `/ops`, then **Open in Stripe**. Find the payment. If they ask by email, make sure the address is the one on the account.
+2. In Stripe: the payment's menu (⋯), **Refund payment**, the full amount, reason "Requested by customer". Stripe keeps its card fee.
+3. If the bank already has a dispute open on that payment, don't refund it: accept the dispute instead, or they get the money twice.
+4. **A refund doesn't end the plan.** Unless they want to stay, use **Close the account** in `/ops` the same day. Otherwise their card is charged again at the next renewal. Closing ends the subscription, removes our access to Google and deletes their data, and they get an email that says so. If they want to stay, leave the account alone: nothing in it changes.
+5. Write to them: the amount, and that their bank can take 5 to 10 business days to show it.
+6. Someone who got the service doesn't get a second free trial if they come back.
+
+## Announcing a price or terms change
+
+1. `/ops`, **Notices**, **Write one**. Give the old and the new price, or what changes in the terms, in plain words.
+2. Pick a day at least 30 days away. The form refuses anything sooner, and so does the send button if you wait too long.
+3. Send yourself the test and read it in your inbox. Any edit after that needs a new test. No test after a few minutes: look at `/ops/jobs`. A wrong `POSTMARK_NOTICES_STREAM` shows up here.
+4. Type `SEND` and the number, and send. A thousand emails take about five minutes.
+5. Come back the next day. Reach everyone under "Not reached" by phone or another address, and note on paper that you did.
+6. New customers who sign up before the change don't have it. The page offers to send it to them: do that a few days before the change at the latest.
+7. On the day: the new price in Stripe and in the code, or the new terms and `LEGAL_EFFECTIVE_DATE`.
+
 ## Good news, nothing to do
 
 ### card dispute closed in our favour: work resumed
@@ -228,6 +267,7 @@ A job was tried several times and stopped. The type is in the title. Open `/ops/
 - **"The worker looks down" on `/ops`, or `/workerz` failing:** the worker hasn't checked in for three minutes. Nothing is texted or posted until it does. Restart it at the host and watch "Worker last checked in". Waiting jobs run by themselves once it is back.
 - **"The worker is running but behind" on `/ops`:** jobs are waiting longer than they should. Look at "Jobs waiting" again in ten minutes. If it keeps growing, read the worker's log for one job failing over and over, then add a second worker at the host.
 - **A name under "Needs you" with a subscription that ended:** the owner has been told and has until the closing date to restart. Nothing to do, unless you want to call them.
+- **A name under "Needs you" that never finished setup:** a call can save the sale. If nobody does anything, the trial is cancelled before the charge and they can start again.
 - **No alerts and no Monday email:** a quiet week still has a Monday email. If it didn't come, check the worker, then `OPERATOR_EMAILS` on the worker service, then Postmark.
 
 ## Bring the database back from a copy

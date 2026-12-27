@@ -30,6 +30,10 @@ export type SiteFacts = {
   salesTax: boolean;
   /** What happens to money already paid when someone leaves, in one or two sentences. */
   refundPolicy: string;
+  /** Someone who never finishes setup has their trial cancelled instead of being charged. */
+  unfinishedCancelled: boolean;
+  /** "We answer within one business day." Shown beside the support address. */
+  supportHours: string;
   /** "December 26, 2026": when the terms and privacy pages took effect. */
   legalDate: string;
   /** Sign-up asks for an invite code (the beta, or a pause in new sign-ups). */
@@ -451,7 +455,7 @@ export function faqs(f: SiteFacts): FaqGroup[] {
         {
           id: "q-card",
           q: "Why do you need a card for a free trial?",
-          a: [`It lets the service carry on without a gap if you like it, and it helps stop fake sign-ups. You aren't charged for the first ${f.trialDays} days. The trial starts when you add the card, so finish setting up soon after. We email you a week before it ends and text you two days before, with the date and the price.`],
+          a: [`It lets the service carry on without a gap if you like it, and it helps stop fake sign-ups. You aren't charged for the first ${f.trialDays} days. The trial starts when you add the card, so finish setting up soon after.${f.unfinishedCancelled ? " If you never finish, we cancel the trial and don't charge you." : ""} We email you a week before it ends and text you two days before, with the date and the price.`],
         },
         {
           id: "q-cancel",
@@ -460,9 +464,14 @@ export function faqs(f: SiteFacts): FaqGroup[] {
           a: [
             `Text CANCEL or STOP, or use the cancel button on the website. By text, we stop texting and posting at once. The account closes ${f.stopGraceDays} days later, or just before your next charge if that's sooner. Text START before then to keep it.`,
             "On the website it closes right away.",
-            f.refundPolicy,
             "Replies and photos already on Google stay there. They're yours.",
           ],
+        },
+        {
+          id: "q-refund",
+          q: "Can I get my money back?",
+          home: true,
+          a: [f.refundPolicy],
         },
         {
           id: "q-data",

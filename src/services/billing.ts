@@ -9,6 +9,7 @@ import { sendToOwner } from "./messaging.js";
 import { requestCancellation, scheduleLapsedClosing, undoScheduledCancellation } from "./offboarding.js";
 import { hitRateLimit } from "./ratelimit.js";
 import { recordTrialUse, trialUsedBefore } from "./trials.js";
+import { cancelsUnfinished } from "./unfinished.js";
 
 /** Subscription states in which the account still has a live Stripe subscription. */
 const LIVE = new Set(["trialing", "active", "past_due", "unpaid", "paused"]);
@@ -172,6 +173,13 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
             now,
           ],
         );
+        // A charge date went by with setup unfinished: our cancelling was late, or its worker was down. Stripe takes the
+        // money about an hour after this, so the scheduler still has time (services/unfinished.ts).
+        const charge = before.billing_status === "trialing" ? before.trial_ends_at : before.current_period_ends_at;
+        const passed = charge && charge <= now && (before.billing_status === "trialing" || (ev.periodEnd && ev.periodEnd > charge));
+        if (before.status === "pending" && passed && ["active", "past_due", "unpaid"].includes(ev.status) && cancelsUnfinished(ctx)) {
+          await t.query(`UPDATE accounts SET setup_charge_at = COALESCE(setup_charge_at, $2) WHERE id = $1`, [a.id, charge]);
+        }
         const after: Account = { ...before, billing_status: ev.status, billing_paused_at: pausedAt };
         // A lapsed subscription restarted: paying again is a decision to stay, so the scheduled closing is off.
         const restarted = goodStanding && before.billing_ended_at !== null;
@@ -458,7 +466,7 @@ export async function syncStripeCustomer(ctx: AppContext, accountId: string): Pr
 }
 
 /** The company's legal name and postal address, for the foot of an email that asks someone to buy (US law wants an address there). */
-function companyLines(ctx: AppContext): string {
+export function companyLines(ctx: AppContext): string {
   const lines = [ctx.config.COMPANY_NAME, ctx.config.COMPANY_POSTAL_ADDRESS].filter(Boolean);
   return lines.length ? `\n${lines.join("\n")}` : "";
 }
@@ -503,7 +511,11 @@ export async function sendTrialEndingText(ctx: AppContext, accountId: string, tr
   if (trialEnd && a.trial_ends_at && Math.abs(a.trial_ends_at.getTime() - trialEnd.getTime()) > HOUR) return;
   // Already cancelled in Stripe's portal, to end with the trial: there is no charge to warn about.
   if (a.subscription_ends_at && trialEnd && a.subscription_ends_at.getTime() <= trialEnd.getTime() + HOUR) return;
-  if (a.status === "pending" && LIVE.has(a.billing_status)) return sendUnfinishedTrialEmail(ctx, a, trialEnd);
+  if (a.status === "pending" && LIVE.has(a.billing_status)) {
+    // Unfinished trials are cancelled, not charged: their reminder is one of the billing notices, which go by our own dates.
+    if (cancelsUnfinished(ctx)) return;
+    return sendUnfinishedTrialEmail(ctx, a, trialEnd);
+  }
   if (a.status !== "active" || !a.sms_opt_in_at) return;
   const replies = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM review_drafts WHERE account_id = $1 AND status = 'posted'`, [a.id]);
   const photos = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM photos WHERE account_id = $1 AND status = 'posted'`, [a.id]);
@@ -526,7 +538,7 @@ export async function sendTrialEndingText(ctx: AppContext, accountId: string, tr
 }
 
 /**
- * The day-12 notice for someone who added a card but never finished setting up. They haven't agreed to
+ * With UNFINISHED_SETUP=charge: the day-12 notice for someone who added a card but never finished setting up. They haven't agreed to
  * texts, so it goes by email. If the email provider is down the job fails and runs again, so the notice
  * can arrive twice in a bad hour but is never lost.
  */

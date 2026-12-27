@@ -520,6 +520,44 @@ CREATE INDEX jobs_ticks ON jobs (finished_at) WHERE type = 'scheduler.tick';
 `,
   },
   {
+    id: "015_rules",
+    sql: `
+-- Setup never finished: cancelled before the card was charged (UNFINISHED_SETUP=cancel).
+ALTER TABLE accounts ADD COLUMN setup_cancelled_at timestamptz;
+ALTER TABLE accounts ADD COLUMN setup_charge_at timestamptz;    -- the charge it was cancelled for, or one whose date passed while setup was unfinished
+ALTER TABLE accounts ADD COLUMN setup_charged_cents int;        -- taken by Stripe before we cancelled: a person refunds it
+CREATE INDEX accounts_pending ON accounts (created_at) WHERE status = 'pending';
+
+-- A notice to customers about a change to the price or the terms, written by an operator.
+CREATE TABLE announcements (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  created_at timestamptz NOT NULL,
+  created_by text NOT NULL,
+  subject text NOT NULL,
+  body text NOT NULL,
+  audience text NOT NULL,         -- all | pilot | calls
+  effective_on date NOT NULL,     -- the day the change starts
+  tested_at timestamptz,          -- this wording went to an operator. Cleared by any edit
+  sent_at timestamptz,            -- confirmed. From here on the words can't change
+  sent_by text
+);
+-- Who got it, when and at which address. No foreign key to accounts: the record outlives them.
+CREATE TABLE announcement_sends (
+  announcement_id uuid NOT NULL REFERENCES announcements(id),
+  account_id uuid NOT NULL,
+  email text,
+  status text NOT NULL,           -- queued | sending | sent | bounced | failed | left
+  round int NOT NULL DEFAULT 1,   -- goes up when an operator tries again
+  queued_at timestamptz NOT NULL,
+  sent_at timestamptz,
+  error text,
+  PRIMARY KEY (announcement_id, account_id)
+);
+CREATE INDEX announcement_sends_account ON announcement_sends (account_id);
+CREATE INDEX messages_refund_asks ON messages (created_at) WHERE kind = 'refund_request';
+`,
+  },
+  {
     id: "016_infra",
     sql: `
 -- Every attempt at a copy of the database kept outside the host. Finished and without an error means it was read back and checked.

@@ -199,9 +199,9 @@ describe("terms and privacy", () => {
 
   it("state the trial, renewal, refunds, providers and retention as they are, with no drafting notes", async () => {
     const { terms, privacy, questions } = await pages({});
-    for (const s of ["In effect from December 26, 2026.", "Your plan renews automatically at the end of each month or year", "again 7 days before it ends", "we email you 35 days and 10 days before each renewal", "you have 14 days to restart it", "nothing is refunded automatically", "Read each draft before you answer YES", "we'll email you before the change takes effect"]) expect(terms, s).toContain(s);
+    for (const s of ["In effect from December 26, 2026.", "Your plan renews automatically at the end of each month or year", "again 7 days before it ends", "we email you 35 days and 10 days before each renewal", "you have 14 days to restart it", "within 30 days of your first payment and we'll refund that payment in full, whether it was for a month or a year", "Read each draft before you answer YES", "we'll email you at least 30 days before the change takes effect", "We answer within one business day."]) expect(terms, s).toContain(s);
     for (const s of ["No mobile information will be sold or shared with third parties for promotional or marketing purposes.", "exclude text messaging originator opt-in data and consent", "Telnyx: text messages.", "Postmark", "Stripe", "Anthropic", "Render", "for 5 years, as proof", "download a copy of your data and change your name, email or mobile number", "do-not-track"]) expect(privacy, s).toContain(s);
-    expect(questions).toContain("nothing is refunded automatically");
+    expect(questions).toContain("within 30 days of your first payment and we'll refund that payment in full");
     for (const p of [terms, privacy]) {
       expect(p).not.toMatch(/lawyer|draft for|attorney|not legal advice/i);
       expect(p).not.toMatch(/Deepgram|Missed calls/); // not on sale here
@@ -211,7 +211,7 @@ describe("terms and privacy", () => {
   it("cover callers when Calls is on, and carry the company and refund policy that are set", async () => {
     const { terms, privacy } = await pages({ CALLS_TIER_ENABLED: "true", COMPANY_NAME: "Example Co LLC", COMPANY_POSTAL_ADDRESS: "1 Main St, Austin, TX 78701", REFUND_POLICY_TEXT: "Ask within 30 days and we refund your last payment.", LEGAL_EFFECTIVE_DATE: "2027-02-01", BILLING_AUTOMATIC_TAX: "true" });
     expect(terms).toContain("Ask within 30 days and we refund your last payment.");
-    expect(terms).not.toContain("nothing is refunded automatically");
+    expect(terms).not.toContain("within 30 days of your first payment");
     expect(terms).toContain("In effect from February 1, 2027.");
     expect(terms).toContain("Sales tax is added where it applies.");
     for (const p of [terms, privacy]) expect(p).toContain("Example Co LLC, 1 Main St, Austin, TX 78701.");

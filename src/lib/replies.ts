@@ -61,6 +61,26 @@ export function mentionsOptOut(text: string): boolean {
   return !isTapback(text) && OPT_OUT.test(plain(text));
 }
 
+/**
+ * The owner asking us for their money back: "refund", "I want my money back", "can I get a refund". It must never be
+ * read as their reply to a review, and an owner's reply about a refund must never be read as this. So either the whole
+ * text is the request, or it opens with one that only a customer of ours would write.
+ */
+export function isRefundRequest(text: string): boolean {
+  if (isTapback(text)) return false;
+  const t = text.trim().replace(/[\u2018\u2019']/g, "").toLowerCase().replace(/[^a-z\s]/g, " ").replace(/\s+/g, " ").trim();
+  if (!REFUND.test(t)) return false;
+  // "I can get you a refund", "we refunded you", "call us for your money back": the owner talking to a customer.
+  if (/\b(?:refund(?:ed|ing)? you|you (?:a |the |your )(?:full |partial )?(?:refund|money)|your (?:refund|money))\b/.test(t)) return false;
+  if (t.split(" ").every((w) => REFUND_WORDS.has(w))) return true;
+  return /^(?:(?:hi|hey|hello|ok|okay|please|pls) )*(?:refund (?:me|my)|(?:can|could|will|would) you (?:please )?refund (?:me|my)|(?:i|id|we) (?:just )?(?:want|need|would like|like|demand|am requesting|request) (?:a |an |my |our |the )?(?:full )?(?:refund|money back)|(?:can|could|may|how (?:do|can)) (?:i|we) (?:please )?(?:get|have) (?:a |my |our |the )?(?:full )?(?:refund|money back)|give me (?:a |my )?(?:full )?(?:refund|money))\b/.test(t);
+}
+
+const REFUND = /\brefunds?\b|\brefunded\b|\bmoney back\b|\breimburse(?:d|ment)?\b/;
+const REFUND_WORDS = new Set(
+  "refund refunds refunded money back reimburse reimbursed reimbursement i id im want wanted wanna need would like to get getting have a an my the this that for on of me full please pls plz thanks thank you can could how do does is it possible and cancel subscription plan payment charge charged card month months year years last first now asap today hi hey hello ok okay give request requesting policy app service pilot profile".split(" "),
+);
+
 const STOP_FILLER = new Set(["please", "pls", "plz", "now", "it", "all", "this", "that", "these", "texts", "texting", "messages", "me", "thanks", "thank", "you", "already"]);
 const OPT_OUT_WORDS = new Set(
   "stop sending messaging unsubscribe opt out i d m id im want wanna would like to need can could will u just ok okay hi hey hello us my number from the your list any more anymore anything everything message text sms immediately today".split(" "),

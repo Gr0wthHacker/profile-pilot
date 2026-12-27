@@ -33,7 +33,7 @@ async function signedIn(t: TestEnv, accountId: string) {
 
 describe("1. a card on file with setup unfinished", () => {
   it("gets the trial-ending notice by email, once, two days before the charge", async () => {
-    const t = await createTestEnv();
+    const t = await createTestEnv({ UNFINISHED_SETUP: "charge" });
     const { trialEnd } = await cardButNoSetup(t);
     t.clock.set(new Date(trialEnd.getTime() - 3 * DAY));
     for (const eventId of ["w1", "w2"]) await handleBillingEvent(t.ctx, { type: "trial_will_end", customerId: "cus_1", trialEnd, eventId });

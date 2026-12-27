@@ -65,6 +65,12 @@ export type Account = {
   link_mentioned_at: Date | null;
   operator_hold_at: Date | null;
   first_paid_at: Date | null;
+  /** We cancelled because setup was never finished. */
+  setup_cancelled_at: Date | null;
+  /** The charge that was cancelled for, or one whose date passed while setup was unfinished. */
+  setup_charge_at: Date | null;
+  /** What Stripe took before we got to cancel. A person refunds it. */
+  setup_charged_cents: number | null;
 };
 
 export class ValidationError extends Error {}

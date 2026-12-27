@@ -2,9 +2,10 @@ import type { InboundSms } from "../adapters/types.js";
 import { type AppContext, inTx } from "../context.js";
 import { normalizeUsPhone } from "../lib/phone.js";
 import { mentionsHours } from "../lib/hours-parse.js";
-import { catchUpWord, isLooseYes, isNo, isSkip, isStopPhrase, isTapback, isYes, mentionsOptOut } from "../lib/replies.js";
+import { catchUpWord, isLooseYes, isNo, isRefundRequest, isSkip, isStopPhrase, isTapback, isYes, mentionsOptOut } from "../lib/replies.js";
 import { DAY, localParts, shortDate } from "../lib/time.js";
 import { catchUpTrialReminder } from "./billing.js";
+import { alertOnce } from "./alerting.js";
 import { completeMobileChange, declineMobileChange, pendingMobileChange } from "./details.js";
 import { type Account, findByMobile, isServiceable, recordConsent } from "./accounts.js";
 import { logInbound, newestTextIfNotAQuestion, OPT_OUT_CHECK, sendHeldQuestion, sendToOwner } from "./messaging.js";
@@ -45,6 +46,7 @@ export type InboundOutcome =
   | "decision"
   | "link"
   | "hours"
+  | "refund"
   | "other";
 
 export async function handleInboundSms(ctx: AppContext, sms: InboundSms): Promise<InboundOutcome> {
@@ -134,7 +136,15 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
   }
   if (account.sms_opted_out_at) {
     if (RESUBSCRIBE_WORDS.has(keyword) && (await handleStart(ctx, account, messageId))) return "start";
+    // They left and want their money back: no text may go out, but someone here still has to answer.
+    if (!sms.media.length && isRefundRequest(text)) await handleRefundRequest(ctx, account, messageId);
     return "ignored_opted_out";
+  }
+
+  // Before anything that could take it for a caption or their reply to a review.
+  if (!sms.media.length && isRefundRequest(text)) {
+    await handleRefundRequest(ctx, account, messageId);
+    return "refund";
   }
 
   // Opted in and never opted out, as far as we know: the carrier is blocking our texts and our email said START
@@ -236,6 +246,28 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
     });
   }
   return "other";
+}
+
+/**
+ * "I want my money back": a person decides and refunds in Stripe (RUNBOOK.md). The owner hears how it goes on, in one
+ * text, and whatever was waiting on them still is.
+ */
+async function handleRefundRequest(ctx: AppContext, account: Account, messageId: string | null): Promise<void> {
+  if (messageId) await ctx.db.query(`UPDATE messages SET kind = 'refund_request' WHERE id = $1`, [messageId]);
+  const c = ctx.config;
+  const unpaid = account.billing_status === "none" || (account.billing_status === "trialing" && account.first_paid_at === null);
+  if (!account.sms_opted_out_at && !(await hitRateLimit(ctx, `refund_ask:${account.id}`, 3, DAY))) {
+    await sendToOwner(ctx, account, {
+      kind: "info",
+      body: unpaid
+        ? `Profile Pilot: you haven't been charged, so there's nothing to refund. To leave before you are, reply CANCEL. Charged anyway? Write to ${c.SUPPORT_EMAIL}`
+        : `Profile Pilot: we got your refund request and will email you. Our refund rule: ${c.PUBLIC_BASE_URL}/terms#refunds To end your plan too, reply CANCEL.`,
+    });
+  }
+  await alertOnce(ctx, `refund_ask:${account.id}`, DAY, {
+    title: "an owner asked for a refund by text",
+    detail: { accountId: account.id, plan: account.plan, billing: account.billing_status, every: account.billing_interval, firstCharge: (account.trial_ends_at ?? account.subscription_started_at)?.toISOString() ?? "unknown" },
+  });
 }
 
 /** START from a phone the carrier had blocked: say texts work again, and ask again about a draft whose text never arrived. */

@@ -1,11 +1,12 @@
 import { carrierGroup, forwardingOff } from "../calls/forwarding.js";
 import { displayPhone, HOLD_AFTER_CLOSE_DAYS, holdNumber, purgeRecordings, releaseExpiredHolds } from "../calls/service.js";
 import type { AppContext } from "../context.js";
-import { DAY } from "../lib/time.js";
+import { DAY, HOUR } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
-import { deleteUnfinishedSignups, firstName, getAccount, requireAccount } from "./accounts.js";
+import { type Account, deleteUnfinishedSignups, firstName, getAccount, requireAccount } from "./accounts.js";
+import { alertOnce } from "./alerting.js";
 import { sendToOwner } from "./messaging.js";
-import { recordTrialUse } from "./trials.js";
+import { forgetTrialUse, recordTrialUse, trialUsedBefore } from "./trials.js";
 
 /**
  * Leaving and data retention.
@@ -87,7 +88,8 @@ export async function offboard(ctx: AppContext, accountId: string): Promise<void
   if (a.stripe_subscription_id && !["canceled", "incomplete_expired"].includes(a.billing_status)) {
     try {
       await ctx.adapters.billing.cancelSubscription(a.stripe_subscription_id);
-      await ctx.db.query(`UPDATE accounts SET billing_status = 'canceled' WHERE id = $1 AND stripe_subscription_id = $2`, [a.id, a.stripe_subscription_id]);
+      const charged = a.setup_cancelled_at ? await lateCharge(ctx, a) : null;
+      await ctx.db.query(`UPDATE accounts SET billing_status = 'canceled', setup_charged_cents = COALESCE($3, setup_charged_cents) WHERE id = $1 AND stripe_subscription_id = $2`, [a.id, a.stripe_subscription_id, charged]);
     } catch (e) {
       stripeError = e;
     }
@@ -140,9 +142,12 @@ export async function offboard(ctx: AppContext, accountId: string): Promise<void
   for (const p of photos.rows) await ctx.adapters.storage.delete(p.storage_key);
 
   const now = ctx.clock.now();
+  // Someone who never finished setup got no service, so a trial they come back for is their first. Unless they had one before this account.
+  const trialStillTheirs = a.sms_opt_in_at === null && !(await trialUsedBefore(ctx, a));
   await ctx.db.tx(async (t) => {
     // Remember (as keyed hashes) that this person and profile had their trial, before the values are cleared.
-    if (a.stripe_subscription_id || a.billing_status !== "none") await recordTrialUse(ctx, a, t);
+    if (trialStillTheirs) await forgetTrialUse(a.id, t);
+    else if (a.stripe_subscription_id || a.billing_status !== "none") await recordTrialUse(ctx, a, t);
     await t.query(`DELETE FROM api_content WHERE account_id = $1`, [accountId]);
     await t.query(`DELETE FROM hours_requests WHERE account_id = $1`, [accountId]);
     await t.query(`UPDATE photos SET storage_deleted_at = $2, storage_key = NULL, source_url = NULL, owner_text = NULL, caption = NULL WHERE account_id = $1`, [accountId, now]);
@@ -153,6 +158,7 @@ export async function offboard(ctx: AppContext, accountId: string): Promise<void
        WHERE account_id = $1`,
       [accountId],
     );
+    await t.query(`UPDATE announcement_sends SET status = 'left' WHERE account_id = $1 AND status IN ('queued', 'sending')`, [accountId]);
     await t.query(`DELETE FROM jobs WHERE status = 'queued' AND payload->>'accountId' = $1 AND type <> 'message.deliver'`, [accountId]);
     // Kept: the STOP confirmation, and the turn-off-forwarding notice (only our number and a dial code), which still has to go out.
     await t.query(`UPDATE messages SET body = '[removed: account closed]', email_text = NULL, redacted_at = $2 WHERE account_id = $1 AND redacted_at IS NULL AND kind NOT IN ('stop_confirm', 'calls_released')`, [
@@ -173,10 +179,46 @@ export async function offboard(ctx: AppContext, accountId: string): Promise<void
   // Kept for CONSENT_RETENTION_YEARS: the account row (owner's own name, mobile, email) and consent records, which prove opt-in/opt-out history.
 }
 
+/**
+ * We cancelled an unfinished setup: did Stripe take the money first? Only when we were late by more than an hour.
+ * A person refunds it, and the owner is told so in the email that says the account is closed.
+ */
+async function lateCharge(ctx: AppContext, a: Account): Promise<number | null> {
+  const paid = (await ctx.adapters.billing.subscriptionNow(a.stripe_subscription_id!))?.lastPayment;
+  // An earlier payment is one they agreed to: a plan started without a trial, charged that day.
+  if (!paid || !a.setup_charge_at || paid.at.getTime() < a.setup_charge_at.getTime() - HOUR) return null;
+  await alertOnce(ctx, `setup_charged:${a.id}`, DAY, {
+    title: "someone who never finished setup was charged: refund them",
+    detail: { accountId: a.id, customerId: a.stripe_customer_id, subscriptionId: a.stripe_subscription_id, amount: `$${(paid.cents / 100).toFixed(2)}`, chargedAt: paid.at.toISOString() },
+  });
+  return paid.cents;
+}
+
+/** We closed it because setup was never finished: what happened to their money, and how to start again. */
+async function sendSetupCancelledEmail(ctx: AppContext, a: Account): Promise<void> {
+  const c = ctx.config;
+  const trial = a.trial_ends_at !== null;
+  const again = trial && c.TRIAL_DAYS >= 1 && !(await trialUsedBefore(ctx, a));
+  const money = a.setup_charged_cents
+    ? `Your card was charged $${(a.setup_charged_cents / 100).toFixed(2)} before we got to it. We're sorry. We're refunding all of it, and your bank can take 5 to 10 business days to show it. You won't be charged again.`
+    : trial
+      ? "You haven't been charged."
+      : "You won't be charged again.";
+  await ctx.adapters.email.send({
+    to: a.email,
+    subject: `Profile Pilot: your ${trial ? "free trial" : "subscription"} is cancelled`,
+    text:
+      `Hi ${firstName(a.owner_name)},\n\nSetup wasn't finished, so we've cancelled your ${trial ? "free trial" : "subscription"} and closed your account. ${money}\n\n` +
+      `Want to start again? Sign up at ${c.PUBLIC_BASE_URL}/start any time with the same mobile number.${again ? ` You still get your ${c.TRIAL_DAYS} free days.` : ""}${c.SIGNUP_INVITE_CODE ? " You'll need your invite code." : ""}\n\n` +
+      `We've removed our access to your Google profile and deleted anything we stored from it. We keep your name, mobile number, email and the record of what you agreed to for ${c.CONSENT_RETENTION_YEARS} years.\n\nQuestions? Write to ${c.SUPPORT_EMAIL}.\n\nProfile Pilot`,
+  });
+}
+
 /** Written confirmation that the account is closed. */
 export async function sendClosedEmail(ctx: AppContext, accountId: string): Promise<void> {
   const a = await requireAccount(ctx, accountId);
   if (a.status !== "deleted" || !a.email) return;
+  if (a.setup_cancelled_at) return sendSetupCancelledEmail(ctx, a);
   const paid = a.billing_status !== "none";
   await ctx.adapters.email.send({
     to: a.email,
@@ -315,6 +357,7 @@ async function purgeOldIdentities(ctx: AppContext): Promise<void> {
     );
     const ids = r.rows.map((x) => x.id);
     if (ids.length) {
+      await t.query(`UPDATE announcement_sends SET email = NULL WHERE account_id = ANY($1::uuid[])`, [ids]);
       await t.query(`UPDATE consent_records SET phone = NULL, source = NULL WHERE account_id = ANY($1::uuid[])`, [ids]);
       await t.query(`UPDATE messages SET to_mobile = NULL WHERE account_id = ANY($1::uuid[]) AND to_mobile IS NOT NULL`, [ids]);
     }

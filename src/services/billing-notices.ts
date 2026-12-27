@@ -7,6 +7,7 @@ import { type Account, firstName, getAccount } from "./accounts.js";
 import { priceLabel } from "./billing.js";
 import { emailIsDead, recordAddressEvent } from "./delivery.js";
 import { sendToOwner } from "./messaging.js";
+import { CANCEL_LEAD_MS, cancelsUnfinished, finishBy } from "./unfinished.js";
 
 /**
  * Emails about money that has to be announced before (or right after) it moves.
@@ -17,13 +18,21 @@ import { sendToOwner } from "./messaging.js";
  *   15 to 45 and 5 to 30 days; these two dates fall inside all of them.
  * - year: once a year for a plan paid monthly, before it has run another twelve months.
  *
+ * - finish7 and finish2: setup isn't finished, so instead of a charge the next date brings a cancellation (UNFINISHED_SETUP=cancel,
+ *   services/unfinished.ts). finish2 goes two days before. Someone in a trial gets the first of the two as their trial7, with the
+ *   charge in it as well, because it becomes true the moment they finish. No renewal is announced to anyone unfinished.
+ *
  * They go to everyone with a running subscription, whether or not setup is finished and whether or not they take
  * texts. (After a STOP the account is closing and the subscription ends with it, unless they restarted on the web.) A row in billing_notices means a notice went; its key names the subscription or the charge date, so a
  * trial that is extended gets a new notice and nothing is ever said twice.
  */
-export type NoticeKind = "started" | "trial7" | "renew35" | "renew10" | "year";
+export type NoticeKind = "started" | "trial7" | "renew35" | "renew10" | "year" | "finish7" | "finish2";
 
 export type DueNotice = { account_id: string; kind: NoticeKind; key: string; charge_at: Date };
+
+/** The last word before an unfinished setup is cancelled. Not in a trial so short that it would follow the first email within a day. */
+const FINISH_NOTICE_MS = 2 * DAY + HOUR;
+const FINISH_NOTICE_MIN_DAYS = 3;
 
 /** How long after a subscription starts its "has started" email may still go (an outage, or a late webhook). */
 const STARTED_WINDOW_DAYS = 3;
@@ -42,6 +51,7 @@ export async function dueNotices(ctx: AppContext, accountId: string | null = nul
   const r = await ctx.db.query<DueNotice>(
     `WITH a AS (
        SELECT id, stripe_subscription_id AS sub, billing_status, billing_interval, trial_ends_at, current_period_ends_at, subscription_ends_at, subscription_started_at AS started,
+              status = 'pending' AND $10::boolean AS unfinished, -- cancelled, not charged, unless they finish
               email_failed_address IS NOT DISTINCT FROM lower(email) AS by_text,
               -- the next twelve-month mark at least 15 days away
               ((subscription_started_at AT TIME ZONE 'UTC') + make_interval(years => 1 + GREATEST(0, extract(year FROM age($6::timestamptz AT TIME ZONE 'UTC', subscription_started_at AT TIME ZONE 'UTC'))::int))) AT TIME ZONE 'UTC' AS mark
@@ -55,20 +65,29 @@ export async function dueNotices(ctx: AppContext, accountId: string | null = nul
        UNION ALL
        SELECT id, 'trial7', 'trial7:' || to_char(trial_ends_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), trial_ends_at, subscription_ends_at
          FROM a WHERE billing_status = 'trialing' AND trial_ends_at > $1 AND trial_ends_at <= $4 AND trial_ends_at - COALESCE(started, trial_ends_at - interval '14 days') >= make_interval(days => $9)
+          AND (NOT unfinished OR trial_ends_at > $11)
+       UNION ALL
+       SELECT id, 'finish7', 'finish7:' || to_char(current_period_ends_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), current_period_ends_at, subscription_ends_at
+         FROM a WHERE unfinished AND billing_status = 'active' AND current_period_ends_at > $11 AND current_period_ends_at <= $4
+       UNION ALL
+       SELECT id, 'finish2', 'finish2:' || to_char(next_charge AT TIME ZONE 'UTC', 'YYYY-MM-DD'), next_charge, subscription_ends_at
+         FROM (SELECT a.*, CASE WHEN billing_status = 'trialing' THEN trial_ends_at ELSE current_period_ends_at END AS next_charge FROM a WHERE unfinished) u
+         WHERE next_charge > $11 AND next_charge <= $12 AND next_charge - COALESCE(started, next_charge - interval '14 days') >= make_interval(days => $13)
        UNION ALL
        SELECT id, CASE WHEN current_period_ends_at <= $5 THEN 'renew10' ELSE 'renew35' END,
               CASE WHEN current_period_ends_at <= $5 THEN 'renew10:' ELSE 'renew35:' END || to_char(current_period_ends_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), current_period_ends_at, subscription_ends_at
-         FROM a WHERE billing_status = 'active' AND billing_interval = 'year' AND current_period_ends_at > $1
+         FROM a WHERE billing_status = 'active' AND NOT unfinished AND billing_interval = 'year' AND current_period_ends_at > $1
           AND (current_period_ends_at <= $5 OR (current_period_ends_at > $6 AND current_period_ends_at <= $7))
        UNION ALL
        SELECT id, 'year', 'year:' || to_char(mark AT TIME ZONE 'UTC', 'YYYY-MM-DD'), mark, subscription_ends_at
-         FROM a WHERE billing_status = 'active' AND billing_interval = 'month' AND started IS NOT NULL AND mark <= $7
+         FROM a WHERE billing_status = 'active' AND NOT unfinished AND billing_interval = 'month' AND started IS NOT NULL AND mark <= $7
      )
      SELECT id AS account_id, kind, key, charge_at FROM due
      WHERE (subscription_ends_at IS NULL OR subscription_ends_at > charge_at + $8 * interval '1 hour')
        AND NOT EXISTS (SELECT 1 FROM billing_notices n WHERE n.account_id = due.id AND n.key = due.key)
      ORDER BY charge_at, id`,
-    [now, accountId, at(-STARTED_WINDOW_DAYS), new Date(now.getTime() + TRIAL_NOTICE_MS), at(10), at(15), at(35), 1, TRIAL_NOTICE_MIN_TRIAL_DAYS],
+    [now, accountId, at(-STARTED_WINDOW_DAYS), new Date(now.getTime() + TRIAL_NOTICE_MS), at(10), at(15), at(35), 1, TRIAL_NOTICE_MIN_TRIAL_DAYS,
+      cancelsUnfinished(ctx), new Date(now.getTime() + CANCEL_LEAD_MS), new Date(now.getTime() + FINISH_NOTICE_MS), FINISH_NOTICE_MIN_DAYS],
   );
   return r.rows;
 }
@@ -90,7 +109,7 @@ export async function sendBillingNotice(ctx: AppContext, accountId: string, key:
   const n = (await dueNotices(ctx, accountId)).find((x) => x.key === key);
   const a = n && (await getAccount(ctx, accountId));
   if (!n || !a) return;
-  if (emailIsDead(a)) return textNotice(ctx, a, n);
+  if (emailIsDead(a)) return textNotice(ctx, a, n); // never an unfinished setup: nobody has agreed to texts yet
   // The row goes in once the email is accepted. A worker stopped in between sends it a second time, which is better
   // than never: these announce a charge. One account's jobs never run side by side, so nothing else sends it twice.
   try {
@@ -136,6 +155,21 @@ export function noticeEmail(ctx: AppContext, a: Account, n: Pick<DueNotice, "kin
   const google = `Google Business Profile itself is free from Google. What you pay is for Profile Pilot's own service. Google's notice about working with companies like ours: https://support.google.com/business/answer/7163406`;
   const wrap = (body: string) => `Hi ${firstName(a.owner_name)},\n\n${body}\n\nQuestions? Write to ${support}.\n\nProfile Pilot`;
 
+  // Setup unfinished: that date brings a cancellation instead of the charge, until the moment they finish.
+  const unfinished = a.status === "pending" && cancelsUnfinished(ctx);
+  const plan = a.billing_status === "trialing" ? "trial" : "subscription";
+  const by = unfinished ? finishBy(n.charge_at, a.timezone, ctx.clock.now()) : null;
+  const orCancelled = by ? `Finish by ${by}. If you don't, we'll cancel your ${plan} and you won't be charged${plan === "trial" ? "" : " again"}.` : "";
+
+  const finishEmail = () => ({
+    subject: `Profile Pilot: finish setting up${by ? ` by ${by}` : ""}, or we'll cancel your ${plan}`,
+    text: wrap(
+      `You haven't finished setting up Profile Pilot, so it isn't doing anything for you yet. Pick it up at ${base}/onboarding. ${signIn}\n\n${orCancelled}\n\n` +
+        `If you do finish, ${plan === "trial" ? `your free trial ends on ${on}. That day` : `your plan carries on. On ${on}`} your card is charged ${amount} for ${name}, and then ${amount} ${every} until you cancel.\n\n` +
+        `Don't want it? There's nothing to do. To cancel now, ${cancel}.`,
+    ),
+  });
+
   switch (n.kind) {
     case "started":
       return a.billing_status === "trialing"
@@ -143,7 +177,8 @@ export function noticeEmail(ctx: AppContext, a: Account, n: Pick<DueNotice, "kin
             subject: "Profile Pilot: your free trial has started",
             text: wrap(
               `Your free trial of Profile Pilot has started. You haven't been charged anything.\n\n` +
-                `Plan: ${name}, ${label}\nFirst charge: ${amount} on ${on}\nAfter that: ${amount} ${every}, until you cancel\n\n` +
+                `Plan: ${name}, ${label}\nFirst charge: ${amount} on ${on}${by ? ", if you've finished setting up" : ""}\nAfter that: ${amount} ${every}, until you cancel\n\n` +
+                `${by ? `Haven't finished setting up yet? Pick it up at ${base}/onboarding. ${orCancelled}\n\n` : ""}` +
                 `To cancel, ${cancel}. Cancel before ${on} and you pay nothing. ${signIn}\n\n${google}`,
             ),
           }
@@ -152,10 +187,15 @@ export function noticeEmail(ctx: AppContext, a: Account, n: Pick<DueNotice, "kin
             text: wrap(
               `Your Profile Pilot subscription has started.\n\n` +
                 `Plan: ${name}, ${label}\nCharged on ${on}: ${amount}\nAfter that: ${amount} ${every}, until you cancel${a.current_period_ends_at && a.current_period_ends_at > n.charge_at ? `\nNext charge: ${day(a.current_period_ends_at)}` : ""}\n\n` +
+                `${unfinished ? `Haven't finished setting up yet? Pick it up at ${base}/onboarding. If setup still isn't finished shortly before your next payment, we'll cancel your subscription and you won't be charged again.\n\n` : ""}` +
                 `To cancel, ${cancel}. ${signIn}\n\n${google}`,
             ),
           };
+    case "finish7":
+    case "finish2":
+      return finishEmail();
     case "trial7":
+      if (by) return finishEmail();
       return {
         subject: `Profile Pilot: your free trial ends on ${on}`,
         text: wrap(

@@ -34,7 +34,8 @@ describe("trial emails", () => {
     expect(notices(t)[0]).toMatchObject({ to: "maria@example.com", subject: "Profile Pilot: your free trial has started" });
     expect(notices(t)[0]!.text).toBe(
       "Hi Maria,\n\nYour free trial of Profile Pilot has started. You haven't been charged anything.\n\n" +
-        "Plan: Pilot, $24 a month\nFirst charge: $24 on December 16, 2026\nAfter that: $24 every month, until you cancel\n\n" +
+        "Plan: Pilot, $24 a month\nFirst charge: $24 on December 16, 2026, if you've finished setting up\nAfter that: $24 every month, until you cancel\n\n" +
+        "Haven't finished setting up yet? Pick it up at https://pilot.test/onboarding. Finish by December 15, 2026. If you don't, we'll cancel your trial and you won't be charged.\n\n" +
         "To cancel, open https://pilot.test/account/cancel. Cancel before December 16, 2026 and you pay nothing. If you're signed out, we'll email you a sign-in link first.\n\n" +
         "Google Business Profile itself is free from Google. What you pay is for Profile Pilot's own service. Google's notice about working with companies like ours: https://support.google.com/business/answer/7163406\n\n" +
         "Questions? Write to help@example.com.\n\nProfile Pilot",
@@ -66,7 +67,7 @@ describe("trial emails", () => {
   });
 
   it("writes seven days before the first charge, whether or not setup is finished", async () => {
-    const t = await createTestEnv();
+    const t = await createTestEnv({ UNFINISHED_SETUP: "charge" }); // the other setting is in rules-unfinished.test.ts
     const a = await payer(t);
     await subscription(t, a.id);
     await tick(t);
@@ -168,7 +169,7 @@ describe("trial emails", () => {
 
 describe("renewal emails", () => {
   it("yearly: 35 and 10 days before each renewal", async () => {
-    const t = await createTestEnv();
+    const t = await createTestEnv({ UNFINISHED_SETUP: "charge" }); // the payer here never sets up
     const a = await payer(t);
     const start = t.clock.now();
     const renews = at(t, 100);
@@ -190,7 +191,7 @@ describe("renewal emails", () => {
   });
 
   it("monthly: once, in the 35 days before each twelve-month mark", async () => {
-    const t = await createTestEnv();
+    const t = await createTestEnv({ UNFINISHED_SETUP: "charge" });
     const a = await payer(t);
     const startedAt = new Date("2025-02-10T15:00:00Z");
     await subscription(t, a.id, { status: "active", trialEnd: null, startedAt, periodEnd: at(t, 8) });

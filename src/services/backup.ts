@@ -70,6 +70,8 @@ export const CHANGED: Record<string, { set?: Record<string, string>; where?: str
     set: { draft_text: `''`, final_text: "NULL", pending_edit: "NULL", star_rating: "NULL", reply_state_reason: "NULL" },
   },
   photos: { set: { source_url: "NULL", status: `CASE WHEN status = 'received' THEN 'failed' ELSE status END`, error: `CASE WHEN status = 'received' THEN '${NOT_SENT}' ELSE error END` } },
+  // A notice that was still on its way shows as failed, so the operator can send it from /ops/notices. That asks the email service first whether it went.
+  announcement_sends: { set: { status: `CASE WHEN status IN ('queued', 'sending') THEN 'failed' ELSE status END`, error: `CASE WHEN status IN ('queued', 'sending') THEN '${NOT_SENT}' ELSE error END` } },
   hours_requests: { where: `status NOT IN ('checking', 'awaiting', 'approved', 'posting')` },
   calls: { set: { caller_name: "NULL", job: "NULL", summary: "NULL", status: "'processed'" } },
   call_recordings: { set: { transcript: "NULL", provider_url: "NULL" } },
@@ -77,7 +79,7 @@ export const CHANGED: Record<string, { set?: Record<string, string>; where?: str
   jobs: { where: `status = 'queued' AND type IN ('onboarding.day3', 'billing.trial_ending', 'billing.ended_notice')`, set: { last_error: "NULL" } },
 };
 
-export const COPIED_WHOLE: ReadonlySet<string> = new Set(["consent_records", "weekly_summaries", "stripe_events", "trials_used", "billing_disputes", "voice_numbers", "billing_notices", "operator_audit"]);
+export const COPIED_WHOLE: ReadonlySet<string> = new Set(["consent_records", "weekly_summaries", "stripe_events", "trials_used", "billing_disputes", "voice_numbers", "billing_notices", "announcements", "operator_audit"]);
 
 const ROWS_AT_ONCE = 50;
 const FORMAT = 1;
