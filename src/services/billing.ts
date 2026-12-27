@@ -303,7 +303,9 @@ export async function sendBillingEndedNotice(ctx: AppContext, p: { accountId: st
   const by = shortDate(localParts(a.offboard_at, a.timezone));
   const url = `${ctx.config.PUBLIC_BASE_URL}/history`;
   const why = p.paymentFailed ? "ended because the payment didn't go through" : "has ended";
-  const body = p.reminder
+  const body = a.disputed_at
+    ? `Your Profile Pilot subscription ended while a card payment is disputed. Your account closes on ${by} unless that's settled. Questions: ${ctx.config.SUPPORT_EMAIL}`
+    : p.reminder
     ? `Profile Pilot: your account closes on ${by} because your subscription ended. To keep it, restart at ${url}. To close it now, reply STOP.`
     : `Your Profile Pilot subscription ${why}, so review replies and posts are on hold. Restart by ${by} at ${url} to keep your account. After that we close it and delete its data.`;
   if (a.status === "active" && a.sms_opt_in_at) {

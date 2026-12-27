@@ -2,7 +2,9 @@ import Stripe from "stripe";
 import { describe, expect, it, vi } from "vitest";
 import { StripeBilling } from "../src/adapters/stripe.js";
 import type { BillingEvent } from "../src/adapters/types.js";
+import { hmac } from "../src/lib/crypto.js";
 import { DAY, HOUR } from "../src/lib/time.js";
+import { buildServer } from "../src/web/server.js";
 import { createAccount, requireAccount } from "../src/services/accounts.js";
 import { applyCheckoutReturn, handleBillingEvent, startCheckout, verifyPrices } from "../src/services/billing.js";
 import { purgeExpired, requestCancellation, sweepOffboarding } from "../src/services/offboarding.js";
@@ -75,6 +77,23 @@ describe("a subscription that lapses", () => {
     t.clock.advance(3 * DAY + HOUR);
     await drain(t.ctx);
     expect((await requireAccount(t.ctx, a.id)).status).toBe("deleted");
+  });
+
+  it("doesn't take a new payment while a dispute keeps the work on hold", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    await t.ctx.db.query(`UPDATE accounts SET disputed_at = $2 WHERE id = $1`, [a.id, t.clock.now()]);
+    await handleBillingEvent(t.ctx, { ...lapse, reason: "payment_disputed" } as BillingEvent);
+    await drain(t.ctx);
+    expect(lastText(t)).toContain("Questions: help@example.com");
+    expect(lastText(t)).not.toContain("Restart");
+    const app = await buildServer(t.ctx);
+    const value = `${a.id}.0.${Math.floor(t.clock.now().getTime() / 1000) + 3600}`;
+    const headers = { cookie: `__Host-pp_session=${value}.${hmac(t.ctx.sessionSecret, `session:${value}`)}` };
+    expect((await app.inject({ method: "GET", url: "/history", headers })).body).not.toContain("/onboarding/billing");
+    expect((await app.inject({ method: "GET", url: "/onboarding/billing", headers })).statusCode).toBe(409);
+    expect(t.mocks.billing.checkouts).toEqual([]);
+    await app.close();
   });
 
   it("an owner who never finished setup hears about it by email", async () => {

@@ -296,6 +296,7 @@ ${q.error ? html`<p class="error" role="alert">${q.error === "limit" ? "You've a
     if (!a) return reply.redirect("/");
     // One subscription per account: once checkout has completed, card changes go through the billing portal.
     if (!needsCheckout(a)) return reply.redirect("/onboarding");
+    if (a.disputed_at) return send(reply, errorPage(`A card payment on this account is disputed, so a new subscription can't start yet and nothing was charged. Please write to ${ctx.config.SUPPORT_EMAIL}.`), 409);
     const q = fields(req.query);
     const interval = q.interval === "year" ? "year" : "month";
     let url;
@@ -541,7 +542,8 @@ ${error ? html`<p class="error" role="alert">${error}</p>` : ""}
     } else if (a.sms_opted_out_at) {
       out.push(html`<div class="banner" role="status"><strong>Texts to your phone are off.</strong> Profile Pilot works by text, so nothing is posted until you text START to ${formatUsPhone(a.texting_line)}.</div>`);
     }
-    if (a.billing_ended_at && needsCheckout(a)) {
+    // While a dispute is open work stays on hold, so a restart would charge the card for nothing: the dispute banner says who to ask.
+    if (a.billing_ended_at && needsCheckout(a) && !a.disputed_at) {
       const by = a.offboard_at ? shortDate(localParts(a.offboard_at, a.timezone)) : null;
       out.push(
         html`<div class="banner" role="status"><strong>Your subscription has ended.</strong> Review replies and posts are on hold.${by ? ` Restart by ${by} to keep your account. After that we close it and delete its data.` : ""}<p><a class="btn" href="/onboarding/billing?plan=${a.plan}&interval=${a.billing_interval}">Restart for ${priceLabel(a.billing_interval, a.plan)}</a></p><p class="muted">Your card is charged today. There's no second free trial.</p></div>`,
