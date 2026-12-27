@@ -3,7 +3,7 @@ import { displayPhone, HOLD_AFTER_CLOSE_DAYS, holdNumber, purgeRecordings, relea
 import type { AppContext } from "../context.js";
 import { DAY } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
-import { deleteUnfinishedSignups, firstName, requireAccount } from "./accounts.js";
+import { deleteUnfinishedSignups, firstName, getAccount, requireAccount } from "./accounts.js";
 import { sendToOwner } from "./messaging.js";
 import { recordTrialUse } from "./trials.js";
 
@@ -74,8 +74,9 @@ export async function undoScheduledCancellation(ctx: AppContext, accountId: stri
 }
 
 export async function offboard(ctx: AppContext, accountId: string): Promise<void> {
-  const a = await requireAccount(ctx, accountId);
-  if (a.status === "deleted") return;
+  const a = await getAccount(ctx, accountId);
+  // Gone altogether: an unfinished sign-up that had texted STOP, removed when its number moved to a real account.
+  if (!a || a.status === "deleted") return;
   if (!a.offboard_at && a.status !== "cancelled") return; // undone by START
 
   // The money first: an outage at Google must not leave someone who cancelled with a live subscription.
@@ -160,7 +161,7 @@ export async function offboard(ctx: AppContext, accountId: string): Promise<void
       `UPDATE accounts SET status = 'deleted', deleted_at = $2, billing_status = CASE WHEN stripe_subscription_id IS NULL THEN billing_status ELSE 'canceled' END,
          google_refresh_token_enc = NULL, google_access_token_enc = NULL, google_token_expires_at = NULL,
          google_account_name = NULL, google_location_id = NULL, google_location_title = NULL, google_sub = NULL, google_email = NULL,
-         pending_mobile = NULL, pending_mobile_at = NULL, payment_action_url = NULL
+         pending_mobile = NULL, pending_mobile_at = NULL, pending_email = NULL, email_failed_address = NULL, payment_action_url = NULL
        WHERE id = $1`,
       [accountId, now],
     );
@@ -306,7 +307,7 @@ async function purgeOldIdentities(ctx: AppContext): Promise<void> {
   before.setUTCMonth(before.getUTCMonth() - Math.round(ctx.config.CONSENT_RETENTION_YEARS * 12));
   await ctx.db.tx(async (t) => {
     const r = await t.query<{ id: string }>(
-      `UPDATE accounts SET owner_name = '[removed]', business_name = NULL, mobile = '', email = '', stripe_customer_id = NULL, stripe_subscription_id = NULL, carrier = NULL, resume_nonce = NULL, identity_purged_at = $2
+      `UPDATE accounts SET owner_name = '[removed]', business_name = NULL, mobile = '', email = '', stripe_customer_id = NULL, stripe_subscription_id = NULL, carrier = NULL, resume_nonce = NULL, pending_email = NULL, email_failed_address = NULL, identity_purged_at = $2
        WHERE status = 'deleted' AND identity_purged_at IS NULL AND deleted_at < $1 RETURNING id`,
       [before, now],
     );

@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { requireAccount } from "../src/services/accounts.js";
+import { createAccount, releaseMobile, requireAccount } from "../src/services/accounts.js";
 import { handleBillingEvent } from "../src/services/billing.js";
-import { createActiveAccount, createTestEnv, drain } from "./helpers.js";
+import { DAY } from "../src/lib/time.js";
+import { purgeExpired, requestCancellation } from "../src/services/offboarding.js";
+import { createActiveAccount, createTestEnv, drain, ownerTexts } from "./helpers.js";
 import { plain, signIn } from "./review1-web.js";
 
 describe("while an account is being closed", () => {
@@ -22,5 +24,38 @@ describe("while an account is being closed", () => {
       if (!["/card", "/account"].includes(path)) expect(plain(res.body), path).toContain("Your account is closing");
     }
     expect(t.mocks.billing.checkouts).toEqual([]);
+  });
+});
+
+describe("what closing leaves behind", () => {
+  it("no address but the one kept with the consent records, and none at all once those are too old", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    await t.ctx.db.query(`UPDATE accounts SET pending_email = 'other@example.com', email_failed_address = email WHERE id = $1`, [a.id]);
+    await requestCancellation(t.ctx, a.id, "test");
+    await drain(t.ctx);
+    const row = async () => JSON.stringify((await t.ctx.db.query(`SELECT * FROM accounts WHERE id = $1`, [a.id])).rows[0]);
+    expect((await requireAccount(t.ctx, a.id)).status).toBe("deleted");
+    expect(await row()).not.toContain("other@example.com");
+    // An account closed by an earlier build still has it.
+    await t.ctx.db.query(`UPDATE accounts SET email_failed_address = email WHERE id = $1`, [a.id]);
+    t.clock.advance(6 * 366 * DAY);
+    await purgeExpired(t.ctx);
+    expect(await row()).not.toContain("example.com");
+    expect(await row()).not.toContain("5550142");
+  });
+
+  it("no job that fails for days and pages someone, when a stopped sign-up is removed", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    const number = "+12145550177";
+    await createAccount(t.ctx, { ownerName: "Al Smith", mobile: number, email: "al@example.com" });
+    await ownerTexts(t, "STOP", { from: number });
+    expect(await releaseMobile(t.ctx, number, a.id)).toBe(true);
+    for (let i = 0; i < 14; i++) {
+      t.clock.advance(DAY);
+      await drain(t.ctx);
+    }
+    expect(t.mocks.alerts.sent).toEqual([]);
   });
 });
