@@ -1,6 +1,7 @@
 import { FREE_NOTICE } from "../services/onboarding.js";
+import { MARK } from "./site/mark.js";
 
-/** Tiny server-rendered pages. The web app is only for setup, billing and history; everything else happens by text. */
+/** Tiny server-rendered pages for setup, billing and history. The public site has its own frame in ./site/layout.ts. */
 
 export function esc(s: unknown): string {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -23,9 +24,10 @@ export function html(strings: TemplateStringsArray, ...values: unknown[]): Html 
 }
 
 const CSS = `
-:root{--bg:#f7f7f5;--card:#fff;--text:#1d1d1b;--muted:#6b6b66;--line:#e4e4df;--accent:#1f6f50;--accent-text:#fff;--warn:#9a3b12}
-@media (prefers-color-scheme:dark){:root{--bg:#141413;--card:#1e1e1c;--text:#ededea;--muted:#a3a39d;--line:#33332f;--accent:#4fb487;--accent-text:#0d1f17;--warn:#f0a07a}}
+:root{color-scheme:light dark;--bg:#f1f1ee;--card:#fff;--text:#16181d;--muted:#4c515c;--line:#cfd1d6;--accent:#1f3fbf;--accent-text:#fff;--warn:#b3261e}
+@media (prefers-color-scheme:dark){:root{--bg:#141518;--card:#1e2025;--text:#eeeff2;--muted:#a9adb7;--line:#3a3d45;--accent:#9db4ff;--accent-text:#10183a;--warn:#ff9d92}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+.top{background:#ffd84a;color:#16181d;border-bottom:1.5px solid #16181d}.top a{max-width:640px;margin:0 auto;padding:12px 16px;display:flex;align-items:center;gap:10px;color:inherit;text-decoration:none;font-weight:800;font-size:1.1rem;letter-spacing:-.02em}
 main{max-width:640px;margin:0 auto;padding:24px 16px 48px}h1{font-size:1.6rem;margin:.2em 0 .4em}h2{font-size:1.15rem;margin:1.6em 0 .5em}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px;margin:16px 0}
 label{display:block;font-weight:600;margin:14px 0 4px}input[type=text],input[type=tel],input[type=email],select{width:100%;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font-size:16px}
@@ -42,7 +44,7 @@ a{color:var(--accent)}a.btn{color:var(--accent-text)}a.btn-quiet{color:var(--tex
 
 export function page(title: string, body: Html): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${esc(title)}</title><style>${CSS}</style></head><body><main>${body.value}</main>
+<title>${esc(title)}</title><link rel="icon" href="/site/favicon.svg" type="image/svg+xml"><style>${CSS}</style></head><body><header class="top"><a href="/">${MARK}Profile Pilot</a></header><main>${body.value}</main>
 <footer>${esc(FREE_NOTICE)} <a href="/terms">Terms</a> · <a href="/privacy">Privacy</a></footer></body></html>`;
 }
 

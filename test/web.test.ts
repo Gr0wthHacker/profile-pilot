@@ -83,7 +83,7 @@ describe("web onboarding with mocks", () => {
 
     expect((await go("GET", "/healthz")).statusCode).toBe(200);
     const home = await go("GET", "/");
-    expect(home.body).toContain("Msg frequency varies");
+    expect(home.body).toContain("Message frequency varies");
     const formToken = field(home.body, "form_token");
     const bad = await go("POST", "/signup", { form_token: formToken, owner_name: "Maria Rivera", business_name: "Rivera Plumbing", mobile: "123", email: "maria@example.com" });
     expect(bad.statusCode).toBe(400);
@@ -194,7 +194,7 @@ describe("web onboarding with mocks", () => {
     expect(a.rows[0]?.session_version).toBe(0);
 
     await t.ctx.db.query(`UPDATE accounts SET session_version = session_version + 1`); // what /logout does with a valid token
-    expect((await phone.follow("/onboarding")).body).toContain("Your Google profile, run by text");
+    expect((await phone.follow("/onboarding")).body).toContain("Your Google reviews, answered by text");
     await app.close();
   });
 
@@ -207,7 +207,7 @@ describe("web onboarding with mocks", () => {
     expect(terms.headers["x-frame-options"]).toBe("DENY");
     expect(String(terms.headers["content-security-policy"])).toContain("frame-ancestors 'none'");
     const privacy = await app.inject({ method: "GET", url: "/privacy" });
-    expect(privacy.body).toContain("never shared with third parties for their marketing");
+    expect(privacy.body).toContain("We don't sell or share mobile numbers or text opt-in data");
     await app.close();
   });
 
@@ -266,10 +266,10 @@ describe("pages: UI audit", () => {
   it("styles links and focus so they're visible in dark mode and by keyboard", async () => {
     const t = await createTestEnv();
     const app = await buildServer(t.ctx);
-    const home = await app.inject({ method: "GET", url: "/" });
-    expect(home.body).toContain("a{color:var(--accent)}");
-    expect(home.body).toContain(":focus-visible");
-    expect(home.body).toContain('name="viewport"');
+    const res = await app.inject({ method: "GET", url: "/resume?t=nope" });
+    expect(res.body).toContain("a{color:var(--accent)}");
+    expect(res.body).toContain(":focus-visible");
+    expect(res.body).toContain('name="viewport"');
     await app.close();
   });
 
