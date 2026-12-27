@@ -200,7 +200,8 @@ async function orderedOrNewNumber(ctx: AppContext, a: Account): Promise<{ phoneN
     const { phoneNumber, pendingOrderId } = await ctx.adapters.voice.orderNumber(areaCode, avoid);
     const now = ctx.clock.now();
     const ins = await ctx.db.query(
-      `INSERT INTO voice_numbers (phone_number, account_id, status, created_at, updated_at, pending_order_id) VALUES ($1, $2, 'ordered', $3, $3, $4) ON CONFLICT (phone_number) DO NOTHING`,
+      `INSERT INTO voice_numbers (phone_number, account_id, status, created_at, updated_at, pending_order_id) VALUES ($1, $2, 'ordered', $3, $3, $4)
+       ON CONFLICT (phone_number) DO UPDATE SET account_id = $2, status = 'ordered', created_at = $3, updated_at = $3, pending_order_id = $4 WHERE voice_numbers.status = 'failed'`, // failed: never live, so nobody forwards to it
       [phoneNumber, a.id, now, pendingOrderId ?? null],
     );
     if (ins.rowCount) return { phoneNumber, pendingOrderId: pendingOrderId ?? null, orderedAt: now };
@@ -263,8 +264,10 @@ export async function releaseExpiredHolds(ctx: AppContext): Promise<number> {
   const due = await ctx.db.query<{ phone_number: string }>(
     `UPDATE voice_numbers SET status = 'releasing', updated_at = $1
      WHERE (status = 'held' AND hold_until <= $1) OR (status = 'releasing' AND updated_at < $2)
+        -- Bought for an account that closed or left Calls before it was set up: nobody was ever told the number.
+        OR (status = 'ordered' AND created_at < $3 AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = voice_numbers.account_id AND a.status = 'active' AND a.plan = 'calls' AND a.voice_number IS NULL))
      RETURNING phone_number`,
-    [now, new Date(now.getTime() - 3600_000)],
+    [now, new Date(now.getTime() - 3600_000), new Date(now.getTime() - DAY)],
   );
   let n = 0;
   for (const { phone_number } of due.rows) {

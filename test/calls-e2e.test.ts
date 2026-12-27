@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { forgetCaller } from "../src/calls/forget.js";
-import { checkForwarding, handleVoiceEvent, missedCallsWeek, onOwnerMobileChanged, provisionNumber, purgeRecordings, startForwardingTest } from "../src/calls/service.js";
+import { checkForwarding, handleVoiceEvent, missedCallsWeek, onOwnerMobileChanged, provisionNumber, purgeRecordings, releaseExpiredHolds, startForwardingTest } from "../src/calls/service.js";
 import { CallEndedError, type VoiceEvent } from "../src/calls/types.js";
 import { hmac } from "../src/lib/crypto.js";
 import { DAY } from "../src/lib/time.js";
@@ -303,6 +303,25 @@ describe("getting and keeping a line", () => {
     expect(t.mocks.voice.ordered).toHaveLength(2);
     expect((await requireAccount(t.ctx, a.id)).voice_number).toBe(t.mocks.voice.ordered[1]);
     expect(textsTo(t).filter((s) => s.includes("line is ready"))).toHaveLength(1);
+  });
+
+  it("reuses a number whose first order failed, and gives back one bought for an account that then left", async () => {
+    const t = await createTestEnv(env);
+    const a = await createActiveAccount(t);
+    await t.ctx.db.query(`UPDATE accounts SET plan = 'calls' WHERE id = $1`, [a.id]);
+    const v = t.mocks.voice;
+    v.orderNumber = async () => ({ phoneNumber: "+15125550170", pendingOrderId: "o1" });
+    v.orderStatus = "failure";
+    await expect(provisionNumber(t.ctx, a.id)).rejects.toThrow("order failed");
+    v.orderStatus = "pending";
+    await provisionNumber(t.ctx, a.id); // the same number offered again: taken, not bought and forgotten
+    const row = async () => (await t.ctx.db.query<{ status: string }>(`SELECT status FROM voice_numbers WHERE phone_number = '+15125550170'`)).rows[0]?.status;
+    expect(await row()).toBe("ordered");
+    await t.ctx.db.query(`UPDATE accounts SET plan = 'pilot' WHERE id = $1`, [a.id]);
+    t.clock.advance(2 * DAY);
+    await releaseExpiredHolds(t.ctx);
+    expect(v.released).toEqual(["+15125550170"]);
+    expect(await row()).toBe("released");
   });
 
   it("a paying owner whose number couldn't be bought gets one when it can be", async () => {
