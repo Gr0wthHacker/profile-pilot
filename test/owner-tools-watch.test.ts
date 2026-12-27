@@ -340,6 +340,21 @@ describe("holiday questions", () => {
     expect(t.mocks.google.specialHoursUpdates).toEqual([]);
   });
 
+  it("a YES already on its way for a review draft doesn't close the holiday", async () => {
+    const { t, a, asked } = await holidaySetup();
+    t.clock.set(new Date("2026-12-21T15:00:00Z"));
+    await t.ctx.db.query(`INSERT INTO review_drafts (account_id, review_name, star_rating, draft_text, status, created_at, prompted_at, expires_at) VALUES ($1, 'r1', 5, 'Thanks!', 'awaiting', $2, $2, '2027-02-01')`, [a.id, new Date(t.clock.now().getTime() - HOUR)]);
+    await watchProfile(t.ctx, a.id);
+    await drain(t.ctx);
+    expect(asked()).toHaveLength(1);
+    t.clock.advance(5_000);
+    await ownerTexts(t, "yes");
+    expect(t.mocks.google.specialHoursUpdates).toEqual([]);
+    expect(lastText(t)).toBe("Back to your hours: closed Friday, Dec 25. Post this to Google? Reply YES or NO.");
+    await ownerTexts(t, "yes");
+    expect(t.mocks.google.specialHoursUpdates).toHaveLength(1);
+  });
+
   it("never talks over an hours question the owner started", async () => {
     const b = await holidaySetup();
     await b.until("2026-12-15T06:00:00Z");

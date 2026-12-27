@@ -85,6 +85,8 @@ describe("changing hours by text", () => {
     expect(lastText(t)).toBe("Open Thursday, Dec 24, 8 AM to noon. This replaces the special hours set for that day. Post this to Google? Reply YES, or NO to leave your hours as they are.");
     await ownerTexts(t, "yes");
     expect(t.mocks.google.profile.specialHours).toEqual([{ startDate: d(12, 24), endDate: d(12, 24), openTime: { hours: 8 }, closeTime: { hours: 12 } }]);
+    // What it replaced isn't kept, so it doesn't offer an undo it couldn't do.
+    expect(lastText(t)).toBe("Sent to Google: open Thursday, Dec 24, 8 AM to noon. It usually shows within 10 minutes. To go back to your usual hours, text: open Dec 24.");
     await ownerTexts(t, "open Dec 31 6:30pm-2am");
     await ownerTexts(t, "yes");
     expect(t.mocks.google.profile.specialHours[1]).toEqual({ startDate: d(12, 31), endDate: d(1, 1, 2027), openTime: { hours: 18, minutes: 30 }, closeTime: { hours: 2 } });
@@ -118,8 +120,8 @@ describe("changing hours by text", () => {
     const undo = () => /To undo it, text: (.+)\.$/.exec(lastText(t))?.[1];
     for (const [text, back, left] of [
       ["closed Dec 24 to 26", "open Dec 24 to Dec 26", 0], // the 26th is a Saturday
+      ["open Dec 24 8-12", "open Dec 24", 0],
       ["open Dec 26 8-12", "closed Dec 26", 1],
-      ["open Dec 24 8-12", "open Dec 24", 1],
     ] as const) {
       await ownerTexts(t, text);
       await ownerTexts(t, "yes");

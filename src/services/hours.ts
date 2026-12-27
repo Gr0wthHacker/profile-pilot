@@ -90,7 +90,9 @@ export async function handleHoursText(ctx: AppContext, account: Account, text: s
 
   const answer = req.source === "holiday" ? holidayAnswer(words) : null;
   if (yes || answer === "closed") {
-    if (overtaken) {
+    // A YES seconds after a holiday question, with a draft waiting, was most likely typed for the draft.
+    const forDraft = yes && draft && req.source === "holiday" && req.asks === 1 && ctx.clock.now().getTime() - req.asked_at!.getTime() < CROSSED_MS;
+    if (overtaken || forDraft) {
       await askAgain(ctx, account, req); // they last read about a review: show them what this YES would post
       return "hours";
     }
@@ -399,6 +401,8 @@ function refusal(e: unknown): string | null {
 function undoLine(profile: GoogleProfile, c: HoursChange, today: LocalDate): string {
   const neverOpen = c.dates.every((d) => !opensOn(profile, d));
   if (c.kind === "usual" || (neverOpen && c.kind === "closed")) return "";
+  // We don't keep what was there before, so "undo" would promise too much where this replaced other special hours.
+  if (!neverOpen && c.dates.some((d) => profile.specialHours.some(on(d)))) return ` To go back to your usual hours, text: open ${commandDates(c.dates, today)}.`;
   return ` To undo it, text: ${neverOpen ? "closed" : "open"} ${commandDates(c.dates, today)}.`;
 }
 
