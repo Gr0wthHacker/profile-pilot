@@ -130,6 +130,13 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
     return "ignored_opted_out";
   }
 
+  // Opted in and never opted out, as far as we know: the carrier is blocking our texts and our email said START
+  // lifts that. It is never their reply to a review.
+  if (RESUBSCRIBE_WORDS.has(keyword) && account.sms_opt_in_at) {
+    await confirmTextsOn(ctx, account);
+    return "start";
+  }
+
   if (!account.sms_opt_in_at) {
     if (account.consent_at && (isYes(text) || ["START", "UNSTOP"].includes(keyword))) {
       await handleOptIn(ctx, account, messageId);
@@ -208,6 +215,17 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
     });
   }
   return "other";
+}
+
+/** START from a phone the carrier had blocked: say texts work again, and ask again about a draft whose text never arrived. */
+async function confirmTextsOn(ctx: AppContext, account: Account): Promise<void> {
+  await inTx(ctx, async (tc) => {
+    await sendToOwner(tc, account, { kind: "start_confirm", body: "Profile Pilot: texts to this phone are on. Reply HELP for help, STOP to cancel." });
+    const last = await tc.db.query<{ status: string }>(`SELECT status FROM messages WHERE account_id = $1 AND kind = 'review_prompt' ORDER BY created_at DESC LIMIT 1`, [account.id]);
+    if (last.rows[0]?.status !== "failed") return;
+    const again = await tc.db.query(`UPDATE review_drafts SET status = 'queued', pending_edit = NULL WHERE account_id = $1 AND status = 'awaiting' RETURNING id`, [account.id]);
+    if (again.rowCount) await enqueue(tc, "review.prompt_next", { accountId: account.id });
+  });
 }
 
 /** AUTO ON / AUTO OFF: the auto-reply choice from the consent screen, changed by text. */
