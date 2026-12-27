@@ -1,7 +1,8 @@
 import { pathToFileURL } from "node:url";
 import { formatUsPhone } from "../src/lib/phone.js";
+import { TELNYX_START_REPLY, TELNYX_STOP_KEYWORDS, TELNYX_STOP_REPLY } from "../src/services/telnyx-replies.js";
 import { googleLostText } from "../src/services/accounts.js";
-import { HELP_WORDS, helpText, RESUBSCRIBE_WORDS, STOP_WORDS } from "../src/services/inbound.js";
+import { HELP_WORDS, helpText, RESUBSCRIBE_WORDS } from "../src/services/inbound.js";
 import { OPT_IN_TEXT, smsConsentText, startByTextLine, welcomeText } from "../src/services/onboarding.js";
 import { T, TRADES } from "../src/web/site/content.js";
 
@@ -13,9 +14,7 @@ import { T, TRADES } from "../src/web/site/content.js";
  *   PUBLIC_BASE_URL=https://yourdomain.com SUPPORT_EMAIL=help@yourdomain.com TELNYX_FROM_NUMBERS=+1... npm run texting-registration
  */
 
-/** Telnyx answers STOP and START itself, with these. Ours can't be delivered after a STOP: the block is already on. */
-export const TELNYX_STOP_REPLY = "Profile Pilot: you're unsubscribed and won't get more texts. Your account will be closed in up to 3 days. Changed your mind? Reply START before then.";
-export const TELNYX_START_REPLY = "Profile Pilot: texts are on. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to cancel.";
+export { TELNYX_START_REPLY, TELNYX_STOP_REPLY };
 
 export type Registration = Record<
   "description" | "messageFlow" | "optInKeywords" | "optOutKeywords" | "helpKeywords" | "optInMessage" | "optOutMessage" | "helpMessage" | "sample1" | "sample2" | "sample3" | "sample4" | "sample5",
@@ -37,7 +36,7 @@ export function textingRegistration(o: { base: string; supportEmail: string; lin
       `2. Keyword. A customer who left the box unticked is never texted first. The last setup page shows them the same wording, the same links, and "${startByTextLine(formatUsPhone(o.line))}" Their START is the opt-in.\n\nA customer who later moves to a new number confirms it with a YES from the new phone.\n\n` +
       `We keep the wording shown, the number, the time and the answer for every opt-in. Mobile numbers are never sold or shared with third parties for marketing, and opt-in data isn't shared with anyone. A screenshot of the form is at [link to screenshot].`,
     optInKeywords: [...RESUBSCRIBE_WORDS, "YES"].join(","),
-    optOutKeywords: [...STOP_WORDS, "STOP ALL", "OPT OUT", "OPT-OUT"].join(","),
+    optOutKeywords: TELNYX_STOP_KEYWORDS.join(","),
     helpKeywords: [...HELP_WORDS].join(","),
     optInMessage: welcomeText("Maria"),
     optOutMessage: TELNYX_STOP_REPLY,

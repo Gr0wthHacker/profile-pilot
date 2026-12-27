@@ -574,6 +574,20 @@ CREATE TABLE backups (
 `,
   },
   {
+    id: "018_preflight",
+    sql: `
+-- Each run of the setup check started from /ops/setup, with what it found. Only the last few are kept.
+CREATE TABLE setup_checks (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  requested_at timestamptz NOT NULL,
+  requested_by text NOT NULL,
+  options jsonb NOT NULL,         -- the stage, whether to ask the AI, and what only the web service knows (fingerprints of settings, never values)
+  finished_at timestamptz,
+  findings jsonb
+);
+`,
+  },
+  {
     id: "019_invites",
     sql: `
 -- A personal invite to try the service: a single-use link with a longer free trial, made by an operator.

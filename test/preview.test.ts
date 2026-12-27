@@ -97,7 +97,7 @@ describe("the preview file", () => {
     for (const x of p.app) {
       for (const act of Object.values(x.acts)) if (act.go) expect(places, `${x.id} to ${act.go}`).toContain(act.go);
       // Counted here again from the markup, so a control the build missed would show.
-      for (const [, h] of x.body.matchAll(/<a\b[^>]*? href="([^"]*)"/g)) if (!h!.startsWith("#")) expect(x.acts, x.id).toHaveProperty([`GET ${h!.replace(/&amp;/g, "&")}`]);
+      for (const [, h] of x.body.matchAll(/<a\b[^>]*? href="([^"]*)"/g)) if (!h!.startsWith("#")) expect(x.acts, x.id).toHaveProperty([`GET ${h!.replace(/&#39;/g, "'").replace(/&amp;/g, "&")}`]);
       expect(x.body.match(/<button/g)?.length ?? 0, x.id).toBeLessThanOrEqual((x.body.match(/<button[^>]*type="submit"/g)?.length ?? 0) + (x.acts["BUTTON print"] ? 1 : 0));
     }
   });

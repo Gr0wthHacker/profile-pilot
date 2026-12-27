@@ -59,7 +59,8 @@ src/web        setup and account pages, webhooks, sessions
 src/web/site   the public site: copy and sample data (content.ts), pages, drawn job photos
 public/site    its stylesheet, demo script, font, icons and share picture
 test           vitest suites
-scripts        simulate.ts, preview-site.ts and preview-app.ts (the preview file), ops.ts (command line for the operator), backup.ts, rotate-keys.ts, disconnect-google.ts, loadtest.ts
+src/preflight  the setup check, one file per supplier
+scripts        simulate.ts, preview-site.ts and preview-app.ts (the preview file), ops.ts (command line for the operator), doctor.ts (the setup check), backup.ts, rotate-keys.ts, disconnect-google.ts, loadtest.ts
 ```
 
 ## Public site
@@ -246,9 +247,27 @@ For the 10DLC campaign, run `npm run texting-registration` with `PUBLIC_BASE_URL
 - Texting `STOP` or `CANCEL` stops all texts at once and closes the account 3 days later (`STOP_GRACE_DAYS`), or two hours before the next charge (trial end or renewal) if that comes first; texting `START` before then undoes it. In the hour after a trial ends or a period begins the payment is still on its way, so a STOP then closes at once. Closings that fail are tried again at every scheduler tick when a charge is near, and START no longer works once a closing has begun. Cancelling on the web or in Stripe's portal closes it straight away. A daily check queues any due closing that gave up again, and alerts a person if one is still unfinished 4 business days after the request (Google's limit is 7). Closing turns off Google notifications, revokes the Google token, cancels Stripe, and deletes stored photos, review text and drafts.
 - Sign-ups that never start a trial are deleted after 7 days. Nothing is texted and Google can't be connected until a card is on file. To allow one trial each, closing keeps keyed hashes (not the values) of the mobile, email, Google account and profile. A closed account's name, mobile, email and consent records are kept `CONSENT_RETENTION_YEARS` (5) as proof of consent, then cleared, the hashes with them. Each consent record holds the wording shown and the number it was for. Finished jobs are kept 30 days, failed ones 90.
 
+## Before you go live
+
+`npm run doctor` compares every setting and supplier account with what the app needs, and says for each one: fine, needs fixing (what, and where to fix it), still to do, or look yourself (how).
+
+```sh
+npm run doctor              # while setting up, from the first account on. Reads .env
+npm run doctor -- --launch  # just before opening: anything missing or in test mode counts as wrong
+npm run doctor -- --ai      # also asks the AI for one word, a fraction of a cent. The only way to see an empty Anthropic balance
+```
+
+- **On your own computer**, put each value in `.env` (never committed) as you get it and run it after every account.
+- **On the host**, open `/ops/setup` and press the button. That one is the most complete: it runs with the worker's settings, compares them with the web service's, and looks at how visitors' addresses arrive. With no console yet, `node dist/scripts/doctor.js` in the worker's shell does the rest.
+- It only reads. No text, email, charge or change to a supplier. The exceptions: one small test file in each storage bucket, deleted again, and unsigned knocks on our own webhooks. It never shows a secret. It ends with code 1 when something needs fixing.
+- A supplier that is down reads "couldn't reach", not wrong. Run it again.
+- What no program can see, it lists with where to look: Google's sign-in screen and approval, Telnyx's account level, Postmark's approval and domain page, Stripe's failed payment and dispute settings, deletion rules when the key may only touch files.
+
+The code is `src/preflight`, one file per supplier. A new setting that both services share goes in `agree.ts` (a test fails until it does).
+
 ## Launch checklist
 
-In order. Details for each account are in the next section.
+In order. Details for each account are in the next section. After each of steps 6 to 12, run `npm run doctor`: it checks what the step asks for.
 
 1. Make this GitHub repository private.
 2. Search the trademark register for the name Profile Pilot before spending on the brand.
@@ -262,14 +281,14 @@ In order. Details for each account are in the next section.
 10. Create the storage bucket, a key for that bucket only, and a rule that deletes files after 35 days. Make a second bucket the same way for copies of the database ("Copies of the database" above).
 11. Create the Anthropic API key, with automatic top-up and a monthly spending limit. Run `npm run eval:drafts -- --live` and read every draft.
 12. In Stripe's test mode, create the $24 monthly and $240 yearly prices, turn on the customer portal, add the webhook, and set failed payments to cancel after the last retry.
-13. Set up the host with `render.yaml` and deploy, with Stripe still in test mode so nobody can be charged. Check that no value is empty on the worker, save the three generated keys in a password manager, read the "client address check" log line, make a first copy of the database and practice bringing it back (RUNBOOK.md). Google and the carriers both look at the live site.
+13. Set up the host with `render.yaml` and deploy, with Stripe still in test mode so nobody can be charged. Save the three generated keys in a password manager. Set `OPERATOR_EMAILS`, open `/ops/setup`, run the check and fix what it finds. Make a first copy of the database and practice bringing it back (RUNBOOK.md). Google and the carriers both look at the live site.
 14. Send the Google Basic API Access request, once.
 15. Register the 10DLC brand (needs the EIN) and the Mixed campaign, with a screenshot of the sign-up form with the box unticked. Put the number on the campaign when it's approved.
 16. Get a lawyer's read of the terms and privacy pages, the texting box and the billing emails (`src/services/billing-notices.ts`). Confirm the two money rules as they are set now, or change them: a refund of the first payment within 30 days (`REFUND_POLICY_TEXT`), and no charge for someone who never finishes setup (`UNFINISHED_SETUP=cancel`). Set `COMPANY_NAME`, `COMPANY_POSTAL_ADDRESS`, `SUPPORT_EMAIL`, `SUPPORT_HOURS_TEXT` and `LEGAL_EFFECTIVE_DATE`.
-17. Add the alert webhook, `OPERATOR_EMAILS` and an outside monitor on `/readyz` and `/workerz`. Sign in at `/ops` and read `RUNBOOK.md` once.
+17. Add the alert webhook and an outside monitor on `/readyz` and `/workerz`. Sign in at `/ops` and read `RUNBOOK.md` once.
 18. Take out business insurance. Read `INCIDENT.md`, the plan for a leak or break-in, fill in its blanks and have the lawyer check its deadlines.
 19. Once Google approves: enable the APIs, including the v4 My Business API, and run the live test script on your own profile. Never post or ask for a test review: use real ones, or CATCHUP on older ones.
-20. Close the test accounts, activate Stripe, create the two live prices, the live webhook and a restricted key, set the invoice footer and a short statement descriptor, choose Radar Lite, and swap in the live values.
+20. Close the test accounts, activate Stripe, create the two live prices, the live webhook and a restricted key, set the invoice footer and a short statement descriptor, choose Radar Lite, and swap in the live values. Then `/ops/setup`, "About to open": nothing may need fixing.
 21. Set `SIGNUP_INVITE_CODE` to a word you give nobody, so sign-up is closed. In `/ops`, under Invites, make a personal invite for each of 5 to 10 trade owners you know (30 free days unless you change it) and send each message from your own phone. Look at the overview every day that week: it shows who is stuck and what you could write to them. Clear the code to open sign-up when the numbers in the readiness document say so.
 22. For Pilot + Calls, later: ask a telecom lawyer about recording and carrier rules, create the Telnyx Call Control application, buy the test-call number, turn on Number Lookup, create the Deepgram key, add the $39 monthly and $390 yearly Stripe prices, add missed-call texts to the campaign, dial the forwarding codes on real phones, and set `CALLS_TIER_ENABLED=true`.
 

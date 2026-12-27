@@ -6,6 +6,8 @@ An alert carries an `accountId` or a job id. Open `/ops/customers/<accountId>`, 
 
 A break-in or a leak has its own page: [INCIDENT.md](INCIDENT.md). Losing the database is at the end of this one.
 
+**Changed a key, a setting or something at a supplier, or don't know which supplier is the problem?** Run the setup check: `/ops/setup`, or `node dist/scripts/doctor.js` in the worker's shell. It says what is wrong and where to fix it, and changes nothing.
+
 A test (`test/runbook.test.ts`) fails when an alert in the code has no entry here.
 
 ## Act today
@@ -287,6 +289,13 @@ When the web app is down: `npm run ops -- invites` and `npm run ops -- invite ne
 5. Come back the next day. Reach everyone under "Not reached" by phone or another address, and note on paper that you did.
 6. New customers who sign up before the change don't have it. The page offers to send it to them: do that a few days before the change at the latest.
 7. On the day: the new price in Stripe and in the code, or the new terms and `LEGAL_EFFECTIVE_DATE`.
+
+## Before you go live
+
+1. After each new account: `npm run doctor` on your own computer (README, "Before you go live").
+2. After the first deploy: `/ops/setup`, "Still setting up". Fix everything under "Needs fixing", then work through "Look at these yourself" once.
+3. When the campaign is approved, when Google approves, and after you switch Stripe to live: run it again. The last time as "About to open", with the AI question on. Open sign-up when nothing needs fixing.
+4. Go through one sign-up yourself, card included, before anyone else does. No check replaces that.
 
 ## Good news, nothing to do
 

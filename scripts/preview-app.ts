@@ -10,6 +10,9 @@ import { DAY, HOUR } from "../src/lib/time.js";
 import type { Account } from "../src/services/accounts.js";
 import { recordAddressEvent } from "../src/services/delivery.js";
 import { checkIn } from "../src/services/health.js";
+import { createInvite, listInvites } from "../src/services/invite-console.js";
+import { noteInviteOpened } from "../src/services/invites.js";
+import type { Finding } from "../src/preflight/index.js";
 import { runAction, sendNotice, testNotice, writeNotice } from "../src/services/operator.js";
 import { handleReviewNotification } from "../src/services/reviews.js";
 import { sendWeeklySummary } from "../src/services/summary.js";
@@ -116,7 +119,7 @@ async function ownerAndConsole(save: (group: string, id: string, label: string, 
   await page("history", "History", "What was texted and posted, newest first. The owner never needs it: it is there to look back.", "/history");
   await page("card", "QR code to print", "Three sizes, for a business card, an invoice and a van. The codes here are examples.", "/card");
   await page("account", "Account settings", "Change the phone, email, name or Google profile, or download everything.", "/account");
-  await page("cancel", "Cancel", "One button, no phone call, no questions.", "/account/cancel");
+  await page("cancel", "Cancel", "One button, no phone call. Afterwards one optional question asks why.", "/account/cancel");
   save(OWNER, "login", "Sign in", "By a link we email, or with Google. There is no password.", (await (await browser(t)).go("GET", "/login")).body);
 
   const made = await consolePages(t, a, (id, label, note, html) => save(CONSOLE, id, label, note, html));
@@ -276,6 +279,16 @@ async function otherCustomers(t: TestEnv): Promise<void> {
   await q(`INSERT INTO backups (name, started_at, finished_at, bytes, row_count) VALUES ('copy', $1, $1, 1240000, 21800)`, [ago(53)]);
 }
 
+/** What the setup check could say halfway through setting up. */
+const SETUP_CHECK: Finding[] = [
+  { area: "Stripe", name: "Yearly price", status: "fix", text: "It charges $204.00 a year. The site promises $240.", act: "In Stripe, add a $240 yearly price to the product and put its ID in STRIPE_PRICE_PILOT_ANNUAL." },
+  { area: "Telnyx (texts)", name: "Campaign", status: "todo", text: "The texting number isn't on an approved campaign yet, so carriers will block its texts.", act: "In Telnyx, assign the number to the campaign once it's approved." },
+  { area: "Google", name: "API access", status: "look", text: "Only a real sign-in can show whether Google has approved the project." },
+  { area: "The app", name: "Database", status: "ok", text: "Every change to the database is in." },
+  { area: "Postmark (email)", name: "Server token", status: "ok", text: "It works." },
+  { area: "Storage", name: "Photo bucket", status: "ok", text: "Saved, read back and deleted a test file." },
+];
+
 async function consolePages(t: TestEnv, a: Account, save: (id: string, label: string, note: string, html: string) => void): Promise<Made> {
   const now = t.clock.now();
   // One notice that went out last week and one still being written.
@@ -311,6 +324,17 @@ async function consolePages(t: TestEnv, a: Account, save: (id: string, label: st
   await page("ops-customers", "Customers", "Everyone, newest first. Search by name, business, number or email.", "/ops/customers");
   await page("ops-customer", "One customer", "What is wrong, in plain words, what you can do about it, and everything that happened.", `/ops/customers/${a.id}`);
   await page("ops-hold", "Before an action", "Every action says what it will do and asks why. The answer goes in the log.", `/ops/customers/${a.id}/hold`);
+  for (const [firstName, businessName, note] of [["Dave", "Lakeside Plumbing", "Did our water heater in the spring"], ["Ann", "Porter Roofing", ""], ["Chris", "Bright Spark Electric", "Friend of Dave's"]] as const) {
+    t.clock.set(new Date(t.clock.now().getTime() + MIN));
+    await createInvite(t.ctx, OP, { firstName, businessName, note, mobile: "", email: "" });
+  }
+  const invites = await listInvites(t.ctx);
+  const dave = invites.find((i) => i.first_name === "Dave")!;
+  await noteInviteOpened(t.ctx, dave.id);
+  await page("ops-invites", "Invites", "A link with a free month for each owner you know. You send it yourself, and see how far they got.", "/ops/invites");
+  await page("ops-invite", "One invite", "The message to copy into your own phone, and where that owner is now.", `/ops/invites/${dave.id}`);
+  await t.ctx.db.query(`INSERT INTO setup_checks (requested_at, requested_by, options, finished_at, findings) VALUES ($1, $2, $3, $1, $4)`, [new Date(t.clock.now().getTime() - 6 * MIN), OP, JSON.stringify({ stage: "setup", askAi: false }), JSON.stringify(SETUP_CHECK)]);
+  await page("ops-setup", "Setup check", "Compares every setting and account with what the app needs, before a customer finds the mistake.", "/ops/setup");
   await page("ops-jobs", "Failed jobs", "Work that gave up after several tries, and whether trying again would help.", "/ops/jobs");
   await page("ops-notices", "Notices", "Emails about a price or terms change. The terms promise 30 days' warning.", "/ops/notices");
   await page("ops-notice-sent", "A notice that went out", "Who got it, and who has to be reached another way.", `/ops/notices/${id}`);
@@ -323,6 +347,7 @@ async function consolePages(t: TestEnv, a: Account, save: (id: string, label: st
     [`/ops/customers/${a.id}`, "app-ops-customer"],
     [`/ops/notices/${id}`, "app-ops-notice-sent"],
     [`/ops/notices/${next.id}`, "app-ops-notice-draft"],
+    ...invites.map((i): [string, string] => [`/ops/invites/${i.id}`, "app-ops-invite"]),
   ]);
 }
 
@@ -362,6 +387,8 @@ const PLACES: Array<[RegExp, string]> = [
   [/^\/ops\/notices$/, "app-ops-notices"],
   [/^\/ops\/notices\/new$/, "app-ops-notice-new"],
   [/^\/ops\/audit$/, "app-ops-log"],
+  [/^\/ops\/invites$/, "app-ops-invites"],
+  [/^\/ops\/setup$/, "app-ops-setup"],
 ];
 
 /** What the rest do. First match wins. */
@@ -396,6 +423,10 @@ const DOES: Array<[RegExp, string, string?]> = [
   [/^POST \/ops\/customers\/[\w-]+\/hold$/, "stops drafts and posts for this customer until you take the hold off."],
   [/^GET \/ops\/customers\/[\w-]+$/, "opens that customer's page. This preview has one, Rivera Plumbing.", "app-ops-customer"],
   [/^GET \/ops\/jobs\/[\w-]+\/retry$/, "asks why, then runs the job again."],
+  [/^POST \/ops\/invites$/, "makes the link and shows you the message to send.", "app-ops-invite"],
+  [/^POST \/ops\/invites\/[\w-]+\/withdraw$/, "stops the link and deletes the details you typed.", "app-ops-invites"],
+  [/^POST \/ops\/setup$/, "runs the check and shows what it found, in about a minute."],
+  [/^POST \/leaving$/, "keeps the answer for you to read. Skipping it is fine."],
   [/^POST \/ops\/notices\/[\w-]+\/test$/, "emails you the notice exactly as customers would get it."],
   [/^POST \/ops\/notices\/[\w-]+\/send$/, "sends it, once the words you typed match."],
   [/^POST \/ops\/notices$/, "saves it and shows it to you to read.", "app-ops-notice-draft"],

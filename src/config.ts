@@ -162,10 +162,30 @@ export interface Config extends Omit<z.infer<typeof schema>, "GOOGLE_MODE" | "SM
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
-  // A variable left blank in a dashboard or .env file means "not set", not an empty value.
-  const parsed = schema.parse(Object.fromEntries(Object.entries(env).filter(([, v]) => v !== undefined && v.trim() !== "")));
+  const config = toConfig(schema.parse(filledIn(env)));
+  validateLive(config);
+  return config;
+}
+
+/**
+ * The same settings for the setup check (src/preflight), which has to work before everything is filled in: nothing
+ * is refused, and a value that can't be read is left out and named, with why.
+ */
+export function readSettings(env: Record<string, string | undefined> = process.env): { config: Config; unreadable: Array<{ name: string; why: string }> } {
+  const given = filledIn(env);
+  const r = schema.safeParse(given);
+  if (r.success) return { config: toConfig(r.data), unreadable: [] };
+  const unreadable = [...new Map(r.error.issues.map((i) => [String(i.path[0]), { name: String(i.path[0]), why: i.message }])).values()];
+  for (const u of unreadable) delete given[u.name];
+  return { config: toConfig(schema.parse(given)), unreadable };
+}
+
+/** A variable left blank in a dashboard or .env file means "not set", not an empty value. */
+const filledIn = (env: Record<string, string | undefined>) => Object.fromEntries(Object.entries(env).filter(([, v]) => v !== undefined && v.trim() !== ""));
+
+function toConfig(parsed: z.infer<typeof schema>): Config {
   const d = parsed.ADAPTER_MODE;
-  const config: Config = {
+  return {
     ...parsed,
     modes: {
       google: parsed.GOOGLE_MODE ?? d,
@@ -183,8 +203,6 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     REFUND_POLICY_TEXT: parsed.REFUND_POLICY_TEXT.replaceAll("{support}", parsed.SUPPORT_EMAIL),
     operatorEmails: [...new Set(list(parsed.OPERATOR_EMAILS).map((s) => s.toLowerCase()))],
   };
-  validateLive(config);
-  return config;
 }
 
 const list = (v: string | undefined) => (v ?? "").split(",").map((s) => s.trim()).filter(Boolean);

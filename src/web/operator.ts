@@ -56,6 +56,7 @@ import { WORKER_SILENT, workerHealth } from "../services/health.js";
 import { pendingMobileLabel } from "../services/details.js";
 import { emailIsDead } from "../services/delivery.js";
 import { hitRateLimit } from "../services/ratelimit.js";
+import { registerSetupPage } from "./operator-setup.js";
 import { cookieName, fields, startOAuthBinding } from "./session.js";
 import { esc, type Html, html } from "./views.js";
 
@@ -100,7 +101,7 @@ const csrfText = (op: Operator): string => `ops_csrf:${op.email}:${op.issued}`;
 const csrfFor = (ctx: AppContext, op: Operator): string => hmac(ctx.sessionSecret, csrfText(op));
 
 /** Pages a sign-in may return to. Anything else goes to the overview, so the cookie can't send anyone off the site. */
-const NEXT = /^\/ops\/(?:jobs|audit|notices|invites|customers(?:\/[0-9a-f-]{36})?)$/;
+const NEXT = /^\/ops\/(?:jobs|audit|notices|invites|setup|customers(?:\/[0-9a-f-]{36})?)$/;
 
 /**
  * The end of an operator's Google sign-in, called by the shared /auth/google/callback once the state and the
@@ -236,7 +237,7 @@ export function registerOperator(app: FastifyInstance, ctx: AppContext): void {
 
     const show = (op: Operator, title: string, body: Html): string =>
       opsPage(title, body, {
-        nav: html`<nav><a href="/ops">Overview</a><a href="/ops/customers">Customers</a><a href="/ops/invites">Invites</a><a href="/ops/jobs">Failed jobs</a><a href="/ops/notices">Notices</a><a href="/ops/audit">Log</a><form method="post" action="/ops/logout"><input type="hidden" name="csrf" value="${csrfFor(ctx, op)}"><button class="quiet" type="submit">Sign out</button></form></nav>`,
+        nav: html`<nav><a href="/ops">Overview</a><a href="/ops/customers">Customers</a><a href="/ops/invites">Invites</a><a href="/ops/jobs">Failed jobs</a><a href="/ops/notices">Notices</a><a href="/ops/setup">Setup</a><a href="/ops/audit">Log</a><form method="post" action="/ops/logout"><input type="hidden" name="csrf" value="${csrfFor(ctx, op)}"><button class="quiet" type="submit">Sign out</button></form></nav>`,
       });
     const missing = (op: Operator, reply: FastifyReply, what: string) => send(reply, show(op, "Not found", html`<h1>Not found</h1><div class="card"><p>${what}</p></div>`), 404);
 
@@ -572,6 +573,8 @@ ${p?.rows.length ? html`<h2>Who and when</h2><div class="card"><ul>${p.rows.slic
       const r = step === "test" ? await testNotice(ctx, n.id, op.email, op.email) : await sendNotice(ctx, n.id, op.email, b.words ?? "");
       return send(reply, await noticePage(op, n.id, r), r.ok ? 200 : 400);
     });
+
+    registerSetupPage(ops, ctx, { operator, operatorPost, show, send, csrf: (op) => csrfFor(ctx, op) });
 
     ops.get("/ops/audit", async (req, reply) => {
       const op = await operator(req, reply);
