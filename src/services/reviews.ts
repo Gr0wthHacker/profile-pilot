@@ -1,7 +1,7 @@
 import type { GoogleReview, StarRating } from "../adapters/types.js";
 import { type AppContext, inTx } from "../context.js";
 import type { Db } from "../db/db.js";
-import { isNo, isSkip, isTapback, isYes } from "../lib/replies.js";
+import { isNo, isSkip, isTapback, isYes, mentionsOptOut } from "../lib/replies.js";
 import { clip, reviewerFirstName, reviewerShortName, stripContactsAndLinks, truncateBytes } from "../lib/text.js";
 import { DAY, HOUR, inQuietHours, nextSendableTime } from "../lib/time.js";
 import { enqueue, type Job } from "../queue/queue.js";
@@ -323,6 +323,10 @@ export async function promptNext(ctx: AppContext, accountId: string, opts: { upd
  * Apply an owner's text to the draft waiting on them. Returns false when no draft is
  * waiting, so the caller can treat the text as something else.
  */
+export async function hasAwaitingDraft(ctx: AppContext, accountId: string): Promise<boolean> {
+  return (await ctx.db.query(`SELECT 1 FROM review_drafts WHERE account_id = $1 AND status = 'awaiting' LIMIT 1`, [accountId])).rowCount > 0;
+}
+
 export async function handleOwnerDecision(ctx: AppContext, account: Account, text: string): Promise<boolean> {
   const r = await ctx.db.query<ReviewDraft>(`SELECT * FROM review_drafts WHERE account_id = $1 AND status = 'awaiting' LIMIT 1`, [account.id]);
   const draft = r.rows[0];
@@ -412,7 +416,7 @@ export async function handleOwnerDecision(ctx: AppContext, account: Account, tex
     }
     await sendToOwner(tc, account, {
       kind: "info",
-      body: `I'll post this as your reply to ${who}: "${t}"\n\nReply YES to post it, NO to keep the original draft, or text a different reply.`,
+      body: `I'll post this as your reply to ${who}: "${t}"\n\nReply YES to post it, NO to keep the original draft, or text a different reply.${mentionsOptOut(t) ? " If you meant you want these texts to stop, reply STOP and I'll cancel your account." : ""}`,
       containsApiContent: who !== "the customer" && who !== "a customer",
     });
     if (!draft.expires_at || draft.expires_at.getTime() < expiresAt.getTime()) await enqueue(tc, "review.expire", { draftId: draft.id }, { runAt: expiresAt });

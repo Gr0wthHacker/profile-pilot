@@ -158,6 +158,8 @@ export type BillingEvent = (
       subscriptionId: string;
       status: string;
       trialEnd: Date | null;
+      /** When the current period ends and the next charge is due. Undefined means not reported (kept as is). */
+      periodEnd?: Date;
       plan?: Plan;
       interval?: BillingInterval;
       /** Stripe's pause_collection is set: the subscription stays "active" but nothing is collected. Undefined means not reported (kept as is). */

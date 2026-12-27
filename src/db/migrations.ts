@@ -328,4 +328,11 @@ CREATE INDEX jobs_runnable_priority ON jobs (status, priority DESC, run_at, seq)
 ALTER TABLE accounts ADD COLUMN carrier_chosen_at timestamptz;
 `,
   },
+  {
+    id: "007_renewal_date",
+    sql: `
+-- When the paid period ends and Stripe charges again: a STOP closes the account before then.
+ALTER TABLE accounts ADD COLUMN current_period_ends_at timestamptz;
+`,
+  },
 ];
