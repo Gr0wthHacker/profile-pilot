@@ -36,6 +36,7 @@ describe("trial emails", () => {
       "Hi Maria,\n\nYour free trial of Profile Pilot has started. You haven't been charged anything.\n\n" +
         "Plan: Pilot, $24 a month\nFirst charge: $24 on December 16, 2026\nAfter that: $24 every month, until you cancel\n\n" +
         "To cancel, open https://pilot.test/account/cancel. Cancel before December 16, 2026 and you pay nothing. If you're signed out, we'll email you a sign-in link first.\n\n" +
+        "Google Business Profile itself is free from Google. What you pay is for Profile Pilot's own service. Google's notice about working with companies like ours: https://support.google.com/business/answer/7163406\n\n" +
         "Questions? Write to help@example.com.\n\nProfile Pilot",
     );
     for (let i = 0; i < 3; i++) {

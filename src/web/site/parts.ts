@@ -147,13 +147,14 @@ export type FormValues = Record<string, string | undefined>;
 
 export function signupForm(f: SiteFacts, token: string, error?: string, values: FormValues = {}): Html {
   // The messages come from validation in services/signup.ts; tie each to the box it's about.
-  const bad = !error ? null : /mobile number/i.test(error) ? "mobile" : /email/i.test(error) ? "email" : /your name/i.test(error) ? "owner_name" : null;
+  const bad = !error ? null : /mobile number/i.test(error) ? "mobile" : /email/i.test(error) ? "email" : /your name/i.test(error) ? "owner_name" : /invite code/i.test(error) ? "invite" : null;
   const flag = (name: string, hint = ""): Html =>
     bad === name ? html` aria-invalid="true" aria-describedby="${`form-error ${hint}`.trim()}" autofocus` : hint ? html` aria-describedby="${hint}"` : html``;
   return html`<form class="ticket" method="post" action="/signup" id="signup">
 <input type="hidden" name="form_token" value="${token}">
 <input type="hidden" name="timezone" id="tz">
 ${error ? html`<p class="error" role="alert" id="form-error" tabindex="-1"${bad ? "" : html` autofocus`}>${error}</p>` : ""}
+${f.inviteOnly ? html`<div class="field"><label for="invite">Invite code</label><input id="invite" name="invite" type="text" autocomplete="off" autocapitalize="characters" maxlength="60" required${flag("invite", "invite-h")} value="${values.invite ?? ""}"><small id="invite-h">Sign-up is by invitation for now. To ask for a code, write to <a href="mailto:${f.supportEmail}">${f.supportEmail}</a>.</small></div>` : ""}
 <div class="field"><label for="owner_name">Your name</label><input id="owner_name" name="owner_name" type="text" autocomplete="name" maxlength="80" required${flag("owner_name")} value="${values.owner_name ?? ""}"></div>
 <div class="field"><label for="mobile">Mobile number</label><input id="mobile" name="mobile" type="tel" inputmode="tel" autocomplete="tel" maxlength="40" required${flag("mobile", "mobile-h")} value="${values.mobile ?? ""}"><small id="mobile-h">US mobile numbers only. This is the phone we text.</small></div>
 <div class="field"><label for="email">Email</label><input id="email" name="email" type="email" autocomplete="email" maxlength="254" required${flag("email", "email-h")} value="${values.email ?? ""}"><small id="email-h">Your setup link goes here, and so does a copy of every text.</small></div>

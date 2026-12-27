@@ -32,6 +32,7 @@ export function siteFacts(ctx: AppContext): SiteFacts {
     salesTax: c.BILLING_AUTOMATIC_TAX,
     refundPolicy: c.REFUND_POLICY_TEXT ?? defaultRefundPolicy(c.SUPPORT_EMAIL),
     legalDate: longDate({ year: Number(y), month: Number(m), day: Number(d) }),
+    inviteOnly: Boolean(c.SIGNUP_INVITE_CODE),
     companyName: c.COMPANY_NAME,
     companyAddress: c.COMPANY_POSTAL_ADDRESS,
   };

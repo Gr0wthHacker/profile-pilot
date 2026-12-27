@@ -132,6 +132,8 @@ export function noticeEmail(ctx: AppContext, a: Account, n: Pick<DueNotice, "kin
   const texts = a.sms_opt_in_at !== null && a.sms_opted_out_at === null;
   const cancel = texts ? `text CANCEL to ${formatUsPhone(a.texting_line)}, or open ${base}/account/cancel` : `open ${base}/account/cancel`;
   const signIn = "If you're signed out, we'll email you a sign-in link first.";
+  // Google asks everyone who manages profiles for others to pass this on at the start and at each renewal.
+  const google = `Google Business Profile itself is free from Google. What you pay is for Profile Pilot's own service. Google's notice about working with companies like ours: https://support.google.com/business/answer/7163406`;
   const wrap = (body: string) => `Hi ${firstName(a.owner_name)},\n\n${body}\n\nQuestions? Write to ${support}.\n\nProfile Pilot`;
 
   switch (n.kind) {
@@ -142,7 +144,7 @@ export function noticeEmail(ctx: AppContext, a: Account, n: Pick<DueNotice, "kin
             text: wrap(
               `Your free trial of Profile Pilot has started. You haven't been charged anything.\n\n` +
                 `Plan: ${name}, ${label}\nFirst charge: ${amount} on ${on}\nAfter that: ${amount} ${every}, until you cancel\n\n` +
-                `To cancel, ${cancel}. Cancel before ${on} and you pay nothing. ${signIn}`,
+                `To cancel, ${cancel}. Cancel before ${on} and you pay nothing. ${signIn}\n\n${google}`,
             ),
           }
         : {
@@ -150,7 +152,7 @@ export function noticeEmail(ctx: AppContext, a: Account, n: Pick<DueNotice, "kin
             text: wrap(
               `Your Profile Pilot subscription has started.\n\n` +
                 `Plan: ${name}, ${label}\nCharged on ${on}: ${amount}\nAfter that: ${amount} ${every}, until you cancel${a.current_period_ends_at && a.current_period_ends_at > n.charge_at ? `\nNext charge: ${day(a.current_period_ends_at)}` : ""}\n\n` +
-                `To cancel, ${cancel}. ${signIn}`,
+                `To cancel, ${cancel}. ${signIn}\n\n${google}`,
             ),
           };
     case "trial7":
@@ -168,7 +170,7 @@ export function noticeEmail(ctx: AppContext, a: Account, n: Pick<DueNotice, "kin
         subject: `Profile Pilot: your yearly plan renews on ${on}`,
         text: wrap(
           `Your yearly Profile Pilot plan (${name}) renews on ${on}. That day your card is charged ${amount} for another year, and it renews every year until you cancel.\n\n` +
-            `Want to keep it? There's nothing to do. To stop it, ${cancel} before ${on}. ${signIn}`,
+            `Want to keep it? There's nothing to do. To stop it, ${cancel} before ${on}. ${signIn}\n\n${google}`,
         ),
       };
     case "year":
@@ -177,7 +179,7 @@ export function noticeEmail(ctx: AppContext, a: Account, n: Pick<DueNotice, "kin
         text: wrap(
           `On ${on} you'll have had Profile Pilot for ${yearsBetween(a.subscription_started_at, n.charge_at)}. Your plan (${name}) keeps renewing at ${amount} ${every} until you cancel.` +
             `${a.current_period_ends_at && a.current_period_ends_at > ctx.clock.now() ? ` The next charge is on ${day(a.current_period_ends_at)}.` : ""}\n\n` +
-            `Want to keep it? There's nothing to do. To cancel, ${cancel}. ${signIn}`,
+            `Want to keep it? There's nothing to do. To cancel, ${cancel}. ${signIn}\n\n${google}`,
         ),
       };
   }

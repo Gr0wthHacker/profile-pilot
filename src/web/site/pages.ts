@@ -19,7 +19,7 @@ const priceLine = (f: SiteFacts) => `$${PRICE.pilot} a month after a ${f.trialDa
 
 // ---------- Home ----------
 
-export function homePage(f: SiteFacts, token: string): string {
+export function homePage(f: SiteFacts, token: string, values: FormValues = {}): string {
   const week = T.week(plumbing.week, f.calls).split("\n");
   const homeFaqs = faqs(f)
     .flatMap((g) => g.items)
@@ -126,7 +126,7 @@ ${faqItems(homeFaqs)}
 <p>Fill this in and we email you a link to finish setting up. If your profile has reviews, you get a first draft to try once you're done, or the next morning if it's late.</p>
 ${list([`Free for ${f.trialDays} days`, "A reminder two days before the trial ends", "Cancel by text or on the website"])}
 </div>
-${signupForm(f, token)}
+${signupForm(f, token, undefined, values)}
 </div></section>
 ${demoData(TRADES, f)}`;
 

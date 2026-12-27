@@ -99,7 +99,7 @@ Telnyx handles STOP itself and that can't be turned off: it blocks the owner's n
 
 - Inbound webhook `{PUBLIC_BASE_URL}/webhooks/telnyx`, API version 2. Put the same address in the failover field: it buys two more tries.
 - Opt-out rule for `*`: keywords STOP, STOPALL, STOP ALL, UNSUBSCRIBE, CANCEL, END, QUIT, REVOKE, OPT OUT, OPTOUT, OPT-OUT. Reply: `Profile Pilot: you're unsubscribed and won't get more texts. Your account will be closed in up to 3 days. Changed your mind? Reply START before then.`
-- Opt-in rule for `*`: keywords START, UNSTOP. Reply: `Profile Pilot: texts are back on.` Don't add YES: owners use it to approve replies.
+- Opt-in rule for `*`: keywords START, UNSTOP. Reply: `Profile Pilot: texts are on.` Don't add YES: owners use it to approve replies.
 - No rule for HELP: the app answers it.
 - AI opt-out detection off. "Stop by anytime!" in a review reply isn't an opt-out.
 
@@ -174,21 +174,28 @@ For the 10DLC campaign, describe both ways in and give the reviewers a screensho
 
 In order. Details for each account are in the next section.
 
-1. Confirm a Google Business Profile you manage that has been verified for 60+ days and lists a website, or have a trade business add you as a manager.
-2. Create the Google Cloud project, the OAuth client and consent screen, and send the Basic API Access request.
-3. Check that an outside Google account can finish sign-in with the `business.manage` scope.
-4. Buy the domain for `PUBLIC_BASE_URL` and the sending email.
-5. Get a lawyer's read of the terms and privacy pages, the texting box on the sign-up form and the billing emails (`src/services/billing-notices.ts`). Decide the refund policy: the code refunds nothing when someone cancels part way through a month or year, and the pages say so until you set `REFUND_POLICY_TEXT`. Set `COMPANY_NAME` and `COMPANY_POSTAL_ADDRESS` (terms, privacy and the checkout reminder email), `LEGAL_EFFECTIVE_DATE`, and `SUPPORT_EMAIL`, which every public page shows.
-6. Create the Telnyx account, register the 10DLC brand (needs your EIN) and the Mixed campaign, buy the texting number and set up the messaging profile.
-7. Create the Postmark server, verify the sending domain, and add its webhook (below).
-8. Create the storage bucket and its access key.
-9. Create the Anthropic API key.
-10. Create the Stripe product with the $24 monthly and $240 yearly prices, turn on the customer portal, add the webhook, and set failed payments to cancel after the last retry.
-11. Set up the host and managed Postgres, generate `TOKEN_ENCRYPTION_KEY` and `SESSION_SECRET`, and deploy with each `*_MODE=live`.
-12. Once Google approves API access: create the Pub/Sub topic and push subscription, and run a full sign-up with your own profile.
-13. Add the alert webhook and `OPERATOR_EMAILS`, sign in at `/ops`, and read `RUNBOOK.md` once.
-14. Line up 5 to 10 trade owners for a free first month.
-15. For Pilot + Calls: create the Telnyx Call Control application, buy the test-call number, turn on Number Lookup, create the Deepgram key, add the $39 monthly and $390 yearly Stripe prices, and set `CALLS_TIER_ENABLED=true`.
+1. Make this GitHub repository private.
+2. Search the trademark register for the name Profile Pilot before spending on the brand.
+3. Form the company, get its EIN (the IRS tool is closed Dec 29, 2026, 2 PM to Jan 4, 2027, 6 AM ET) and open a business bank account.
+4. Buy the domain for `PUBLIC_BASE_URL` and set up email on it, including the support mailbox.
+5. Confirm a Google Business Profile you own or manage that has been verified for 60+ days and lists the same website you will name in the application.
+6. Create the Google Cloud project, the consent screen (published, not testing) and the OAuth client. Check that an outside Google account can finish sign-in with the `business.manage` scope before going further.
+7. In the same project, create the Pub/Sub topic and the push subscription. The app won't start with `GOOGLE_MODE=live` without them, even before Google approves API access.
+8. Create the Telnyx account, get it to the Verified level, buy the texting number and set up the messaging profile.
+9. Create the Postmark server, verify the sending domain (DKIM, Return-Path, DMARC) and add its webhook (below).
+10. Create the storage bucket, a key for that bucket only, and a rule that deletes files after 35 days.
+11. Create the Anthropic API key, with automatic top-up and a monthly spending limit. Run `npm run eval:drafts -- --live` and read every draft.
+12. In Stripe's test mode, create the $24 monthly and $240 yearly prices, turn on the customer portal, add the webhook, and set failed payments to cancel after the last retry.
+13. Set up the host with `render.yaml` and deploy, with Stripe still in test mode so nobody can be charged. Check that no value is empty on the worker, save the three generated keys in a password manager, read the "client address check" log line, and practice a database restore. Google and the carriers both look at the live site.
+14. Send the Google Basic API Access request, once.
+15. Register the 10DLC brand (needs the EIN) and the Mixed campaign, with a screenshot of the sign-up form with the box unticked. Put the number on the campaign when it's approved.
+16. Get a lawyer's read of the terms and privacy pages, the texting box and the billing emails (`src/services/billing-notices.ts`). Decide the refund policy (`REFUND_POLICY_TEXT`) and whether someone who never finishes setup is charged. Set `COMPANY_NAME`, `COMPANY_POSTAL_ADDRESS`, `SUPPORT_EMAIL` and `LEGAL_EFFECTIVE_DATE`.
+17. Add the alert webhook, `OPERATOR_EMAILS` and an outside monitor on `/readyz` and `/workerz`. Sign in at `/ops` and read `RUNBOOK.md` once.
+18. Take out business insurance, and write the one-page plan for a leak or break-in.
+19. Once Google approves: enable the APIs, including the v4 My Business API, and run the live test script on your own profile. Never post or ask for a test review: use real ones, or CATCHUP on older ones.
+20. Close the test accounts, activate Stripe, create the two live prices, the live webhook and a restricted key, set the invoice footer and a short statement descriptor, choose Radar Lite, and swap in the live values.
+21. Set `SIGNUP_INVITE_CODE` and send 5 to 10 trade owners the link `/start?invite=CODE`, with a free first month (`/ops`, Extend the trial). Clear the code to open sign-up when the numbers in the readiness document say so.
+22. For Pilot + Calls, later: ask a telecom lawyer about recording and carrier rules, create the Telnyx Call Control application, buy the test-call number, turn on Number Lookup, create the Deepgram key, add the $39 monthly and $390 yearly Stripe prices, add missed-call texts to the campaign, dial the forwarding codes on real phones, and set `CALLS_TIER_ENABLED=true`.
 
 ## Accounts and keys you need to create
 
@@ -254,7 +261,7 @@ How calls are handled:
 - **A caller asks to be forgotten:** `npx tsx scripts/forget-caller.ts "(512) 555-0199"` counts what we hold about that number on every owner's line, and `--delete` removes it (recordings, transcripts, names, alerts). It prints counts only. Run it in the web service's shell (`node dist/scripts/forget-caller.js`): deleting needs the live storage and Telnyx keys, and it refuses to run without them.
 - **Switching the flag off** stops the tier, but a Calls subscriber is never moved to Pilot by it, so no number is given away. The voice webhook answers 404 while it is off, so forwarded callers just hear ringing: don't switch it off with owners on Calls unless you have to.
 
-The Telnyx account should be at verification level 2 before launch: below it, outbound calls (our test calls) stop at 10 an hour, 100 a day and 5 at once across all owners.
+The Telnyx account has to reach the Verified level before launch: registering texts needs it, and below it outbound calls (our test calls) stop at 10 an hour, 100 a day and 5 at once across all owners.
 
 Accounts it needs on top of the Pilot list: a Telnyx Call Control application (`TELNYX_CONNECTION_ID`, webhook at `{PUBLIC_BASE_URL}/webhooks/telnyx-voice`, **webhook API version 2** (a new application defaults to 1, which this code can't read), and the same address again as the failover URL, because Telnyx's reference says a failed delivery is retried there) and a Telnyx number for test calls (`CALLS_TEST_FROM_NUMBER`), Number Lookup enabled on the Telnyx account (for the carrier), a Deepgram key (`DEEPGRAM_API_KEY`), a $39 monthly Stripe price (`STRIPE_PRICE_CALLS_MONTHLY`), and optionally a $390 yearly price (`STRIPE_PRICE_CALLS_ANNUAL`; without it Pilot + Calls is offered monthly only). Yearly is ten times monthly for both plans. Turn on the portal's plan switching between the two prices if owners should be able to change plans themselves.
 

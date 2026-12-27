@@ -30,6 +30,8 @@ export type SiteFacts = {
   refundPolicy: string;
   /** "December 26, 2026": when the terms and privacy pages took effect. */
   legalDate: string;
+  /** Sign-up asks for an invite code (the beta, or a pause in new sign-ups). */
+  inviteOnly?: boolean;
   companyName?: string;
   companyAddress?: string;
 };

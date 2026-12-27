@@ -62,6 +62,7 @@ services:
       - { key: COMPANY_POSTAL_ADDRESS, sync: false }
       - { key: REFUND_POLICY_TEXT, sync: false }
       - { key: LEGAL_EFFECTIVE_DATE, sync: false }
+      - { key: SIGNUP_INVITE_CODE, sync: false } # blank: open to everyone
       - { key: ALERT_WEBHOOK_URL, sync: false }
       - { key: OPERATOR_EMAILS, sync: false }
       - { key: GOOGLE_CLIENT_ID, sync: false }

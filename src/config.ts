@@ -80,6 +80,7 @@ const schema = z.object({
   COMPANY_NAME: z.string().optional(), // legal name, e.g. Profile Pilot LLC
   COMPANY_POSTAL_ADDRESS: z.string().optional(), // one line; a PO box is fine
   REFUND_POLICY_TEXT: z.string().optional(), // replaces the refund sentence on the terms page and the pricing answers
+  SIGNUP_INVITE_CODE: z.string().optional(), // set: only people with this code can sign up. Blank: sign-up is open to everyone
   LEGAL_EFFECTIVE_DATE: z
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/, "must look like 2026-12-26")
