@@ -1,3 +1,4 @@
+import { isLinkText } from "../src/services/review-link.js";
 import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import type { FastifyInstance } from "fastify";
@@ -141,7 +142,7 @@ describe("public site", () => {
 });
 
 describe("the phone demo matches the app", () => {
-  const source = ["services/reviews", "services/photos", "services/inbound", "services/summary", "calls/service"].map((f) => readFileSync(`src/${f}.ts`, "utf8")).join("\n");
+  const source = ["services/reviews", "services/photos", "services/inbound", "services/summary", "services/hours", "services/review-link", "calls/service"].map((f) => readFileSync(`src/${f}.ts`, "utf8")).join("\n");
   // Words around what gets filled in must appear in the service that really sends them.
   const X = "\u0001";
   const call = { name: X, phone: X, summary: X, urgent: true, job: X, urgency: X };
@@ -157,6 +158,12 @@ describe("the phone demo matches the app", () => {
     short: T.short,
     reaction: T.reaction,
     help: T.help({ baseUrl: X, supportEmail: X }),
+    link: T.link({ baseUrl: X }).replace("https://g.page/r/example/review", X),
+    linkForward: T.linkForward(X, X).replace("https://g.page/r/example/review", X),
+    hoursAsk: T.hoursAsk.replace("Closed {day}", X) + X + T.hoursDraft,
+    hoursDone: T.hoursDone.replace("closed {day}", X).replace("open {short}", X).replace("minutes. ", `minutes.${X}`),
+    hoursKept: T.hoursKept,
+    hoursNext: T.hoursNext(X),
     autoOn: T.autoOn,
     autoOff: T.autoOff,
     autoReply: T.autoReply(X, X, 5),
@@ -184,6 +191,7 @@ describe("the phone demo matches the app", () => {
       ..."YES|Yes!|yes, post it|yes please|Yes 👍|👍🏽|✅|k|approve|Sounds good|Looks good, thanks|SKIP|skip please|don’t post it|don't reply|no thank you|pass|No|nope|no way|Thanks for the kind words!|Yes we can fix that Tuesday|No problem, Sam!".split("|"),
     ];
     for (const p of phrases) expect(readAnswer(p), p).toBe(isYes(p) ? "yes" : isSkip(p) ? "skip" : isNo(p) ? "no" : "own");
+    for (const w of ["LINK", "review link please", "Send me my link", "QR code"]) expect([readAnswer(w), isLinkText(w)], w).toEqual(["link", true]);
     for (const w of ["CANCEL", "Stop.", "quit", "UNSUBSCRIBE", "end", "stop please", "Stop texting me", "please stop texting me, thanks", "unsubscribe me"]) expect(readAnswer(w), w).toBe("stop");
     for (const w of ["stop please", "Stop texting me", "please stop texting me, thanks", "unsubscribe me"]) expect(isStopPhrase(w), w).toBe(true);
     expect(isTapback("Liked “Reply YES”")).toBe(true);

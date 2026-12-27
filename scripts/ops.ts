@@ -15,6 +15,7 @@ import { createPgDb } from "../src/db/db.js";
 import { formatUsPhone } from "../src/lib/phone.js";
 import { systemClock } from "../src/lib/time.js";
 import { businessName, getAccount } from "../src/services/accounts.js";
+import { workerHealth } from "../src/services/health.js";
 import {
   audit,
   blockers,
@@ -73,7 +74,8 @@ async function status(ctx: AppContext, print: (line: string) => void): Promise<n
   print(`Texts today: ${o.textsToday.sent} sent, ${o.textsToday.failed} not delivered`);
   const failed = o.failedJobs7d.reduce((n, j) => n + j.n, 0);
   print(`Jobs: ${o.queue.due} due (oldest ${o.queue.oldestDueSeconds}s), ${o.queue.later} for later, ${failed} failed in 7 days`);
-  print(`Scheduler last ran: ${when(o.lastTick)}`);
+  const seen = (await workerHealth(ctx)).workerSeenSecondsAgo;
+  print(`Worker last checked in: ${seen === null ? "never" : `${seen}s ago`}. Scheduler last ran: ${when(o.lastTick)}`);
   print(`Drafts waiting: ${o.drafts.waitingOnOwner} on owners, ${o.drafts.inLine} in line`);
   print(`Estimated spend in 30 days: $${o.spend30d.total.toFixed(2)}`);
   return 0;

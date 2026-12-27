@@ -65,6 +65,7 @@ export function demoData(trades: Trade[], f: SiteFacts): Html {
     own: r.own,
     prompt: T.review(r.stars, r.who, r.text, r.draft),
     posted: T.posted(r.who),
+    waiting: T.hoursNext(r.who),
     readBack: T.readBack(r.who, "{t}"),
     notThat: T.notThat(r.draft),
   });
@@ -74,6 +75,8 @@ export function demoData(trades: Trade[], f: SiteFacts): Html {
     short: T.short,
     reaction: T.reaction,
     help: T.help(f),
+    link: T.link(f),
+    hours: { ask: T.hoursAsk, draft: T.hoursDraft, done: T.hoursDone, kept: T.hoursKept },
     autoOn: T.autoOn,
     autoOff: T.autoOff,
     stopped: T.stopped,
@@ -84,6 +87,7 @@ export function demoData(trades: Trade[], f: SiteFacts): Html {
         t.id,
         {
           business: t.business,
+          forward: T.linkForward(t.owner, t.business),
           rating: t.week.rating,
           total: t.week.total,
           older: t.older,
@@ -117,7 +121,7 @@ export function planCard(f: SiteFacts, plan: "pilot" | "calls"): Html {
   const yearly = plan === "calls" ? f.callsYearly : f.pilotYearly;
   const lines: string[] =
     plan === "pilot"
-      ? ["Review replies, posted on your YES", "Drafts in your own voice", "Auto-replies to star-only reviews, if you want them", "Job photos posted with a caption", "Monday report by text and email", "Email copy of every text we send you"]
+      ? ["Review replies, posted on your YES", "Drafts in your own voice", "Auto-replies to star-only reviews, if you want them", "Job photos posted with a caption", "Closed days and holiday hours, changed by text", "Monday report by text and email", "Email copy of every text we send you"]
       : ["Your own line for missed calls", "Callers answer three short questions", "Name, job and address texted to you", "A test call to check it works", "For US mobile numbers, not landlines"];
   const month = `$${PRICE[plan]}`;
   const year = `$${YEARLY[plan]}`;

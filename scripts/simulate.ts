@@ -56,6 +56,30 @@ owner("new tankless heater in a garage");
 await ownerTexts(t, "new tankless heater in a garage", { media: [{ url, contentType: "image/jpeg" }] });
 show("Owner texts a job photo");
 
+owner("LINK");
+await ownerTexts(t, "LINK");
+show("Owner asks for their review link");
+
+t.mocks.google.profile.regularHours = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"].map((d) => ({ openDay: d, openTime: { hours: 8 }, closeDay: d, closeTime: { hours: 17 } }));
+owner("closed Dec 24");
+await ownerTexts(t, "closed Dec 24");
+owner("YES");
+await ownerTexts(t, "YES");
+show("Owner closes for a day");
+
+// The daily look at the profile: the first one only remembers it. A later one has to see a change twice before it texts.
+const nextDay = async () => {
+  for (let h = 0; h < 24; h++) {
+    t.clock.advance(3600_000);
+    await schedulerTick(t.ctx);
+    await drain(t.ctx);
+  }
+};
+await nextDay();
+t.mocks.google.profile.primaryPhone = "(512) 555-0199";
+await nextDay();
+show("Someone changes the phone number on the profile");
+
 for (let i = 0; i < 14; i++) {
   const date = isoDate(addDays({ year: 2026, month: 11, day: 19 }, i));
   t.mocks.google.metrics.CALL_CLICKS.push({ date, value: i < 7 ? 2 : 3 });

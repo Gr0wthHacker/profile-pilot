@@ -71,12 +71,14 @@
   const STOPS = ["STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT", "REVOKE", "OPTOUT"];
   // The clear opt-outs, like "stop texting me". The app also asks about ones buried in a longer text.
   const OPT_OUT = /^(?:(?:please|pls|ok|just) )*(?:stop (?:texting|messaging)(?: me| us)?|unsubscribe me|opt me out)\b|^stop(?: (?:please|now|it|all|this|these|texts|me|thanks))+$/;
+  const LINK = /^(?:(?:send|get|text)(?: me)? )?(?:(?:my|the|our) )?(?:(?:google )?(?:review )?link|(?:google )?review (?:link|qr(?: code)?)|qr(?: code)?)(?: please| pls| thanks)?$/;
   const TAPBACK = /^(?:Liked|Loved|Disliked|Laughed at|Emphasi[sz]ed|Questioned)\s+[“"']/i;
   const readAnswer = (text) => {
     const word = text.toUpperCase().replace(/[^A-Z]/g, "");
     if (TAPBACK.test(text.trim())) return "tapback";
     if (STOPS.includes(word) || OPT_OUT.test(plain(text))) return "stop";
     if (word === "HELP" || word === "INFO") return "help";
+    if (LINK.test(text.toLowerCase().replace(/[^a-z\s]/g, " ").replace(/\s+/g, " ").trim())) return "link";
     if (word === "AUTOON" || word === "AUTOOFF") return word.toLowerCase();
     if (THUMBS.test(text.replace(/\s+/g, "")) || YES.test(plain(text))) return "yes";
     if (SKIP.test(plain(text))) return "skip";
@@ -95,7 +97,7 @@
     const input = $("say-text");
     const items = $("l-items");
     const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    let trade, step, state, edit, timers, posted, waiting, today;
+    let trade, step, state, edit, timers, posted, waiting, today, hours;
 
     const el = (tag, cls, text) => {
       const n = document.createElement(tag);
@@ -273,6 +275,18 @@
         next(look());
       });
     };
+    /** "Closed Dec 25", the one hours text the demo reads. The app reads many more. */
+    const closedDay = (text) => {
+      const m = /^(?:we(?:'re| are) )?closed (?:on )?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? (\d{1,2})[.!]?$/i.exec(text.trim().replace("’", "'"));
+      if (!m) return null;
+      const d = new Date(`${m[1]} ${m[2]}, 2026`);
+      if (d < new Date(2026, 11, today)) d.setFullYear(2027);
+      return d.getDate() === Number(m[2]) ? d : null;
+    };
+    const fill = (text) => {
+      const short = hours.day.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+      return text.replace("{day}", `${hours.day.toLocaleDateString("en-US", { weekday: "long" })}, ${short}`).replace("{short}", short);
+    };
     /** What the visitor sent, by button or by typing. */
     const say = (text) => {
       const answer = readAnswer(text);
@@ -296,6 +310,23 @@
       if (answer === "tapback") return state === "review" ? aside(data.reaction) : undefined;
       if (answer === "help") return aside(data.help);
       if (answer === "autoon" || answer === "autooff") return aside(answer === "autoon" ? data.autoOn : data.autoOff);
+      if (answer === "link") {
+        return receive(data.link, () => {
+          bubble("in", trade.forward);
+          chips.replaceChildren(...before);
+        });
+      }
+      const day = closedDay(text);
+      if (day) {
+        hours = { day, state: state === "hours" ? hours.state : state, chips: state === "hours" ? hours.chips : before };
+        state = "hours";
+        return receive(fill(data.hours.ask) + (hours.state === "review" ? data.hours.draft : ""), confirm);
+      }
+      if (state === "hours") {
+        if (answer !== "yes" && answer !== "no" && answer !== "skip") return aside(fill(data.hours.ask));
+        state = hours.state;
+        return receive(fill(answer === "yes" ? data.hours.done : data.hours.kept) + (state === "review" ? review().waiting : ""), () => chips.replaceChildren(...hours.chips));
+      }
       if (state !== "review") return aside(data.idle);
       if (answer === "yes") return approve(edit ?? review().draft);
       if (answer === "skip" || (answer === "no" && !edit)) {

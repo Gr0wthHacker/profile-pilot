@@ -213,6 +213,16 @@ export const T = {
   stopped: "Profile Pilot: you're unsubscribed and won't get more texts. Your account will be cancelled and our access to your Google profile removed on {d}. Changed your mind? Reply START before then.",
   started: "Profile Pilot: you're back on. Your account stays open and review drafts will come here again. Reply HELP for help, STOP to cancel.",
   idle: "Nothing is waiting on you right now. Text me a job photo and I'll post it to Google, and new review drafts will come here. Reply HELP for more.",
+  /** LINK: the first of the two texts it brings. */
+  link: (f: Pick<SiteFacts, "baseUrl">) =>
+    `Your Google review link: https://g.page/r/example/review\n\nThe other text is one to forward to customers. Ask everyone, and offer nothing for a review: Google doesn't allow it.\n\nQR code to print: ${f.baseUrl}/card`,
+  linkForward: (owner: string, business: string) => `Hi, it's ${owner} from ${business}. Thanks for having us out. Would you leave us an honest Google review? https://g.page/r/example/review`,
+  /** A closed day. "{day}" is like "Friday, Dec 25", "{short}" like "Dec 25". */
+  hoursAsk: "Closed {day}. Post this to Google? Reply YES, or NO to leave your hours as they are.",
+  hoursDraft: " We'll come back to your review draft after.",
+  hoursDone: "Sent to Google: closed {day}. It usually shows within 10 minutes. To undo it, text: open {short}.",
+  hoursKept: "OK, your hours on Google stay as they are.",
+  hoursNext: (who: string) => `\n\nThe reply to ${who}'s review is still waiting. Reply YES to post that one, or SKIP.`,
   autoReply: (reply: string, who: string, stars: number) => `Auto-reply: posted "${reply}" on ${who}'s ${stars}-star review (stars only, no comment). Text AUTO OFF to stop auto-replies.`,
   missed: (c: Trade["call"]) => `${c.urgent ? "URGENT. " : ""}Missed call from ${c.name}, ${c.phone}: ${c.summary}\n\nCall back: ${c.phone}`,
   week: (w: Trade["week"], calls: boolean) =>
@@ -277,7 +287,10 @@ export function faqs(f: SiteFacts): FaqGroup[] {
         {
           id: "q-else",
           q: "Do you change anything else on my profile?",
-          a: ["No. We post the replies you approve, the photos you send and the posts made from them, plus auto-replies if you turn them on. We don't touch your hours, services, phone number or address."],
+          a: [
+            "Only your hours, and only when you ask. Text \"closed Dec 25\" and we read it back. Nothing changes until you answer YES. Before a holiday we may ask if you're closed.",
+            "We don't touch your services, phone number or address. We do look at your profile once a day, and text you if someone else has changed it or Google has taken it down.",
+          ],
         },
         {
           id: "q-manager",
@@ -328,7 +341,7 @@ export function faqs(f: SiteFacts): FaqGroup[] {
         {
           id: "q-late",
           q: "Will you text me at 2 in the morning?",
-          a: [`Not with a draft. Those come between 8 AM and 9 PM your time. A review that arrives at night waits for the morning, and the ${f.approvalHours} hours start then.`, `A few texts do come when they happen: ${f.calls ? "a missed call, " : ""}an auto-reply you turned on, a customer changing a review you've just answered by text, or a problem with your account.`],
+          a: [`Not with a draft. Those come between 8 AM and 9 PM your time. A review that arrives at night waits for the morning, and the ${f.approvalHours} hours start then.`, `At night you only hear from us ${f.calls ? "about a missed call, or " : ""}when you've just texted us yourself. The rest waits for 8 AM.`],
         },
         {
           id: "q-reject",
@@ -338,12 +351,12 @@ export function faqs(f: SiteFacts): FaqGroup[] {
         {
           id: "q-old",
           q: "Can you answer my old reviews too?",
-          a: ["During setup you get a draft for your newest unanswered review, and you can post it with YES. After that we handle new reviews as they come in. We don't work through the whole backlog."],
+          a: ["During setup you get a draft for your newest unanswered review, and you can post it with YES. After that we handle new reviews as they come in.", "If at least three from the past year have no reply, we ask once whether you'd like to go through them. Text CATCHUP and you get drafts for those, up to three a day."],
         },
         {
           id: "q-ask",
           q: "Do you ask my customers for reviews?",
-          a: ["No. We never text, email or call your customers. We only ever text you."],
+          a: ["No. We never text, email or call your customers. We only ever text you.", "If you'd like to ask them yourself, text LINK. You get your Google review link, a message to forward and a QR code to print."],
         },
       ],
     },
@@ -362,7 +375,7 @@ export function faqs(f: SiteFacts): FaqGroup[] {
         {
           id: "q-photo-size",
           q: "What kind of photos work?",
-          a: ["JPG or PNG, up to 5 MB and at least 250 pixels on each side. Those are Google's limits. If a picture doesn't fit, we tell you why and nothing is posted. Send them one at a time: if you attach several, the first one is posted. We can't post videos."],
+          a: ["JPG or PNG, up to 5 MB and at least 250 pixels on each side. Those are Google's limits. If a picture doesn't fit, we tell you why and nothing is posted. If you attach several to one text, up to ten, they all go in your photos and the first gets the post. We can't post videos."],
         },
         {
           id: "q-monday",

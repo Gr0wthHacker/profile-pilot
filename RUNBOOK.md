@@ -107,7 +107,7 @@ A job was tried several times and stopped. The type is in the title. Open `/ops/
 ### the … process crashed and is restarting
 
 - **Means:** the web service or the worker stopped on an error and the host is starting a new one. Jobs in hand are picked up again within ten minutes.
-- **Check:** that it came back: `/readyz`, and "Scheduler last ran" on `/ops`.
+- **Check:** that it came back: `/readyz`, and "Worker last checked in" on `/ops`.
 - **Do:** if it crashes again and again, go back to the last release at the host, then have it fixed.
 
 ### a page or webhook failed

@@ -222,7 +222,7 @@ export function howPage(f: SiteFacts): string {
 <div class="answers">
 <div><h3>You text YES</h3><p>It's posted, and you get a text to confirm. <q>Looks good</q>, <q>post it</q> or a thumbs-up you type work too. Reacting to our text doesn't count.</p></div>
 <div><h3>You text SKIP or NO</h3><p>The draft is dropped and that review gets no reply from us.</p></div>
-<div><h3>You text your own reply</h3><p>We read it back. YES posts it word for word. NO brings back our draft. You get another ${f.approvalHours} hours to decide.</p></div>
+<div><h3>You text your own reply</h3><p>Or say what to change, like <q>make it shorter</q>, and you get a new draft. Your own words we read back. YES posts it word for word. NO brings back our draft. You get another ${f.approvalHours} hours to decide.</p></div>
 <div><h3>You don't answer</h3><p>After ${f.approvalHours} hours the draft drops. Nothing is posted and nobody chases you.</p></div>
 </div></div>
 <p class="after"><a class="more" href="/reply-to-google-reviews">See ten example replies</a></p>
@@ -232,6 +232,7 @@ ${faqItems([
     { id: "r-changed", q: "The customer changes the review", a: ["If you haven't answered yet, we write a new draft. If you'd already sent your own wording, we keep it and ask again. If the reply is already posted, we leave it."] },
     { id: "r-taken", q: "You already replied on Google", a: ["We see it and leave it alone."] },
     { id: "r-words", q: "Words that mean something else", a: ["HELP gets you help. STOP, CANCEL, END and QUIT close your account, and so do texts like \"stop texting me\". If words like that turn up inside a longer reply, we ask before doing anything."] },
+    { id: "r-more", q: "Other things you can text", a: ["\"Closed Dec 25\" or \"open Dec 24 8am-12pm\" changes your hours for that day, once you say YES. LINK sends your Google review link and a message to forward. HOLIDAYS OFF stops the questions about holidays."] },
   ])}
 <div class="aside"><div><h3>Auto-replies, if you want them</h3>
 <p>Some reviews are just stars, with nothing written. If you switch this on, 4 and 5 star reviews with no comment get a short thank-you right away, day or night, and we text you what was posted. It's off unless you tick the box at setup or text <strong>AUTO ON</strong>. <strong>AUTO OFF</strong> stops it.</p></div>
@@ -257,7 +258,7 @@ ${faqItems([
 <div class="three">
 <figure class="print">${scene(hvac)}<figcaption>You send it with a few words: <span class="pen">${hvac.photoNote}</span></figcaption></figure>
 <div class="paper"><p class="slip-head"><span>What we do</span></p>${list(["Check it against Google's photo limits.", "Write a caption from the picture and your words.", "Add it to your profile's photos.", "Put it up as a post with a Call button.", "Text you the caption, plus the link when Google gives us one."])}</div>
-<div class="paper"><p class="slip-head"><span>What works</span></p><dl class="mini"><div><dt>Type</dt><dd>JPG or PNG. No videos.</dd></div><div><dt>Size</dt><dd>10 KB to 5 MB</dd></div><div><dt>Smallest side</dt><dd>250 pixels</dd></div><div><dt>How many</dt><dd>One per text. If you send more, the first is posted.</dd></div><div><dt>Words after</dt><dd>Sent the photo on its own? What you text in the next minute helps write its caption.</dd></div></dl></div>
+<div class="paper"><p class="slip-head"><span>What works</span></p><dl class="mini"><div><dt>Type</dt><dd>JPG or PNG. No videos.</dd></div><div><dt>Size</dt><dd>10 KB to 5 MB</dd></div><div><dt>Smallest side</dt><dd>250 pixels</dd></div><div><dt>How many</dt><dd>Send up to ten in a text: they all go in your photos, and the first gets the post.</dd></div><div><dt>Words after</dt><dd>Sent the photo on its own? What you text in the next minute helps write its caption.</dd></div></dl></div>
 </div>
 <p class="callout"><strong>Sending it is the yes.</strong> Photos go up without a second question, so leave out faces, house numbers and license plates your customer wouldn't want online.</p>
 </div></section>
