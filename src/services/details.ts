@@ -5,6 +5,7 @@ import { clip, stripContactsAndLinks } from "../lib/text.js";
 import { DAY } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
 import { type Account, businessName, cleanEmail, cleanName, findByMobile, firstName, getAccount, isValidTimeZone, needsCheckout, recordConsent, releaseMobile, unfinishedSignup, ValidationError } from "./accounts.js";
+import { catchUpTrialReminder } from "./billing.js";
 import { sendToOwner } from "./messaging.js";
 import { undoScheduledCancellation } from "./offboarding.js";
 import { hitRateLimit } from "./ratelimit.js";
@@ -198,6 +199,7 @@ export async function completeMobileChange(ctx: AppContext, account: Account, mo
       `UPDATE accounts SET mobile = $2, pending_mobile = NULL, pending_mobile_at = NULL, sms_opted_out_at = NULL, forwarding_verified_at = NULL WHERE id = $1`,
       [a.id, mobile],
     );
+    await catchUpTrialReminder(tc, a);
     // Looks up the new carrier and texts the new phone its forwarding code.
     if (a.plan === "calls") await enqueue(tc, "calls.mobile_changed", { accountId: a.id });
     await sendToOwner(tc, { ...a, mobile, sms_opted_out_at: null }, { kind: "account_changed", body: `Profile Pilot: done. Your review drafts and Monday report come to this number now. Reply HELP for help, STOP to cancel.` });

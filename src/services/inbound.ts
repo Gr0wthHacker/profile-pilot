@@ -3,6 +3,7 @@ import { type AppContext, inTx } from "../context.js";
 import { normalizeUsPhone } from "../lib/phone.js";
 import { catchUpWord, isNo, isSkip, isStopPhrase, isTapback, isYes, mentionsOptOut } from "../lib/replies.js";
 import { DAY, localParts, shortDate } from "../lib/time.js";
+import { catchUpTrialReminder } from "./billing.js";
 import { completeMobileChange, declineMobileChange, pendingMobileChange } from "./details.js";
 import { type Account, findByMobile, isServiceable, recordConsent } from "./accounts.js";
 import { logInbound, sendToOwner } from "./messaging.js";
@@ -323,6 +324,7 @@ async function handleStart(ctx: AppContext, account: Account, messageId: string 
       const now = tc.clock.now().getTime();
       await scheduleLapsedClosing(tc, account.id, new Date(Math.max(now + DAY, account.billing_ended_at.getTime() + tc.config.BILLING_GRACE_DAYS * DAY)));
     }
+    await catchUpTrialReminder(tc, account);
     // STOP before setup was finished: START is their yes to the texts, so setup carries on from here.
     if (!account.sms_opt_in_at && account.consent_at) {
       await tc.db.query(`UPDATE accounts SET sms_opted_out_at = NULL WHERE id = $1`, [account.id]);

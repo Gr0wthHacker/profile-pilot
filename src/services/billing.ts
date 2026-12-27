@@ -215,7 +215,8 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
     case "trial_will_end": {
       const a = await findAccount(ctx, ev);
       // Pending counts too: the card is on file, so the trial ends in a charge whether or not they finished setting up.
-      if (!a || !["pending", "active"].includes(a.status) || a.sms_opted_out_at) return;
+      // Someone inside the STOP grace period counts as well: Stripe says this once, and they may still text START. The job looks again.
+      if (!a || !["pending", "active"].includes(a.status)) return;
       const day = ev.trialEnd ? isoDate(localParts(ev.trialEnd, a.timezone)) : "unknown";
       // Stripe sends this three days before the trial ends (day 11 of 14). The spec's text goes on day 12,
       // two days before, and never at night.
@@ -469,6 +470,19 @@ export async function sendCheckoutReminder(ctx: AppContext, accountId: string): 
 
 /** The trial-ending text goes this many days before the trial ends: day 12 of a 14-day trial. */
 export const TRIAL_TEXT_DAYS_BEFORE = 2;
+
+/**
+ * Back after a STOP (`a` as it was before): the trial reminder may have come due meanwhile, and wasn't sent to someone who
+ * was leaving. They are staying now, so it goes before the first charge. One text either way: the send has its own key.
+ */
+export async function catchUpTrialReminder(ctx: AppContext, a: Account): Promise<void> {
+  const now = ctx.clock.now();
+  if (a.billing_status !== "trialing" || !a.trial_ends_at || !a.sms_opted_out_at || a.trial_ends_at <= now) return;
+  const due = new Date(a.trial_ends_at.getTime() - TRIAL_TEXT_DAYS_BEFORE * DAY);
+  // Not due yet: the job Stripe's event queued is still waiting. An unfinished sign-up's email went out if it was due before the STOP.
+  if (now < due || (a.status === "pending" && a.sms_opted_out_at > due)) return;
+  await enqueue(ctx, "billing.trial_ending", { accountId: a.id, trialEnd: a.trial_ends_at.toISOString() }, { runAt: nextSendableTime(now, a.timezone) });
+}
 
 /** Day-12 text: what we did during the trial, before the first charge. Someone who never finished setting up gets an email instead. */
 export async function sendTrialEndingText(ctx: AppContext, accountId: string, trialEnd: Date | null): Promise<void> {

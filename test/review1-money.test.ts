@@ -1,0 +1,74 @@
+import { describe, expect, it } from "vitest";
+import type { BillingEvent } from "../src/adapters/types.js";
+import { DAY, HOUR } from "../src/lib/time.js";
+import { schedulerTick } from "../src/queue/worker.js";
+import { requireAccount } from "../src/services/accounts.js";
+import { handleBillingEvent } from "../src/services/billing.js";
+import { requestMobileChange } from "../src/services/details.js";
+import { createActiveAccount, createTestEnv, drain, lastText, ownerTexts, type TestEnv, textsTo } from "./helpers.js";
+
+const NEW = "+12145550177";
+const at = (t: TestEnv, days: number) => new Date(t.clock.now().getTime() + days * DAY);
+const subscription = (t: TestEnv, accountId: string, over: Partial<Extract<BillingEvent, { type: "subscription_updated" }>> = {}) =>
+  handleBillingEvent(t.ctx, { type: "subscription_updated", accountId, customerId: "cus_1", subscriptionId: "sub_1", status: "trialing", trialEnd: at(t, 14), periodEnd: at(t, 14), startedAt: t.clock.now(), interval: "month", plan: "pilot", ...over });
+/** Time goes by with the scheduler and the worker running. */
+async function pass(t: TestEnv, days: number, step = 6 * HOUR) {
+  const end = t.clock.now().getTime() + days * DAY;
+  while (t.clock.now().getTime() < end) {
+    t.clock.advance(Math.min(step, end - t.clock.now().getTime()));
+    await schedulerTick(t.ctx);
+    t.clock.advance(1000);
+    await drain(t.ctx);
+  }
+}
+const trialTexts = (t: TestEnv, to?: string) => textsTo(t, to).filter((x) => x.startsWith("Your Profile Pilot trial ends"));
+
+describe("the trial reminder and a STOP that is taken back", () => {
+  /** STOP on day `stop`, Stripe's one event on day 11, START (or a move to a new number) on day `back`. */
+  async function stopAndBack(stop: number, back: number, how: (t: TestEnv, id: string) => Promise<unknown>) {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    const trialEnd = at(t, 14);
+    await subscription(t, a.id);
+    for (let day = 1; day <= back; day++) {
+      await pass(t, 1);
+      if (day === stop) await ownerTexts(t, "STOP");
+      if (day === 11) await handleBillingEvent(t.ctx, { type: "trial_will_end", customerId: "cus_1", trialEnd });
+    }
+    await how(t, a.id);
+    await pass(t, 14 - back - 0.1);
+    expect((await requireAccount(t.ctx, a.id)).status).toBe("active");
+    return t;
+  }
+
+  it("comes once, before the first charge, whenever the START arrives", async () => {
+    for (const [stop, back] of [[10, 11], [10, 12], [11, 13], [12, 13]] as const) {
+      const t = await stopAndBack(stop, back, (x) => ownerTexts(x, "START"));
+      expect(trialTexts(t)).toEqual([expect.stringContaining("Your Profile Pilot trial ends on Dec 16, then it's $24 a month.")]);
+    }
+  });
+
+  it("goes to the new number when that is how they came back", async () => {
+    const t = await stopAndBack(10, 12, async (x, id) => {
+      await requestMobileChange(x.ctx, await requireAccount(x.ctx, id), NEW);
+      await drain(x.ctx);
+      await ownerTexts(x, "YES", { from: NEW });
+    });
+    expect(trialTexts(t, NEW)).toHaveLength(1);
+    expect(trialTexts(t)).toHaveLength(0);
+  });
+
+  it("isn't sent to someone who left", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    const trialEnd = at(t, 14);
+    await subscription(t, a.id);
+    await pass(t, 10);
+    await ownerTexts(t, "STOP");
+    await handleBillingEvent(t.ctx, { type: "trial_will_end", customerId: "cus_1", trialEnd });
+    await pass(t, 3.9);
+    expect(lastText(t)).toContain("you're unsubscribed");
+    expect((await requireAccount(t.ctx, a.id)).status).toBe("deleted");
+    expect(t.mocks.billing.cancelled).toEqual(["sub_1"]);
+  });
+});
