@@ -42,8 +42,8 @@ const TRIAL_NOTICE_MS = 7 * DAY + HOUR;
 const TRIAL_NOTICE_MIN_TRIAL_DAYS = 8;
 
 /**
- * What is due now, for every account or for one. Someone whose email bounces gets what comes before a charge by text
- * instead, if they take texts. Closed and closing accounts, paused or disputed ones, subscriptions set to end before the charge and notices already sent are all left out here.
+ * What is due now, for every account or for one. A disputed payment stops the work but not Stripe: what announces the next charge still goes, the rest waits. Someone whose email bounces gets what comes before a charge by text
+ * instead, if they take texts. Closed and closing accounts, paused ones, subscriptions set to end before the charge and notices already sent are all left out here.
  */
 export async function dueNotices(ctx: AppContext, accountId: string | null = null): Promise<DueNotice[]> {
   const now = ctx.clock.now();
@@ -57,7 +57,7 @@ export async function dueNotices(ctx: AppContext, accountId: string | null = nul
               ((subscription_started_at AT TIME ZONE 'UTC') + make_interval(years => 1 + GREATEST(0, extract(year FROM age($6::timestamptz AT TIME ZONE 'UTC', subscription_started_at AT TIME ZONE 'UTC'))::int))) AT TIME ZONE 'UTC' AS mark
        FROM accounts
        WHERE status IN ('pending', 'active') AND stripe_subscription_id IS NOT NULL AND billing_status IN ('trialing', 'active')
-         AND offboard_at IS NULL AND billing_paused_at IS NULL AND disputed_at IS NULL
+         AND offboard_at IS NULL AND billing_paused_at IS NULL
          AND (email_failed_address IS DISTINCT FROM lower(email) OR (sms_opt_in_at IS NOT NULL AND sms_opted_out_at IS NULL)) AND ($2::uuid IS NULL OR id = $2::uuid)
      ), due AS (
        SELECT id, 'started' AS kind, 'started:' || sub AS key, CASE WHEN billing_status = 'trialing' THEN trial_ends_at ELSE started END AS charge_at, subscription_ends_at
@@ -84,6 +84,7 @@ export async function dueNotices(ctx: AppContext, accountId: string | null = nul
      )
      SELECT id AS account_id, kind, key, charge_at FROM due
      WHERE (subscription_ends_at IS NULL OR subscription_ends_at > charge_at + $8 * interval '1 hour')
+       AND (kind NOT IN ('started', 'year') OR NOT EXISTS (SELECT 1 FROM accounts d WHERE d.id = due.id AND d.disputed_at IS NOT NULL))
        AND NOT EXISTS (SELECT 1 FROM billing_notices n WHERE n.account_id = due.id AND n.key = due.key)
      ORDER BY charge_at, id`,
     [now, accountId, at(-STARTED_WINDOW_DAYS), new Date(now.getTime() + TRIAL_NOTICE_MS), at(10), at(15), at(35), 1, TRIAL_NOTICE_MIN_TRIAL_DAYS,

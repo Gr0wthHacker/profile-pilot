@@ -314,7 +314,7 @@ it.each(Array.from({ length: COUNT }, (_, i) => FIRST + i))("billing life %i", {
   // Everything works again and nobody does anything for some days: what is left has to add up.
   outages.length = 0;
   const settled = now().getTime() + 5 * DAY;
-  while (now().getTime() < settled) await step(settled);
+  while (now().getTime() < settled || stripe.deliveries.length) await step(Math.max(settled, now().getTime() + HOUR));
   await reload();
   const all = await t.ctx.db.query<Account>(`SELECT * FROM accounts`);
   for (const x of all.rows) {

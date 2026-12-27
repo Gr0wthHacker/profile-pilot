@@ -178,6 +178,19 @@ describe("a setup nobody finished", () => {
   });
 });
 
+describe("a yearly renewal while a payment is disputed", () => {
+  it("is announced all the same: Stripe charges for it", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    const renews = new Date(t.clock.now().getTime() + 40 * DAY);
+    await sub(t, a.id, { subscriptionId: "sub_1", status: "active", interval: "year", periodEnd: renews, startedAt: new Date(renews.getTime() - 365 * DAY) });
+    await handleBillingEvent(t.ctx, { type: "dispute_opened", disputeId: "dp_1", customerId: "cus_9", status: "needs_response" });
+    expect((await requireAccount(t.ctx, a.id)).disputed_at).not.toBeNull();
+    await until(t, renews, 6 * HOUR);
+    expect(subjects(t).filter((s) => s.includes("yearly plan renews"))).toHaveLength(2);
+  });
+});
+
 describe("after the database came back from a copy", () => {
   it("nobody who may have finished setup since the copy is cancelled for not finishing", async () => {
     const t = await createTestEnv();
