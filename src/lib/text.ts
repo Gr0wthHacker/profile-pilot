@@ -163,6 +163,7 @@ const NOT_A_FIRST_NAME = new Set(["mr", "mrs", "ms", "miss", "dr", "prof", "sir"
 export function reviewerFirstName(full: string): string {
   if (/^a (google user|customer)$/i.test(full.trim())) return "";
   if (/\b(?:llc|inc|corp|company|services?|plumbing|electric|roofing|hvac)\b/i.test(full)) return ""; // a business, not a person
+  if (full.trim().split(/\s+/).length > 5) return ""; // a sentence, not a name
   const first = (full.replace(EMOJI_RE, " ").trim().split(/\s+/)[0] ?? "").replace(/[.,]+$/, "");
   if (!/^\p{L}[\p{L}\p{M}'’-]+$/u.test(first) || first.length > 20 || NOT_A_FIRST_NAME.has(first.toLowerCase())) return "";
   // "MIKE" and "mike" both greet as "Mike"; "McKay" and "DeShawn" are left as they are.

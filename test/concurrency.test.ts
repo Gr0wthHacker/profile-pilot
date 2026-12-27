@@ -228,7 +228,9 @@ describe.skipIf(!realPg)("real Postgres: texts arriving at the same time", () =>
       await Promise.all([drain(w1), drain(w2)]);
       const row = await t.ctx.db.query<{ status: string }>(`SELECT status FROM review_drafts WHERE id = $1`, [draft.id]);
       const posted = t.mocks.google.replies.length - before;
-      expect([["posted", 1], ["expired", 0]]).toContainEqual([row.rows[0]!.status, posted]);
+      // "awaiting" is the third fair outcome: it expired first, and the YES just after had it texted again.
+      expect([["posted", 1], ["expired", 0], ["awaiting", 0]]).toContainEqual([row.rows[0]!.status, posted]);
+      if (row.rows[0]!.status === "awaiting") await t.ctx.db.query(`UPDATE review_drafts SET status = 'skipped' WHERE id = $1`, [draft.id]);
     }
   });
 

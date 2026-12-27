@@ -404,7 +404,7 @@ export async function promptNext(ctx: AppContext, accountId: string, opts: { upd
   const account = await requireAccount(ctx, accountId);
   if (!isServiceable(account)) return;
   const now = ctx.clock.now();
-  if (inQuietHours(now, account.timezone)) {
+  if (!opts.again && inQuietHours(now, account.timezone)) {
     // Nobody wants a review draft at 3 a.m. Ask in the morning; the 48 hours start then.
     const at = nextSendableTime(now, account.timezone);
     await enqueue(ctx, "review.prompt_next", { accountId, updated: opts.updated, again: opts.again }, { runAt: at, dedupeKey: `prompt_morning:${accountId}:${at.toISOString()}` });
@@ -457,7 +457,7 @@ function excerptOf(stored: StoredReview | null): string {
 
 function promptBody(draft: ReviewDraft, stored: StoredReview | null, who: string, o: { updated?: boolean; again?: boolean; behind: number }): string {
   const age = draft.catch_up && stored ? "Older" : "New";
-  const lead = o.updated ? `${capitalize(who)} updated their review, ${draft.star_rating} stars` : `${o.again ? "Here it is again. " : ""}${age} ${draft.star_rating}-star review from ${who}`;
+  const lead = o.updated ? `${capitalize(who)} updated their review, ${draft.star_rating} stars` : `${o.again ? "That draft expired after 48 hours, so nothing was posted. Here it is again. " : ""}${age} ${draft.star_rating}-star review from ${who}`;
   const head = `${lead}${excerptOf(stored)}`;
   const behind = o.behind ? ` ${o.behind} more ${o.behind === 1 ? "review is" : "reviews are"} waiting after this one.` : "";
   if (!draft.draft_text) return `${head}\n\nI couldn't write a draft this time. Text the reply you'd like posted and I'll read it back first, or reply SKIP.${behind}`;
@@ -659,17 +659,15 @@ export async function reviseDraft(ctx: AppContext, draftId: string, request: str
 /** A YES with nothing waiting, sent soon after a draft expired: text that draft again, so a second YES posts it. */
 export async function yesAfterExpiry(ctx: AppContext, account: Account): Promise<boolean> {
   const since = new Date(ctx.clock.now().getTime() - DAY);
-  const r = await inTx(ctx, async (tc) => {
+  return inTx(ctx, async (tc) => {
     const back = await tc.db.query(
       `UPDATE review_drafts SET status = 'queued', decision = NULL, decided_at = NULL
        WHERE id = (SELECT id FROM review_drafts WHERE account_id = $1 AND status = 'expired' AND decision = 'timeout' AND decided_at > $2 ORDER BY decided_at DESC LIMIT 1) RETURNING id`,
       [account.id, since],
     );
-    if (back.rowCount) await sendToOwner(tc, account, { kind: "info", body: "That draft expired after 48 hours, so nothing was posted. I'll text it to you again now." });
+    if (back.rowCount) await enqueue(tc, "review.prompt_next", { accountId: account.id, again: true });
     return back.rowCount > 0;
   });
-  if (r) await enqueue(ctx, "review.prompt_next", { accountId: account.id, again: true });
-  return r;
 }
 
 // Includes an expiry: a YES meant for a draft that just timed out must not approve the next one unread.

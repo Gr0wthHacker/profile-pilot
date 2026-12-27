@@ -229,6 +229,8 @@ export class MockStorage implements StorageAdapter {
   }
 }
 
+const MOCK_OTHER: Record<string, string> = { pt: "Muito obrigado pela avaliação! Foi um prazer trabalhar com você.", vi: "Cảm ơn quý khách rất nhiều! Rất vui được phục vụ." };
+
 export class MockLlm implements LlmAdapter {
   drafts: DraftInput[] = [];
   captions: Array<Omit<CaptionInput, "image">> = [];
@@ -239,6 +241,8 @@ export class MockLlm implements LlmAdapter {
     const language = guessLanguage(input.reviewText) ?? "en";
     if (language !== "en") {
       const p = plainReply({ starRating: input.starRating, firstName: n, ownerFirstName: input.ownerFirstName, language });
+      const canned = MOCK_OTHER[language];
+      if (canned) return { reply: canned, language, reviewEnglish: "(what the review says, in English)", replyEnglish: "Thank you very much!" };
       if (p) return { reply: p.reply, language, reviewEnglish: "(what the review says, in English)", replyEnglish: p.english };
     }
     if (input.starRating >= 4) return { reply: `Thanks so much${n ? `, ${n}` : ""}! We're glad we could help. - ${input.ownerFirstName}`, language: "en" };

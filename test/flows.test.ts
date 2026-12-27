@@ -166,13 +166,18 @@ describe("text flows: audit fixes", () => {
     expect(lastText(t)).toContain("Lee P.");
   });
 
-  it("a YES just after a draft expired says so, and doesn't approve the next draft unread", async () => {
+  it("a YES just after a draft expired says so and texts it again, and doesn't approve the next draft unread", async () => {
     const t = await createTestEnv();
     const a = await createActiveAccount(t);
     await newReview(t, a.id, { reviewer: "Sam Carter" });
     await runFor(t, 49 * HOUR);
     await ownerTexts(t, "Yes");
     expect(lastText(t)).toContain("expired");
+    expect(lastText(t)).toContain('Draft reply: "Thanks so much, Sam!');
+    expect(t.mocks.google.replies).toHaveLength(0);
+    t.clock.advance(HOUR);
+    await ownerTexts(t, "Yes"); // now they mean it
+    expect(t.mocks.google.replies).toHaveLength(1);
 
     const r1 = await newReview(t, a.id, { reviewer: "Ann Lee" });
     const r2 = await newReview(t, a.id, { reviewer: "Lee Park", stars: 1, comment: "Bad." });
@@ -199,7 +204,7 @@ describe("text flows: audit fixes", () => {
     const a = await createActiveAccount(t);
     const r = await newReview(t, a.id);
     await ownerTexts(t, "Thank you so much. ".repeat(90));
-    expect(lastText(t)).toContain("under 1,500 characters");
+    expect(lastText(t)).toContain("under 1,300 characters");
     expect((await draft(t, r.name))?.pending_edit).toBeNull();
   });
 
