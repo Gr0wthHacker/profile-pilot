@@ -21,7 +21,16 @@ export type VoiceEvent = {
   /** call.speak.ended: "completed", or "call_hangup" when the caller hung up during the prompt. */
   status?: string;
   hangupCause?: string;
+  /** The phone that forwarded the call here, when the carrier says so. */
+  forwardedFrom?: string;
+  /** The carrier's own call screening marked the caller as likely spam. */
+  spamLikely?: boolean;
 };
+
+/** A command was sent to a call that is already over: nothing to retry. */
+export class CallEndedError extends Error {}
+
+export type NumberOrderStatus = "pending" | "success" | "failure";
 
 /** What step of the guided voicemail a call is on. Sent with each command and echoed back in events. */
 export type CallState =
@@ -44,10 +53,16 @@ export interface VoiceAdapter {
   /** Outbound call (used only for the forwarding test call to the owner). */
   placeCall(input: { from: string; to: string; state: CallState; timeoutSeconds: number }): Promise<{ callControlId: string }>;
   downloadRecording(url: string): Promise<{ data: Buffer; contentType: string }>;
+  /** A fresh link to a saved recording (the one in the event lasts minutes), or null if the carrier has none. */
+  recordingUrl(recordingId: string): Promise<string | null>;
   /** Delete the carrier's copy of a recording (we keep our own for 30 days). */
   deleteRecording(recordingId: string): Promise<void>;
-  /** Buy a voice-only local number, preferring the owner's area code and skipping numbers in `avoid`. Throws if the order fails. */
-  orderNumber(areaCode: string | null, avoid?: string[]): Promise<{ phoneNumber: string }>;
+  /**
+   * Buy a voice-only local number, preferring the owner's area code and skipping numbers in `avoid`. Throws if the
+   * order fails. `pendingOrderId` means it is bought but not live yet: check numberOrderStatus before giving it out.
+   */
+  orderNumber(areaCode: string | null, avoid?: string[]): Promise<{ phoneNumber: string; pendingOrderId?: string }>;
+  numberOrderStatus(orderId: string): Promise<NumberOrderStatus>;
   releaseNumber(phoneNumber: string): Promise<void>;
   /** Carrier name for a mobile number, used to show the right forwarding code. */
   lookupCarrier(phoneNumber: string): Promise<string | null>;
@@ -61,8 +76,12 @@ export type VoicemailSummary = {
   callerName: string | null;
   job: string | null;
   urgency: "urgent" | "soon" | "flexible" | "unknown";
-  /** One sentence for the owner's text. */
+  /** One sentence for the owner's text, in English. */
   summary: string;
+  /** The language the caller spoke, when it wasn't English. */
+  language?: string | null;
+  /** The message is plainly a recorded sales or scam call. */
+  spam?: boolean;
 };
 
 export type VoicemailInput = {

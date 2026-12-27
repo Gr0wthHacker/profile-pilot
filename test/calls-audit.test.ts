@@ -60,7 +60,7 @@ describe("Calls tier: audit fixes", () => {
     };
     await oneAnswerCall(t, a.voice_number, "c2", "Dana Lopez");
     await runJobs(t);
-    expect(lastText(t)).toContain("couldn't turn it into text");
+    expect(lastText(t)).toContain("Missed call from Dana Lopez, (512) 555-0199"); // the caller's own words stand in for the summary
     expect(t.mocks.email.sent.at(-1)?.text).toContain("Dana Lopez");
   });
 

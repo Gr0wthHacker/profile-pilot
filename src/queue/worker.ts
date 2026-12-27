@@ -1,4 +1,4 @@
-import { checkForwarding, forwardingTestTimeout, processCall, provisionNumber, queueForwardingChecks, releaseNumber, sweepCall } from "../calls/service.js";
+import { checkForwarding, followUpCall, forwardingTestTimeout, processCall, provisionNumber, queueForwardingChecks, releaseNumber, sweepCall } from "../calls/service.js";
 import type { AppContext } from "../context.js";
 import { offboard, purgeExpired, sweepOffboarding } from "../services/offboarding.js";
 import { sendCheckoutReminder, sendTrialEndingText } from "../services/billing.js";
@@ -48,6 +48,7 @@ const handlers: { [T in JobType]: Handler<T> } = {
   "calls.release": (ctx, p) => releaseNumber(ctx, p.accountId),
   "call.process": (ctx, p) => processCall(ctx, p.callId, p.wait),
   "call.sweep": (ctx, p) => sweepCall(ctx, p.callId),
+  "call.followup": (ctx, p) => followUpCall(ctx, p.callId, p.attempt),
   "call.test_timeout": (ctx, p) => forwardingTestTimeout(ctx, p.testId),
   "calls.check": async (ctx, p) => {
     await checkForwarding(ctx, p.accountId);
