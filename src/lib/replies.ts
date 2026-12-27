@@ -71,7 +71,7 @@ export function isRefundRequest(text: string): boolean {
   const t = text.trim().replace(/[\u2018\u2019']/g, "").toLowerCase().replace(/[^a-z\s]/g, " ").replace(/\s+/g, " ").trim();
   if (!REFUND.test(t)) return false;
   // "I can get you a refund", "we refunded you", "call us for your money back": the owner talking to a customer.
-  if (/\b(?:refund(?:ed|ing)? you|you (?:a |the |your )?(?:full |partial )?(?:refund|money)|your (?:refund|money))\b/.test(t)) return false;
+  if (/\b(?:refund(?:ed|ing)? you|you (?:a |the |your )(?:full |partial )?(?:refund|money)|your (?:refund|money))\b/.test(t)) return false;
   if (t.split(" ").every((w) => REFUND_WORDS.has(w))) return true;
   return /^(?:(?:hi|hey|hello|ok|okay|please|pls) )*(?:refund (?:me|my)|(?:can|could|will|would) you (?:please )?refund (?:me|my)|(?:i|id|we) (?:just )?(?:want|need|would like|like|demand|am requesting|request) (?:a |an |my |our |the )?(?:full )?(?:refund|money back)|(?:can|could|may|how (?:do|can)) (?:i|we) (?:please )?(?:get|have) (?:a |my |our |the )?(?:full )?(?:refund|money back)|give me (?:a |my )?(?:full )?(?:refund|money))\b/.test(t);
 }
