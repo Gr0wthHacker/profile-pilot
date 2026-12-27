@@ -58,9 +58,8 @@ export function draftProblems(i: DraftCheckInput): DraftProblem[] {
   if (Array.from(text).length > i.maxChars) out.push("too_long");
   if (hasContact(text) || hasStreetAddress(text)) out.push("contact");
   if (FAULT.some((re) => re.test(text))) out.push("admits_fault");
-  // A happy customer may praise the free inspection they had. Repeating that back isn't an offer.
-  const praised = i.starRating >= 4 && MONEY_WORDS.exec(text)?.[0] && norm(i.reviewText).includes(norm(MONEY_WORDS.exec(text)![0]));
-  if ((MONEY_WORDS.test(text) && !praised) || WORK_PROMISE.test(text)) out.push("promise");
+  // Even when the review itself says "free inspection": letting its words through would let a review write our offers.
+  if (MONEY_WORDS.test(text) || WORK_PROMISE.test(text)) out.push("promise");
   if (HEALTH.test(text)) out.push("private_detail");
   const want = guessLanguage(i.reviewText);
   const got = guessLanguage(text);
