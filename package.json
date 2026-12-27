@@ -3,13 +3,15 @@
   "version": "0.1.0",
   "description": "Runs a trade business's Google Business Profile by text",
   "scripts": {
-    "dev": "tsx watch src/main.ts",
+    "dev": "tsx watch --env-file-if-exists=.env src/main.ts",
     "start": "node dist/src/main.js",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "migrate": "tsx src/db/migrate-cli.ts",
-    "simulate": "tsx scripts/simulate.ts"
+    "simulate": "tsx scripts/simulate.ts",
+    "loadtest": "tsx scripts/loadtest.ts",
+    "rotate-keys": "tsx scripts/rotate-keys.ts"
   },
   "license": "UNLICENSED",
   "dependencies": {

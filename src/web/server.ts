@@ -88,7 +88,7 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
     reply.header("referrer-policy", "same-origin");
     reply.header("content-security-policy", CSP);
     // Pages show an owner's own texts and forms: no shared cache or back button after signing out should keep one.
-    if (!reply.hasHeader("cache-control") && String(reply.getHeader("content-type") ?? "").startsWith("text/html")) reply.header("cache-control", "no-store");
+    if (!reply.hasHeader("cache-control") && (reply.statusCode >= 300 || String(reply.getHeader("content-type") ?? "").startsWith("text/html"))) reply.header("cache-control", "no-store");
     if (ctx.config.PUBLIC_BASE_URL.startsWith("https://")) reply.header("strict-transport-security", "max-age=31536000");
   });
 

@@ -12,13 +12,13 @@ const MIGRATION_LOCK = 4_172_026;
  * A database migrated by a newer build is fine to run on (a rollback) unless one of those
  * migrations was marked breaking, or doesn't say.
  */
-export async function migrate(db: Db, list: Migration[] = migrations): Promise<string[]> {
+export async function migrate(db: Db, list: Migration[] = migrations, lockTimeoutMs = 15_000): Promise<string[]> {
   return db.tx(async (t) => {
     // Building an index can outlast the normal query limit. Waiting for a table lock can't: every
     // other query on that table would queue up behind us, so give up and let the deploy fail instead.
     await t.query(`SET LOCAL statement_timeout = 0`);
     await t.query(`SELECT pg_advisory_xact_lock($1)`, [MIGRATION_LOCK]);
-    await t.query(`SET LOCAL lock_timeout = '15s'`);
+    await t.query(`SET LOCAL lock_timeout = ${Math.round(lockTimeoutMs)}`);
     await t.query(`CREATE TABLE IF NOT EXISTS schema_migrations (id text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`);
     const cols = await t.query(`SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'schema_migrations' AND column_name = 'breaking'`);
     if (!cols.rows.length) await t.query(`ALTER TABLE schema_migrations ADD COLUMN breaking boolean`);

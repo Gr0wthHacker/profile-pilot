@@ -44,16 +44,42 @@ src/services   reviews, photos, summary, onboarding, billing, inbound texts, off
 src/queue      job queue and worker (scheduler tick every 5 minutes)
 src/web        pages, webhooks, sessions
 test           vitest suites
-scripts        simulate.ts
+scripts        simulate.ts, loadtest.ts, rotate-keys.ts
 ```
 
 ## Operations
 
-- `/healthz` says the process is up. `/readyz` is the health check for the host: it fails when the database is unreachable or a due job has waited more than 15 minutes (worker down or far behind).
-- Logs are one JSON object per line. Request logs leave out query strings, and texts are logged with masked phone numbers.
-- Alerts go to `ALERT_WEBHOOK_URL` (any Slack-style incoming webhook) when a job that matters gives up (offboarding, posting a reply or photo, delivering a text, the daily purge), an account hits the daily text cap (40), or a duplicate Stripe subscription is cancelled. With no URL they are logged.
+- `/healthz` says the process is up. `/readyz` is the health check for the host: it fails only when the database is unreachable, because the host stops sending us traffic (and webhooks) when it fails. `/workerz` fails when no worker has checked in for 3 minutes, a due job has waited 15 minutes, or a missed-call job has waited 2: point an outside uptime monitor at it. The web process looks at the same numbers every minute and alerts, since a dead worker can't.
+- The worker runs `WORKER_CONCURRENCY` jobs at once (8), never two for the same customer, and keeps one slot for missed calls. Monday summaries are queued one a second and daily checks four a second, to stay inside Google's 300 calls a minute and AT&T's 75 texts a minute for a low-volume campaign. A provider's "slow down" doesn't count as a failed attempt.
+- On SIGTERM the app stops taking work, gives running jobs and requests `SHUTDOWN_GRACE_SECONDS`, and hands anything unfinished back to the queue.
+- `npm run loadtest` fills a local Postgres with 2,000 mock customers and measures jobs a minute and webhook times.
+- Logs are one JSON object per line, with a time and the request id (Render's own, also sent back as `x-request-id`) or job id. Requests are logged by route, never by address, and phone numbers, emails and keys are masked in logs, alerts and stored errors.
+- **Deploys and rollbacks.** Migrations run before the new version takes over, so the old one runs on the new schema for about a minute. A rollback works unless a migration it doesn't know was marked `breaking: true` (see `src/db/migrations.ts`).
+- **Delivery receipts.** Telnyx tells us what the carrier did with each text. A failed one shows as not delivered; an owner whose phone keeps failing gets one email a week saying why; we are alerted when at least 5 texts to 3 owners and a fifth of the last hour's fail, or at once when our number, campaign or balance is refused.
+- **Bounced emails.** With `POSTMARK_WEBHOOK_SECRET` set, a hard bounce or a complaint stops our emails to that address, and a bounce tells the owner by text.
+- Alerts that repeat are sent once and then counted. They go to `ALERT_WEBHOOK_URL` (any Slack-style incoming webhook) when a job that matters gives up (offboarding, posting a reply or photo, delivering a text, the daily purge), an account hits the daily text cap (40), a duplicate Stripe subscription is cancelled, the worker goes quiet, or a page or webhook fails. With no URL they are logged.
 - The app refuses to start in production with any mock adapter, a non-https `PUBLIC_BASE_URL`, or a weak encryption key or session secret.
 - `render.yaml` and the `Dockerfile` describe a web service and a worker sharing one Postgres. Nothing has been deployed.
+
+### Changing a secret
+
+`TOKEN_ENCRYPTION_KEY` (nobody has to reconnect Google):
+
+1. Add the new key to `TOKEN_ENCRYPTION_KEYS_OLD` on both services and deploy, so every process can read it.
+2. Swap them: the new key in `TOKEN_ENCRYPTION_KEY`, the old one in `TOKEN_ENCRYPTION_KEYS_OLD`. Deploy.
+3. Run `node dist/scripts/rotate-keys.js` in the web service's shell. When it reports 0 unreadable, clear `TOKEN_ENCRYPTION_KEYS_OLD` and deploy.
+
+`SESSION_SECRET` works the same way with `SESSION_SECRETS_OLD`. Clear the old one after 30 days, when every sign-in made with it has run out. If a secret leaked, skip the waiting: replace it and everyone signs in again. Never change `TRIAL_HASH_SECRET`.
+
+### Telnyx messaging profile
+
+Telnyx handles STOP itself and that can't be turned off: it blocks the owner's number on the whole messaging profile, sends its own reply, and refuses our confirmation (error 40300, which we expect and don't retry). Only START or UNSTOP lifts the block. So set the profile up like this:
+
+- Inbound webhook `{PUBLIC_BASE_URL}/webhooks/telnyx`, API version 2. Put the same address in the failover field: it buys two more tries.
+- Opt-out rule for `*`: keywords STOP, STOPALL, STOP ALL, UNSUBSCRIBE, CANCEL, END, QUIT, REVOKE, OPT OUT, OPTOUT, OPT-OUT. Reply: `Profile Pilot: you're unsubscribed and won't get more texts. Your account will be closed in up to 3 days. Changed your mind? Reply START before then.`
+- Opt-in rule for `*`: keywords START, UNSTOP. Reply: `Profile Pilot: texts are back on.` Don't add YES: owners use it to approve replies.
+- No rule for HELP: the app answers it.
+- AI opt-out detection off. "Stop by anytime!" in a review reply isn't an opt-out.
 
 ## Data rules
 
@@ -72,7 +98,7 @@ In order. Details for each account are in the next section.
 4. Buy the domain for `PUBLIC_BASE_URL` and the sending email.
 5. Get a lawyer's read of the terms and privacy pages and the sign-up text disclosure.
 6. Create the Telnyx account, register the 10DLC brand (needs your EIN) and the Mixed campaign, buy the texting number and set up the messaging profile.
-7. Create the Postmark server and verify the sending domain.
+7. Create the Postmark server, verify the sending domain, and add its webhook (below).
 8. Create the storage bucket and its access key.
 9. Create the Anthropic API key.
 10. Create the Stripe product with the $24 monthly and $240 yearly prices, turn on the customer portal, add the webhook, and set failed payments to cancel after the last retry.
@@ -92,14 +118,14 @@ None of these exist yet. Each one unlocks one `*_MODE=live`.
    - Enable: My Business Account Management, Business Information, Notifications, Business Profile Performance, and the v4 My Business API (reviews, media, local posts).
    - A Pub/Sub topic. Grant `mybusiness-api-pubsub@system.gserviceaccount.com` the Publisher role on it. → `GOOGLE_PUBSUB_TOPIC`
    - A push subscription to `{PUBLIC_BASE_URL}/webhooks/google-pubsub` with authentication on, using a service account you create. → `GOOGLE_PUBSUB_SERVICE_ACCOUNT`, and the audience you set → `GOOGLE_PUBSUB_AUDIENCE`
-2. **Telnyx**: an account, 10DLC brand and a campaign (Mixed use case, with the opt-in flow from the onboarding page), a number on that campaign, a messaging profile with its webhook at `{PUBLIC_BASE_URL}/webhooks/telnyx`. → `TELNYX_API_KEY`, `TELNYX_PUBLIC_KEY`, `TELNYX_MESSAGING_PROFILE_ID`, `TELNYX_FROM_NUMBERS`
-3. **Postmark**: a server and a verified sending domain. → `POSTMARK_SERVER_TOKEN`, `EMAIL_FROM`
+2. **Telnyx**: an account, 10DLC brand and a campaign (Mixed use case, with the opt-in flow from the onboarding page), a number on that campaign, a messaging profile set up as in "Telnyx messaging profile" above. → `TELNYX_API_KEY`, `TELNYX_PUBLIC_KEY`, `TELNYX_MESSAGING_PROFILE_ID`, `TELNYX_FROM_NUMBERS`
+3. **Postmark**: a server and a verified sending domain. → `POSTMARK_SERVER_TOKEN`, `EMAIL_FROM`. On the server's outbound stream add a webhook to `https://postmark:PASSWORD@your-host/webhooks/postmark` for Bounce, Spam complaint and Subscription change. → `POSTMARK_WEBHOOK_SECRET` is the PASSWORD
 4. **Object storage**: an S3-compatible bucket (Cloudflare R2 works) and a key that can read and write it. Photos are shared with Google through short-lived signed links. → `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`
 5. **Anthropic**: an API key. → `ANTHROPIC_API_KEY`. The code defaults to `LLM_MODEL=claude-haiku-5-5`, which fits the spec's per-customer budget.
 6. **Stripe**: a product with a $24 monthly price and a $240 yearly price, the customer portal turned on, and a webhook to `{PUBLIC_BASE_URL}/webhooks/stripe` sending `checkout.session.completed`, `checkout.session.expired`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `customer.subscription.trial_will_end`, `invoice.payment_failed`, `charge.dispute.created`, `charge.dispute.closed`. Under failed payments, set Stripe to cancel the subscription (or mark it unpaid) after its last retry: the app keeps a past-due account working until Stripe says otherwise. → `STRIPE_SECRET_KEY`, `STRIPE_PRICE_PILOT_MONTHLY`, `STRIPE_PRICE_PILOT_ANNUAL` (optional; without it only monthly is offered), `STRIPE_WEBHOOK_SECRET`
 7. **Alerts (optional)**: a Slack incoming webhook or similar. → `ALERT_WEBHOOK_URL`
 8. **A lawyer's read of the terms and privacy pages** (`src/web/legal.ts`). The wording is a starting draft, and the 10DLC campaign reviewers will look at both pages and the sign-up disclosure.
-9. **A host and Postgres** (any Node host plus managed Postgres). → `DATABASE_URL`, `PUBLIC_BASE_URL`, and generate `TOKEN_ENCRYPTION_KEY` and `SESSION_SECRET` with `openssl rand -base64 32`.
+9. **A host and Postgres** (any Node host plus managed Postgres). → `DATABASE_URL`, `PUBLIC_BASE_URL`, and generate `TOKEN_ENCRYPTION_KEY`, `SESSION_SECRET` and `TRIAL_HASH_SECRET` with `openssl rand -base64 32` (`render.yaml` has Render make them). Keep a copy somewhere safe.
 
 ## Calls tier ($39), behind a flag
 

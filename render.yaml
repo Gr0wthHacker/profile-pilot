@@ -1,21 +1,60 @@
 # Render blueprint, kept here for when hosting is chosen. Nothing has been deployed.
+# Checked against render.com/docs/blueprint-spec in December 2026.
+#
 # One web service (pages + webhooks) and one background worker, sharing a Postgres database.
-# Secrets are marked sync: false so they are entered in the dashboard, never committed.
-# Check the env group syntax (sync: false inside groups) against Render's blueprint docs before the first deploy.
+# - "sync: false" values are typed into the dashboard once, on the web service, when the blueprint is first created.
+#   Render doesn't allow them in an env group, so the worker reads each one from the web service (fromService).
+#   After the first deploy, open the worker's Environment page and check none is empty. The app refuses to
+#   start and names what is missing if one is.
+# - Render ignores "sync: false" values added here later: type those in by hand.
+# - Leave a value blank to mean "not set".
 databases:
   - name: profile-pilot-db
-    plan: basic-256mb
+    plan: 0.1c-256mb # smallest; 100 connections. Move up for point-in-time recovery needs or when CPU stays busy
+    region: oregon # can't be changed later, and all three must match
     postgresMajorVersion: "17"
+    ipAllowList: [] # nothing outside Render can connect. Without this line the database is open to the internet
 
 envVarGroups:
   - name: profile-pilot-shared
     envVars:
-      - key: NODE_ENV
-        value: production
-      - { key: PUBLIC_BASE_URL, sync: false }
-      - { key: TOKEN_ENCRYPTION_KEY, sync: false }
-      - { key: SESSION_SECRET, sync: false }
+      - { key: NODE_ENV, value: production }
       - { key: ADAPTER_MODE, value: live }
+      # Made by Render, 32 random bytes each. Copy all three into a password manager after the first deploy:
+      # without TOKEN_ENCRYPTION_KEY every owner has to connect Google again.
+      - { key: TOKEN_ENCRYPTION_KEY, generateValue: true }
+      - { key: SESSION_SECRET, generateValue: true }
+      - { key: TRIAL_HASH_SECRET, generateValue: true }
+      - { key: DATABASE_SSL, value: require } # Render's internal certificate is self-signed, so "verify" can't work
+      - { key: LLM_MODEL, value: claude-haiku-5-5 }
+      - { key: S3_REGION, value: auto } # auto for Cloudflare R2; the bucket's region on AWS
+      - { key: WORKER_CONCURRENCY, value: "8" }
+      - { key: CALLS_TIER_ENABLED, value: "false" }
+
+services:
+  - type: web
+    name: profile-pilot-web
+    runtime: docker
+    plan: 0.5c-512mb
+    region: oregon
+    autoDeployTrigger: checksPass
+    preDeployCommand: node dist/src/db/migrate-cli.js
+    # Database only. Never point this at the queue: failing it for 60 seconds restarts the web service.
+    healthCheckPath: /readyz
+    maxShutdownDelaySeconds: 30
+    envVars:
+      - fromGroup: profile-pilot-shared
+      - key: DATABASE_URL
+        fromDatabase: { name: profile-pilot-db, property: connectionString }
+      - { key: RUN_WORKER, value: "false" }
+      - { key: SHUTDOWN_GRACE_SECONDS, value: "25" }
+      # Render only adds to X-Forwarded-For, so its first entry can be made up. Cloudflare, in front of Render, sets this
+      # header itself. The hop count is the fallback. Check with the "client address check" log line after deploying.
+      - { key: CLIENT_IP_HEADER, value: cf-connecting-ip }
+      - { key: TRUST_PROXY_HOPS, value: "2" }
+      - { key: PUBLIC_BASE_URL, sync: false }
+      - { key: SUPPORT_EMAIL, sync: false }
+      - { key: ALERT_WEBHOOK_URL, sync: false }
       - { key: GOOGLE_CLIENT_ID, sync: false }
       - { key: GOOGLE_CLIENT_SECRET, sync: false }
       - { key: GOOGLE_PUBSUB_TOPIC, sync: false }
@@ -26,39 +65,63 @@ envVarGroups:
       - { key: TELNYX_MESSAGING_PROFILE_ID, sync: false }
       - { key: TELNYX_FROM_NUMBERS, sync: false }
       - { key: POSTMARK_SERVER_TOKEN, sync: false }
+      - { key: POSTMARK_WEBHOOK_SECRET, sync: false }
       - { key: EMAIL_FROM, sync: false }
       - { key: S3_BUCKET, sync: false }
-      - { key: S3_REGION, sync: false }
       - { key: S3_ENDPOINT, sync: false }
       - { key: S3_ACCESS_KEY_ID, sync: false }
       - { key: S3_SECRET_ACCESS_KEY, sync: false }
       - { key: ANTHROPIC_API_KEY, sync: false }
-      - { key: LLM_MODEL, value: claude-haiku-5-5 }
       - { key: STRIPE_SECRET_KEY, sync: false }
       - { key: STRIPE_WEBHOOK_SECRET, sync: false }
       - { key: STRIPE_PRICE_PILOT_MONTHLY, sync: false }
-      - { key: ALERT_WEBHOOK_URL, sync: false }
-
-services:
-  - type: web
-    name: profile-pilot-web
-    runtime: docker
-    plan: starter
-    healthCheckPath: /readyz
-    envVars:
-      - fromGroup: profile-pilot-shared
-      - key: RUN_WORKER
-        value: "false"
-      - key: DATABASE_URL
-        fromDatabase: { name: profile-pilot-db, property: connectionString }
+      - { key: STRIPE_PRICE_PILOT_ANNUAL, sync: false }
+      # Calls tier: leave blank until CALLS_TIER_ENABLED is true.
+      - { key: TELNYX_CONNECTION_ID, sync: false }
+      - { key: CALLS_TEST_FROM_NUMBER, sync: false }
+      - { key: DEEPGRAM_API_KEY, sync: false }
+      - { key: STRIPE_PRICE_CALLS_MONTHLY, sync: false }
+      - { key: STRIPE_PRICE_CALLS_ANNUAL, sync: false }
   - type: worker
     name: profile-pilot-worker
     runtime: docker
-    plan: starter
+    plan: 0.5c-512mb
+    region: oregon
+    autoDeployTrigger: checksPass
     dockerCommand: node dist/src/main.js --worker-only
+    # Long enough for a slow Google or AI call to finish before the old worker is stopped.
+    maxShutdownDelaySeconds: 60
     envVars:
       - fromGroup: profile-pilot-shared
-      - key: RUN_WORKER
-        value: "true"
       - key: DATABASE_URL
         fromDatabase: { name: profile-pilot-db, property: connectionString }
+      - { key: SHUTDOWN_GRACE_SECONDS, value: "50" }
+      - { key: PUBLIC_BASE_URL, fromService: { type: web, name: profile-pilot-web, envVarKey: PUBLIC_BASE_URL } }
+      - { key: SUPPORT_EMAIL, fromService: { type: web, name: profile-pilot-web, envVarKey: SUPPORT_EMAIL } }
+      - { key: ALERT_WEBHOOK_URL, fromService: { type: web, name: profile-pilot-web, envVarKey: ALERT_WEBHOOK_URL } }
+      - { key: GOOGLE_CLIENT_ID, fromService: { type: web, name: profile-pilot-web, envVarKey: GOOGLE_CLIENT_ID } }
+      - { key: GOOGLE_CLIENT_SECRET, fromService: { type: web, name: profile-pilot-web, envVarKey: GOOGLE_CLIENT_SECRET } }
+      - { key: GOOGLE_PUBSUB_TOPIC, fromService: { type: web, name: profile-pilot-web, envVarKey: GOOGLE_PUBSUB_TOPIC } }
+      - { key: GOOGLE_PUBSUB_AUDIENCE, fromService: { type: web, name: profile-pilot-web, envVarKey: GOOGLE_PUBSUB_AUDIENCE } }
+      - { key: GOOGLE_PUBSUB_SERVICE_ACCOUNT, fromService: { type: web, name: profile-pilot-web, envVarKey: GOOGLE_PUBSUB_SERVICE_ACCOUNT } }
+      - { key: TELNYX_API_KEY, fromService: { type: web, name: profile-pilot-web, envVarKey: TELNYX_API_KEY } }
+      - { key: TELNYX_PUBLIC_KEY, fromService: { type: web, name: profile-pilot-web, envVarKey: TELNYX_PUBLIC_KEY } }
+      - { key: TELNYX_MESSAGING_PROFILE_ID, fromService: { type: web, name: profile-pilot-web, envVarKey: TELNYX_MESSAGING_PROFILE_ID } }
+      - { key: TELNYX_FROM_NUMBERS, fromService: { type: web, name: profile-pilot-web, envVarKey: TELNYX_FROM_NUMBERS } }
+      - { key: POSTMARK_SERVER_TOKEN, fromService: { type: web, name: profile-pilot-web, envVarKey: POSTMARK_SERVER_TOKEN } }
+      - { key: POSTMARK_WEBHOOK_SECRET, fromService: { type: web, name: profile-pilot-web, envVarKey: POSTMARK_WEBHOOK_SECRET } }
+      - { key: EMAIL_FROM, fromService: { type: web, name: profile-pilot-web, envVarKey: EMAIL_FROM } }
+      - { key: S3_BUCKET, fromService: { type: web, name: profile-pilot-web, envVarKey: S3_BUCKET } }
+      - { key: S3_ENDPOINT, fromService: { type: web, name: profile-pilot-web, envVarKey: S3_ENDPOINT } }
+      - { key: S3_ACCESS_KEY_ID, fromService: { type: web, name: profile-pilot-web, envVarKey: S3_ACCESS_KEY_ID } }
+      - { key: S3_SECRET_ACCESS_KEY, fromService: { type: web, name: profile-pilot-web, envVarKey: S3_SECRET_ACCESS_KEY } }
+      - { key: ANTHROPIC_API_KEY, fromService: { type: web, name: profile-pilot-web, envVarKey: ANTHROPIC_API_KEY } }
+      - { key: STRIPE_SECRET_KEY, fromService: { type: web, name: profile-pilot-web, envVarKey: STRIPE_SECRET_KEY } }
+      - { key: STRIPE_WEBHOOK_SECRET, fromService: { type: web, name: profile-pilot-web, envVarKey: STRIPE_WEBHOOK_SECRET } }
+      - { key: STRIPE_PRICE_PILOT_MONTHLY, fromService: { type: web, name: profile-pilot-web, envVarKey: STRIPE_PRICE_PILOT_MONTHLY } }
+      - { key: STRIPE_PRICE_PILOT_ANNUAL, fromService: { type: web, name: profile-pilot-web, envVarKey: STRIPE_PRICE_PILOT_ANNUAL } }
+      - { key: TELNYX_CONNECTION_ID, fromService: { type: web, name: profile-pilot-web, envVarKey: TELNYX_CONNECTION_ID } }
+      - { key: CALLS_TEST_FROM_NUMBER, fromService: { type: web, name: profile-pilot-web, envVarKey: CALLS_TEST_FROM_NUMBER } }
+      - { key: DEEPGRAM_API_KEY, fromService: { type: web, name: profile-pilot-web, envVarKey: DEEPGRAM_API_KEY } }
+      - { key: STRIPE_PRICE_CALLS_MONTHLY, fromService: { type: web, name: profile-pilot-web, envVarKey: STRIPE_PRICE_CALLS_MONTHLY } }
+      - { key: STRIPE_PRICE_CALLS_ANNUAL, fromService: { type: web, name: profile-pilot-web, envVarKey: STRIPE_PRICE_CALLS_ANNUAL } }
