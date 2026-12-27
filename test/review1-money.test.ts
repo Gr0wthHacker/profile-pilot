@@ -72,3 +72,23 @@ describe("the trial reminder and a STOP that is taken back", () => {
     expect(t.mocks.billing.cancelled).toEqual(["sub_1"]);
   });
 });
+
+const lapse = (t: TestEnv, subscriptionId = "sub_1") => handleBillingEvent(t.ctx, { type: "subscription_deleted", customerId: "cus_1", subscriptionId, reason: "payment_failed" });
+
+describe("STOP from someone whose subscription lapsed", () => {
+  it("names the day the account really closes, and START until then takes it back", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    await lapse(t);
+    await pass(t, 12, 12 * HOUR);
+    expect(lastText(t)).toBe("Profile Pilot: your account closes on Dec 16 because your subscription ended. To keep it, restart at https://pilot.test/history. If you don't want it, there's nothing to do.");
+    await ownerTexts(t, "STOP");
+    expect(lastText(t)).toContain("removed on Dec 16. Changed your mind? Reply START before then.");
+    const job = await t.ctx.db.query<{ run_at: Date }>(`SELECT run_at FROM jobs WHERE dedupe_key = $1`, [`offboard:${a.id}`]);
+    expect((await requireAccount(t.ctx, a.id)).offboard_at).toEqual(job.rows[0]!.run_at);
+    await pass(t, 1.5);
+    expect(await ownerTexts(t, "START")).toBe("start");
+    await pass(t, 0.5);
+    expect((await requireAccount(t.ctx, a.id)).status).toBe("active");
+  });
+});

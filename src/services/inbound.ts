@@ -272,6 +272,8 @@ function stopDeadline(ctx: AppContext, account: Account): Date {
   for (const charge of [trial, renewal]) {
     if (charge && charge.getTime() - CLOSE_BEFORE_CHARGE_MS < at.getTime()) at = new Date(Math.max(now.getTime(), charge.getTime() - CLOSE_BEFORE_CHARGE_MS));
   }
+  // Already closing sooner, because the subscription lapsed: that date stands.
+  if (account.offboard_at && account.offboard_at < at) at = new Date(Math.max(now.getTime(), account.offboard_at.getTime()));
   return at;
 }
 

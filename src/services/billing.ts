@@ -313,13 +313,13 @@ export async function sendBillingEndedNotice(ctx: AppContext, p: { accountId: st
   const body = a.disputed_at
     ? `Your Profile Pilot subscription ended while a card payment is disputed. Your account closes on ${by} unless that's settled. Questions: ${ctx.config.SUPPORT_EMAIL}`
     : p.reminder
-    ? `Profile Pilot: your account closes on ${by} because your subscription ended. To keep it, restart at ${url}. To close it now, reply STOP.`
+    ? `Profile Pilot: your account closes on ${by} because your subscription ended. To keep it, restart at ${url}. If you don't want it, there's nothing to do.`
     : `Your Profile Pilot subscription ${why}, so review replies and posts are on hold. Restart by ${by} at ${url} to keep your account. After that we close it and delete its data.`;
   if (a.status === "active" && a.sms_opt_in_at) {
     await sendToOwner(ctx, a, { kind: "billing_ended", body, once: `billing_ended:${p.endedAt}:${p.reminder ? "reminder" : "first"}` });
     return;
   }
-  await ctx.adapters.email.send({ to: a.email, subject: "Profile Pilot: your subscription ended", text: `Hi ${a.owner_name.split(/\s+/)[0]},\n\n${body.replace(" To close it now, reply STOP.", "")}\n\nProfile Pilot` });
+  await ctx.adapters.email.send({ to: a.email, subject: "Profile Pilot: your subscription ended", text: `Hi ${a.owner_name.split(/\s+/)[0]},\n\n${body}\n\nProfile Pilot` });
 }
 
 /**
