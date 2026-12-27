@@ -39,7 +39,7 @@ npm install
 npm test            # full suite on in-process Postgres, all services mocked
 npm run simulate    # prints a walk-through of the texts an owner would get
 npm run dev         # web app on http://localhost:3000 with mocks
-npm run preview:site # the public site as one file, preview/index.html (add "-- pilot" for the Pilot-only version)
+npm run preview:site # the site, the owner's pages and the console with made-up customers in one file, preview/index.html (add "-- pilot" for the Pilot-only version)
 ```
 
 With `ADAPTER_MODE=mock` (the default) nothing leaves your machine: Google, Telnyx, Postmark, S3, Anthropic and Stripe are all in-memory mocks, and with no `DATABASE_URL` the app uses PGlite. In dev, Stripe Checkout is replaced by `/dev/mock-checkout` and Google sign-in redirects straight back.
@@ -59,7 +59,7 @@ src/web        setup and account pages, webhooks, sessions
 src/web/site   the public site: copy and sample data (content.ts), pages, drawn job photos
 public/site    its stylesheet, demo script, font, icons and share picture
 test           vitest suites
-scripts        simulate.ts, ops.ts (command line for the operator), backup.ts, rotate-keys.ts, disconnect-google.ts, loadtest.ts
+scripts        simulate.ts, preview-site.ts and preview-app.ts (the preview file), ops.ts (command line for the operator), backup.ts, rotate-keys.ts, disconnect-google.ts, loadtest.ts
 ```
 
 ## Public site
