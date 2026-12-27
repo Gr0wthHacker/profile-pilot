@@ -171,6 +171,7 @@ export function safeMessage(message: string): string {
   return redact(String(message))
     .replace(/\[phone \.\.\d+\]/g, "[phone]")
     .replace(/(\bfailed with \d{3})\b[\s\S]*/, "$1")
+    .replace(/(\bhttps?:\/\/[^\s?#]+)[?#]\S*/g, "$1") // an address may go, what was asked of it may not
     .replace(/[{<][\s\S]*/, "[...]")
     .replace(/"[\s\S]*"?/, "[...]")
     .replace(/(?<!\w)['`][\s\S]*['`](?!\w)/, "[...]")

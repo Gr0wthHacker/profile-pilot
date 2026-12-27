@@ -1,5 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
+import { safeMessage } from "../src/lib/error-report.js";
+import { redact } from "../src/lib/redact.js";
 import { isLooseYes, isYes } from "../src/lib/replies.js";
 import { drain } from "../src/queue/worker.js";
 import { draftForReview, promptNext } from "../src/services/reviews.js";
@@ -122,5 +124,13 @@ describe("the printed cards", () => {
     const huge = await page(`Rivera ${"Plumbing Heating Cooling Drains ".repeat(8)}`);
     expect(huge).toContain('class="sheet s-card longer"');
     expect(/<b>([^<]+)<\/b>/.exec(huge)![1]!.length).toBeLessThanOrEqual(150);
+  });
+});
+
+describe("what leaves us in an error", () => {
+  it("has no address in it, whatever letters it is written in, and nothing from a link's query", () => {
+    expect(redact("Invalid To address: rené@exämple.com")).toBe("Invalid To address: [email]");
+    expect(redact("GET /x?access_token=ya29.abcdef&client_secret=shh12345 refused")).toBe("GET /x?access_token=[hidden]&client_secret=[hidden] refused");
+    expect(safeMessage("Got nothing from https://api.example.com/v4/find?name=Maria+Rivera in time")).toBe("Got nothing from https://api.example.com/v4/find in time");
   });
 });
