@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { Plan } from "../adapters/types.js";
 import type { AppContext } from "../context.js";
 import { randomToken } from "../lib/crypto.js";
 import { formatUsPhone, normalizeUsPhone } from "../lib/phone.js";
@@ -9,6 +10,7 @@ import { hitRateLimit } from "../services/ratelimit.js";
 import { allowedPlan, annualOffered, handleBillingEvent, priceLabel, startCheckout } from "../services/billing.js";
 import { maskPhone } from "../services/messaging.js";
 import { requestCancellation } from "../services/offboarding.js";
+import { trialUsedBefore } from "../services/trials.js";
 import { AUTO_REPLY_TEXT, CONSENT_TEXT, connectGoogle, FREE_NOTICE, giveConsent, listLocationsFor, onboardingStep, selectLocation, sendOptInPrompt, UserFacingError } from "../services/onboarding.js";
 import {
   checkCsrf,
@@ -110,6 +112,9 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
   const STEPS = ["billing", "google", "location", "consent", "texting", "done"] as const;
   const notYet = (a: Account, step: (typeof STEPS)[number]) => STEPS.indexOf(onboardingStep(a, billingRequired)) < STEPS.indexOf(step);
 
+  /** The way out for someone who added a card and hasn't finished setting up: the history page, with its cancel button, isn't open to them yet. */
+  const leave = (a: Account) => (a.billing_status === "none" ? "" : html`<p class="muted">Changed your mind? <a href="/account/cancel">Cancel your account</a></p>`);
+
   app.get("/onboarding", async (req, reply) => {
     const a = await current(req);
     if (!a) return reply.redirect("/");
@@ -117,6 +122,21 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
     const q = req.query as Body;
     switch (step) {
       case "billing":
+        // Someone who has had their trial is charged at checkout, so the page has to say so.
+        if (await trialUsedBefore(ctx, a)) {
+          const buy = (plan: Plan, name: string) => html`<h2>${name}, ${priceLabel("month", plan)}${annualOffered(ctx, plan) ? ` or ${priceLabel("year", plan)}` : ""}</h2>
+<a class="btn" href="/onboarding/billing?plan=${plan}">Start ${name}, ${priceLabel("month", plan)}</a>
+${annualOffered(ctx, plan) ? html`<p><a class="btn btn-quiet" href="/onboarding/billing?plan=${plan}&interval=year">Start ${name}, ${priceLabel("year", plan)}</a></p>` : ""}`;
+          return send(
+            reply,
+            page(
+              "Start your plan",
+              html`<h1>Welcome back</h1><div class="card"><p>You've already had your free trial, so your card is charged today. You can cancel any time by texting CANCEL.</p>
+${q.checkout === "cancelled" ? html`<p class="error">Checkout was cancelled. You can try again.</p>` : ""}
+${buy("pilot", "Pilot")}${ctx.config.CALLS_TIER_ENABLED ? buy("calls", "Pilot + Calls") : ""}</div>`,
+            ),
+          );
+        }
         return send(
           reply,
           page(
@@ -143,7 +163,7 @@ ${annualOffered(ctx) ? html`<p><a class="btn btn-quiet" href="/onboarding/billin
             "Connect Google",
             html`<h1>Connect your Google profile</h1><div class="card">
 <p>Sign in with the Google account that owns or manages your business profile, and allow Profile Pilot to manage it.</p>
-<a class="btn" href="/auth/google/start">Connect Google</a></div>`,
+<a class="btn" href="/auth/google/start">Connect Google</a></div>${leave(a)}`,
           ),
         );
       case "location":
@@ -164,7 +184,7 @@ ${q.error ? html`<p class="error" role="alert">${q.error === "limit" ? "You've a
 <h2>Wrong number?</h2>
 <form method="post" action="/onboarding/mobile" class="inline"><input type="hidden" name="csrf" value="${csrfFor(a)}">
 <div style="flex:1 1 200px"><label for="new_mobile">Your mobile number</label><input id="new_mobile" name="mobile" type="tel" inputmode="tel" autocomplete="tel" required></div>
-<button class="btn btn-quiet" type="submit">Update and text me</button></form></div>`,
+<button class="btn btn-quiet" type="submit">Update and text me</button></form></div>${leave(a)}`,
           ),
         );
       case "done":
@@ -264,7 +284,7 @@ ${q.error ? html`<p class="error" role="alert">${q.error === "limit" ? "You've a
         reply,
         page(
           "No profiles found",
-          html`<h1>No business profiles found</h1><div class="card"><p>The Google account you connected doesn't manage any business profiles. Connect the Google account that owns your profile.</p><a class="btn" href="/auth/google/start">Connect a different Google account</a></div>`,
+          html`<h1>No business profiles found</h1><div class="card"><p>The Google account you connected doesn't manage any business profiles. Connect the Google account that owns your profile.</p><a class="btn" href="/auth/google/start">Connect a different Google account</a></div>${leave(a)}`,
         ),
       );
     }
@@ -280,7 +300,7 @@ ${locations.map(
   (l, i) =>
     html`<label class="check"><input type="radio" name="location" value="${l.accountName}|${l.locationId}" ${i === 0 ? html`checked` : ""} required> ${l.title}</label>`,
 )}
-<button type="submit">Use this profile</button></form>`,
+<button type="submit">Use this profile</button></form>${leave(a)}`,
       ),
     );
   });
@@ -321,7 +341,7 @@ ${error ? html`<p class="error">${error}</p>` : ""}
 <label class="check"><input type="checkbox" name="auto_reply" value="yes"> <span>${AUTO_REPLY_TEXT} <em>(Optional.)</em></span></label>
 <p class="muted">${FREE_NOTICE}</p>
 <p class="muted">After each post or reply we text you to confirm what changed.</p>
-<button type="submit">Agree and continue</button></form>`,
+<button type="submit">Agree and continue</button></form>${leave(a)}`,
     );
   }
 

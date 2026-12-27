@@ -127,8 +127,8 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
         const pausedAt = ev.collectionPaused === undefined ? before.billing_paused_at : ev.collectionPaused ? (before.billing_paused_at ?? now) : null;
         await t.query(
           `UPDATE accounts SET stripe_customer_id = $2, stripe_subscription_id = $3, billing_status = $4, trial_ends_at = $5, billing_event_at = COALESCE($6, billing_event_at),
-             billing_interval = COALESCE($7, billing_interval), billing_paused_at = $8 WHERE id = $1`,
-          [a.id, ev.customerId, ev.subscriptionId, ev.status, ev.trialEnd, ev.created ?? null, ev.interval ?? null, pausedAt],
+             billing_interval = COALESCE($7, billing_interval), billing_paused_at = $8, current_period_ends_at = COALESCE($9, current_period_ends_at) WHERE id = $1`,
+          [a.id, ev.customerId, ev.subscriptionId, ev.status, ev.trialEnd, ev.created ?? null, ev.interval ?? null, pausedAt, ev.periodEnd ?? null],
         );
         const after: Account = { ...before, billing_status: ev.status, billing_paused_at: pausedAt };
         const texting = before.status === "active" && before.sms_opt_in_at !== null && before.sms_opted_out_at === null;
@@ -163,7 +163,8 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
     }
     case "trial_will_end": {
       const a = await findAccount(ctx, ev);
-      if (!a || a.status !== "active" || a.sms_opted_out_at) return;
+      // Pending counts too: the card is on file, so the trial ends in a charge whether or not they finished setting up.
+      if (!a || !["pending", "active"].includes(a.status) || a.sms_opted_out_at) return;
       const day = ev.trialEnd ? isoDate(localParts(ev.trialEnd, a.timezone)) : "unknown";
       // Stripe sends this three days before the trial ends (day 11 of 14). The spec's text goes on day 12,
       // two days before, and never at night.
@@ -309,11 +310,12 @@ export async function sendCheckoutReminder(ctx: AppContext, accountId: string): 
   const a = await getAccount(ctx, accountId);
   if (!a || a.status !== "pending" || a.billing_status !== "none" || a.checkout_reminder_at) return;
   await ctx.db.query(`UPDATE accounts SET checkout_reminder_at = $2 WHERE id = $1`, [a.id, ctx.clock.now()]);
+  const unpaid = (await trialUsedBefore(ctx, a)) ? "your plan hasn't started" : `your ${ctx.config.TRIAL_DAYS}-day free trial hasn't started`;
   await ctx.adapters.email.send({
     to: a.email,
     subject: "Profile Pilot: your setup isn't finished",
     text:
-      `Hi ${a.owner_name.split(/\s+/)[0]},\n\nYou started setting up Profile Pilot but didn't add a card, so your 14-day free trial hasn't started and nothing has been charged.\n\n` +
+      `Hi ${a.owner_name.split(/\s+/)[0]},\n\nYou started setting up Profile Pilot but didn't add a card, so ${unpaid} and nothing has been charged.\n\n` +
       `To pick up where you left off, sign up again at ${ctx.config.PUBLIC_BASE_URL} with the same mobile number and we'll email you a link straight back in.\n\n` +
       `If you've changed your mind, there's nothing to do: unfinished sign-ups are deleted after 7 days.\n\nProfile Pilot`,
   });
@@ -322,12 +324,14 @@ export async function sendCheckoutReminder(ctx: AppContext, accountId: string): 
 /** The trial-ending text goes this many days before the trial ends: day 12 of a 14-day trial. */
 export const TRIAL_TEXT_DAYS_BEFORE = 2;
 
-/** Day-12 text: what we did during the trial, before the first charge. */
+/** Day-12 text: what we did during the trial, before the first charge. Someone who never finished setting up gets an email instead. */
 export async function sendTrialEndingText(ctx: AppContext, accountId: string, trialEnd: Date | null): Promise<void> {
   const a = await requireAccount(ctx, accountId);
-  if (a.status !== "active" || a.sms_opted_out_at || !a.sms_opt_in_at) return;
-  // The trial was moved (extended in Stripe) since this was scheduled: the new end date gets its own text.
+  if (a.sms_opted_out_at) return; // left by text: the account closes before the first charge
+  // The trial was moved (extended in Stripe) since this was scheduled: the new end date gets its own notice.
   if (trialEnd && a.trial_ends_at && Math.abs(a.trial_ends_at.getTime() - trialEnd.getTime()) > HOUR) return;
+  if (a.status === "pending" && LIVE.has(a.billing_status)) return sendUnfinishedTrialEmail(ctx, a, trialEnd);
+  if (a.status !== "active" || !a.sms_opt_in_at) return;
   const replies = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM review_drafts WHERE account_id = $1 AND status = 'posted'`, [a.id]);
   const photos = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM photos WHERE account_id = $1 AND status = 'posted'`, [a.id]);
   const r = Number(replies.rows[0]?.n ?? 0);
@@ -345,5 +349,23 @@ export async function sendTrialEndingText(ctx: AppContext, accountId: string, tr
     kind: "trial_ending",
     body: `Your Profile Pilot trial ends${when}, then it's ${priceLabel(a.billing_interval, a.plan)}. ${did} To cancel, reply CANCEL.`,
     once: `trial_ending:${a.id}:${trialEnd ? isoDate(localParts(trialEnd, a.timezone)) : "unknown"}`,
+  });
+}
+
+/**
+ * The day-12 notice for someone who added a card but never finished setting up. They haven't agreed to
+ * texts, so it goes by email. If the email provider is down the job fails and runs again, so the notice
+ * can arrive twice in a bad hour but is never lost.
+ */
+async function sendUnfinishedTrialEmail(ctx: AppContext, a: Account, trialEnd: Date | null): Promise<void> {
+  const base = ctx.config.PUBLIC_BASE_URL;
+  const when = trialEnd ? `on ${shortDate(localParts(trialEnd, a.timezone))}` : "soon";
+  await ctx.adapters.email.send({
+    to: a.email,
+    subject: `Profile Pilot: your trial ends ${when}, and setup isn't finished`,
+    text:
+      `Hi ${a.owner_name.split(/\s+/)[0]},\n\nYour Profile Pilot trial ends ${when}. After that your card is charged ${priceLabel(a.billing_interval, a.plan)}, even though you haven't finished setting up.\n\n` +
+      `To finish, or to cancel and pay nothing, sign up again at ${base} with the same mobile number. We'll email you a link back into your account, and the cancel button is at the bottom of the setup page.\n\n` +
+      `Stuck, or can't get in? Email ${ctx.config.SUPPORT_EMAIL} before then and we'll sort it out.\n\nProfile Pilot`,
   });
 }
