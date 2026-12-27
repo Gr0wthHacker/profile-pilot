@@ -37,6 +37,19 @@
   addEventListener("hashchange", openTarget);
   openTarget();
 
+  // Monthly / yearly: the switch is CSS where :has() works, and this class where it doesn't.
+  for (const plans of document.querySelectorAll(".plans")) {
+    const yearly = plans.querySelector("#term-y");
+    if (!yearly) continue;
+    const show = () => plans.classList.toggle("yearly", yearly.checked);
+    plans.addEventListener("change", show);
+    addEventListener("pageshow", show); // the browser may bring back an earlier choice
+    show();
+  }
+
+  // Closed answers print too.
+  addEventListener("beforeprint", () => document.querySelectorAll(".faq details").forEach((d) => (d.open = true)));
+
   // Missed calls page: show one carrier at a time.
   const sel = $("carrier-sel");
   if (sel) {
@@ -56,9 +69,13 @@
   const SKIP = /^(?:skip|skip (?:it|this|this one|that one)|pass|no thanks|no thank you|nah skip|no skip|ignore|ignore it|don'?t post|don'?t post it|do not post|do not post it|don'?t reply|no reply)(?: please| pls| thanks)?$/;
   const NO = /^(?:no|n|nope|nah|no way)$/;
   const STOPS = ["STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT", "REVOKE", "OPTOUT"];
+  // The clear opt-outs, like "stop texting me". The app also asks about ones buried in a longer text.
+  const OPT_OUT = /^(?:(?:please|pls|ok|just) )*(?:stop (?:texting|messaging)(?: me| us)?|unsubscribe me|opt me out)\b|^stop(?: (?:please|now|it|all|this|these|texts|me|thanks))+$/;
+  const TAPBACK = /^(?:Liked|Loved|Disliked|Laughed at|Emphasi[sz]ed|Questioned)\s+[“"']/i;
   const readAnswer = (text) => {
     const word = text.toUpperCase().replace(/[^A-Z]/g, "");
-    if (STOPS.includes(word)) return "stop";
+    if (TAPBACK.test(text.trim())) return "tapback";
+    if (STOPS.includes(word) || OPT_OUT.test(plain(text))) return "stop";
     if (word === "HELP" || word === "INFO") return "help";
     if (word === "AUTOON" || word === "AUTOOFF") return word.toLowerCase();
     if (THUMBS.test(text.replace(/\s+/g, "")) || YES.test(plain(text))) return "yes";
@@ -78,7 +95,7 @@
     const input = $("say-text");
     const items = $("l-items");
     const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    let trade, step, state, edit, timers, posted, waiting;
+    let trade, step, state, edit, timers, posted, waiting, today;
 
     const el = (tag, cls, text) => {
       const n = document.createElement(tag);
@@ -114,6 +131,9 @@
         then?.();
       });
     };
+    /** On a phone the profile is below the texts, so offer a way to see what just changed there. */
+    const small = matchMedia("(max-width:620px)");
+    const look = () => (small.matches ? [["See it on the profile", () => $("listing").scrollIntoView({ block: "start", behavior: calm ? "auto" : "smooth" })]] : []);
     /** Buttons for the next move. The first one is the obvious choice. */
     const choose = (list) => {
       const hadFocus = chips.contains(document.activeElement);
@@ -204,15 +224,16 @@
       const again = step === i && $("rev-now")?.querySelector(".pending");
       step = i;
       if (!again) {
+        today = i ? 9 : 8;
         stamp(i ? "Wednesday 10:05 AM" : "Tuesday 2:14 PM");
         showReview(review());
       }
       receive(review().prompt, ask);
     };
-    const next = () => {
+    const next = (shown = []) => {
       state = "idle";
-      if (step === 0) choose([["Next review", () => sendReview(1)], again]);
-      else choose([["Text a job photo", photo], again]);
+      if (step === 0) choose([["Next review", () => sendReview(1)], ...shown, again]);
+      else choose([["Text a job photo", photo], ...shown, again]);
     };
     const again = ["Start over", () => start()];
     const photo = () => {
@@ -225,10 +246,11 @@
       receive(trade.photo.posted, () => {
         showPost(trade.photo);
         state = "idle";
-        choose([["Skip to Monday", monday], again]);
+        choose([["Skip to Monday", monday], ...look(), again]);
       });
     };
     const monday = () => {
+      today = 14;
       stamp("Monday 8:00 AM");
       const week = trade.week.replace(/posted \d+ repl(?:y|ies)/, `posted ${posted} ${posted === 1 ? "reply" : "replies"}`);
       receive(week, () => {
@@ -248,7 +270,7 @@
       posted++;
       receive(review().posted, () => {
         settle(text);
-        next();
+        next(look());
       });
     };
     /** What the visitor sent, by button or by typing. */
@@ -268,9 +290,10 @@
       }
       if (answer === "stop") {
         state = "stopped";
-        const closes = new Date(2026, 11, (step ? 9 : 8) + data.graceDays).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+        const closes = new Date(2026, 11, today + data.graceDays).toLocaleDateString("en-US", { month: "short", day: "numeric" });
         return receive(data.stopped.replace("{d}", closes), () => choose([["START", () => say("START")], again]));
       }
+      if (answer === "tapback") return state === "review" ? aside(data.reaction) : undefined;
       if (answer === "help") return aside(data.help);
       if (answer === "autoon" || answer === "autooff") return aside(answer === "autoon" ? data.autoOn : data.autoOff);
       if (state !== "review") return aside(data.idle);

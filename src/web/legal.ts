@@ -9,8 +9,8 @@ import { type Html, html } from "./views.js";
  *
  * DRAFT wording for a lawyer to review before launch. It describes what the code does.
  */
-export const SIGNUP_SMS_DISCLOSURE =
-  "By signing up you agree to get account texts from Profile Pilot at this number (review drafts, photo confirmations, a Monday summary). Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to cancel. Consent is not a condition of purchase.";
+export const smsDisclosure = (f: Pick<SiteFacts, "calls">): string =>
+  `By giving this number you agree to get texts from Profile Pilot about your account: review drafts, photo confirmations, a Monday report,${f.calls ? " missed-call alerts," : ""} and billing and account notices. Message frequency varies. Message and data rates may apply. Reply HELP for help or STOP to cancel, which also closes your account. We don't share mobile numbers or text consent with anyone for their marketing.`;
 
 export function termsPage(f: SiteFacts): Html {
   const price = (plan: "pilot" | "calls", yearly: boolean) => `$${PLAN_PRICE[plan]} a month${yearly ? ` or $${PLAN_YEARLY_PRICE[plan]} a year` : ""}`;
@@ -21,7 +21,7 @@ ${f.calls ? html`<p>On Pilot + Calls, calls you forward to your Profile Pilot nu
 <h2>Your approval</h2>
 <p>We post a review reply only after you approve it by text, unless you turn on auto-replies. With auto-replies on, 4 and 5 star reviews that have no written comment get a short thank-you without waiting for you. You can turn them off by texting AUTO OFF. A photo you text us is posted to your profile as you asked. After each post or reply we text you to confirm what changed.</p>
 <h2>Billing</h2>
-<p>Pilot is ${price("pilot", f.pilotYearly)}${f.calls ? `, and Pilot + Calls is ${price("calls", f.callsYearly)},` : ""} after a ${f.trialDays}-day free trial. A card is needed to start the trial, and each person and business gets one trial. Plans renew until you cancel. You can cancel any time by texting STOP or CANCEL, which closes the account ${f.stopGraceDays} days later (or just before a trial ends, if that's sooner), or on the web, which closes it right away.</p>
+<p>Pilot is ${price("pilot", f.pilotYearly)}${f.calls ? `, and Pilot + Calls is ${price("calls", f.callsYearly)},` : ""} after a ${f.trialDays}-day free trial. A card is needed to start the trial, and each person and business gets one trial. Plans renew until you cancel. You can cancel any time by texting STOP or CANCEL, which closes the account ${f.stopGraceDays} days later (or just before your next charge, if that's sooner), or on the web, which closes it right away.</p>
 <h2>Text messages</h2>
 <p>Program: Profile Pilot account alerts. We text the mobile number you signed up with about your own account: review drafts, photo confirmations, ${f.calls ? "missed-call alerts, " : ""}billing notices and a weekly summary. Message frequency varies. Message and data rates may apply. Reply HELP for help or STOP to cancel; texting STOP also cancels your account. Carriers are not liable for delayed or undelivered messages. Help: <a href="mailto:${f.supportEmail}">${f.supportEmail}</a>.</p>
 <h2>Leaving</h2>
@@ -41,7 +41,11 @@ ${
     : ""
 }
 <h2>Who we share with</h2>
-<p>Only the providers that run the service: text messages${f.calls ? " and phone calls" : ""} (Telnyx), email (Postmark), payments (Stripe), photo${f.calls ? " and recording" : ""} storage, ${f.calls ? "speech to text (Deepgram), " : ""}our hosting company, and an AI model (Anthropic) that reads reviews, your past replies and your photos to write drafts${f.calls ? ", captions and call summaries" : " and captions"}. Mobile numbers and text opt-in data are never shared with third parties for their marketing.</p>
+<p>Only the providers that run the service: text messages${f.calls ? " and phone calls" : ""} (Telnyx), email (Postmark), payments (Stripe), photo${f.calls ? " and recording" : ""} storage, ${f.calls ? "speech to text (Deepgram), " : ""}our hosting company, and an AI model (Anthropic) that reads reviews, your past replies and your photos to write drafts${f.calls ? ", captions and call summaries" : " and captions"}. We don't sell or share mobile numbers or text opt-in data with third parties or affiliates for marketing or promotional purposes.</p>
+<h2>How long we keep it</h2>
+<p>Photos you text us are deleted from our storage after ${f.retentionDays} days; the ones on Google stay there. Captions, reply drafts and the log of texts stay until you close your account. The internet address a sign-up came from is kept for up to 7 days to stop abuse. We also keep your plan and your customer number with Stripe. Card details go straight to Stripe, and we never see them.</p>
+<h2>Cookies</h2>
+<p>Three, all needed for the site to work: one keeps you signed in, one protects the sign-up form and one protects the Google sign-in. There are no advertising or tracking cookies.</p>
 <h2>Your choices</h2>
 <p>Text STOP or cancel on the web to close your account; we then delete your stored profile data. We keep your name, business name, mobile number, email and the record of your permissions, and a scrambled record that you've had a free trial. Questions: <a href="mailto:${f.supportEmail}">${f.supportEmail}</a>.</p>`;
 }

@@ -4,7 +4,7 @@ import { annualOffered } from "../../services/billing.js";
 import { privacyPage, termsPage } from "../legal.js";
 import { assetUrl, compressHtml, encodingFor, siteAssets } from "./assets.js";
 import type { SiteFacts } from "./content.js";
-import { callsPage, howPage, plainPage, pricingPage, questionsPage, sitemap } from "./pages.js";
+import { callsPage, guidePage, howPage, plainPage, pricingPage, questionsPage, sitemap } from "./pages.js";
 
 /** What the public pages may promise, taken from the running configuration so they can't drift from it. */
 export function siteFacts(ctx: AppContext): SiteFacts {
@@ -39,6 +39,7 @@ export function registerSite(app: FastifyInstance, ctx: AppContext): void {
   const pages: Record<string, () => string> = {
     "/how-it-works": () => howPage(f),
     "/pricing": () => pricingPage(f),
+    "/reply-to-google-reviews": () => guidePage(f),
     "/questions": () => questionsPage(f),
     "/terms": () => plainPage(f, "/terms", "Terms of service", "The terms for using Profile Pilot.", termsPage(f)),
     "/privacy": () => plainPage(f, "/privacy", "Privacy policy", "What Profile Pilot keeps, for how long, and who it's shared with.", privacyPage(f)),

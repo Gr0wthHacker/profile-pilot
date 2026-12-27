@@ -9,7 +9,7 @@ import type { AppContext } from "../src/context.js";
 import { loadConfig } from "../src/config.js";
 import { privacyPage, termsPage } from "../src/web/legal.js";
 import { siteAssets } from "../src/web/site/assets.js";
-import { callsPage, checkEmailPage, homePage, howPage, plainPage, pricingPage, questionsPage, startPage } from "../src/web/site/pages.js";
+import { callsPage, checkEmailPage, guidePage, homePage, howPage, plainPage, pricingPage, questionsPage, startPage } from "../src/web/site/pages.js";
 import { siteFacts } from "../src/web/site/routes.js";
 import { html } from "../src/web/views.js";
 
@@ -22,6 +22,7 @@ const docs: Record<string, string> = {
   ...(calls ? { "/missed-calls": callsPage(f) } : {}),
   "/pricing": pricingPage(f),
   "/questions": questionsPage(f),
+  "/reply-to-google-reviews": guidePage(f),
   "/start": startPage(f, "preview"),
   "/terms": plainPage(f, "/terms", "Terms of service", "", termsPage(f)),
   "/privacy": plainPage(f, "/privacy", "Privacy policy", "", privacyPage(f)),

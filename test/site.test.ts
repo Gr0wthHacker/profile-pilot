@@ -2,14 +2,14 @@ import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { isNo, isSkip, isYes } from "../src/lib/replies.js";
+import { isNo, isSkip, isStopPhrase, isTapback, isYes } from "../src/lib/replies.js";
 import { siteAssets } from "../src/web/site/assets.js";
 import { T, TRADES } from "../src/web/site/content.js";
 import { buildServer } from "../src/web/server.js";
 import { createTestEnv } from "./helpers.js";
 
 const CALLS = { CALLS_TIER_ENABLED: "true", CALLS_TEST_FROM_NUMBER: "+15555550999" };
-const PAGES = ["/", "/how-it-works", "/pricing", "/questions", "/start", "/terms", "/privacy"];
+const PAGES = ["/", "/how-it-works", "/pricing", "/questions", "/reply-to-google-reviews", "/start", "/terms", "/privacy"];
 
 const get = (app: FastifyInstance, url: string, headers: Record<string, string> = {}) => app.inject({ method: "GET", url, headers: { accept: "text/html", ...headers } });
 /** What a visitor reads: no tags, scripts or styles. */
@@ -127,7 +127,7 @@ describe("public site", () => {
     expect((await get(on, "/start")).headers["cache-control"]).toBe("private, no-cache");
     const gz = await get(on, "/pricing", { "accept-encoding": "gzip" });
     expect(gz.headers["content-encoding"]).toBe("gzip");
-    expect(gunzipSync(gz.rawPayload).toString()).toContain("Side by side");
+    expect(gunzipSync(gz.rawPayload).toString()).toContain("How the free trial goes");
     expect((await get(on, "/pricing/")).statusCode).toBe(200);
 
     const css = /href="(\/site\/site\.css\?v=\w+)"/.exec((await get(on, "/")).body)![1]!;
@@ -155,6 +155,7 @@ describe("the phone demo matches the app", () => {
     photo: T.photo(X),
     idle: T.idle,
     short: T.short,
+    reaction: T.reaction,
     help: T.help({ baseUrl: X, supportEmail: X }),
     autoOn: T.autoOn,
     autoOff: T.autoOff,
@@ -183,8 +184,10 @@ describe("the phone demo matches the app", () => {
       ..."YES|Yes!|yes, post it|yes please|Yes 👍|👍🏽|✅|k|approve|Sounds good|Looks good, thanks|SKIP|skip please|don’t post it|don't reply|no thank you|pass|No|nope|no way|Thanks for the kind words!|Yes we can fix that Tuesday|No problem, Sam!".split("|"),
     ];
     for (const p of phrases) expect(readAnswer(p), p).toBe(isYes(p) ? "yes" : isSkip(p) ? "skip" : isNo(p) ? "no" : "own");
-    for (const w of ["CANCEL", "Stop.", "quit", "UNSUBSCRIBE", "end"]) expect(readAnswer(w), w).toBe("stop");
-    expect(["help", "Auto on", "AUTO OFF", "hi"].map(readAnswer)).toEqual(["help", "autoon", "autooff", "short"]);
+    for (const w of ["CANCEL", "Stop.", "quit", "UNSUBSCRIBE", "end", "stop please", "Stop texting me", "please stop texting me, thanks", "unsubscribe me"]) expect(readAnswer(w), w).toBe("stop");
+    for (const w of ["stop please", "Stop texting me", "please stop texting me, thanks", "unsubscribe me"]) expect(isStopPhrase(w), w).toBe(true);
+    expect(isTapback("Liked “Reply YES”")).toBe(true);
+    expect(["help", "Auto on", "AUTO OFF", "hi", "Liked “Reply YES”", "Stop by any time!", "We asked them to stop sending two trucks"].map(readAnswer)).toEqual(["help", "autoon", "autooff", "short", "tapback", "own", "own"]);
   });
 
   it("uses drafts and captions the app's own limits allow", () => {

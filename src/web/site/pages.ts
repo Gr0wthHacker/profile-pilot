@@ -28,126 +28,91 @@ export function homePage(f: SiteFacts, token: string): string {
   const body = html`
 <section class="hero"><div class="wrap">
 <div class="hero-copy">
-<h1>Your Google profile, run by text.</h1>
-<p class="lead">A customer leaves a review and we text you a reply. Answer YES and it's posted. Text us a job photo and that goes up too. You never open an app.</p>
-<p class="cta"><a class="btn" href="/start">Start ${f.trialDays}-day free trial</a><a class="btn btn-line" href="/how-it-works">See how it works</a></p>
-<p class="fine">${priceLine(f)}. Card needed to start. Text CANCEL to leave.</p>
+<h1>Your Google reviews, answered by text.</h1>
+<p class="lead">When a customer leaves a review, we write the reply and text it to you. Text back YES and it's posted. Send us a job photo and we put that on your Google Business Profile too. No app to learn.</p>
+<p class="cta"><a class="btn" href="/start">Start free trial</a><a class="btn btn-line" href="/how-it-works">See how it works</a></p>
+<p class="price-line">Free for ${f.trialDays} days, then $${PRICE.pilot} a month. You need a card to start. Text CANCEL any time.</p>
 </div>
 <div class="stage" id="demo">
-<fieldset class="trades" id="trades"><legend>Try it as the owner. What's your trade?</legend>
-${TRADES.map((t, i) => html`<input type="radio" name="trade" id="trade-${t.id}" value="${t.id}"${i === 0 ? html` checked` : ""}><label for="trade-${t.id}">${t.label}</label>`)}</fieldset>
+<fieldset class="trades" id="trades"><legend>Try it as the owner. What's your trade?</legend><div class="trade-row">
+${TRADES.map((t, i) => html`<input type="radio" name="trade" id="trade-${t.id}" value="${t.id}"${i === 0 ? html` checked` : ""}><label for="trade-${t.id}">${t.label}</label>`)}</div></fieldset>
 <div class="stage-pair">${phone(plumbing)}${listing(plumbing)}</div>
 <p class="fine">An example. The business, customers and reviews are made up, but the texts are worded the way you'd get them.</p>
 </div>
 </div></section>
 
 <section class="band white" id="reviews"><div class="wrap split">
-<div><h2>Every new review comes with a reply ready. You say what goes up.</h2>
-<p>When a review comes in, we write a reply in your voice and text it to you. One word posts it.</p>
+<div><h2>We write the reply. You text YES.</h2>
+<p>An AI writes it from the review and your own past replies, then we text it to you. No reply to a written review goes up until you answer.</p>
 ${list([
   html`<strong>YES</strong> posts it. <strong>SKIP</strong> drops it.`,
-  "Text your own words instead and we read them back before anything goes up.",
-  "Every written review waits for you, good or bad.",
-  "You get one draft at a time, so you always know which review you're answering.",
+  "Want to say it yourself? Text your own words. We read them back, and YES posts them.",
+  `On a job? Answer when you're done. After ${f.approvalHours} hours with no answer, nothing is posted.`,
+  "Drafts come between 8 AM and 9 PM your time.",
 ])}
+<p>Why bother? <a href="https://support.google.com/business/answer/7091" rel="noopener">Google says</a> a reply shows customers you value their feedback.</p>
 <p><a class="more" href="/how-it-works#replies">How replies work</a></p></div>
 <div class="paper review-slip">
 <p class="slip-head"><span>Customer review</span><span class="no">Example</span></p>
 <p class="who">${plumbing.second.full} ${stars(plumbing.second.stars)}</p><p class="quote">${plumbing.second.text}</p>
-<p class="slip-row"><span>Our draft</span><span class="struck">${plumbing.second.draft}</span></p>
-<p class="slip-row"><span>You texted</span><span class="pen">${plumbing.second.own}</span></p>
-<p class="slip-row"><span>Posted</span><span>${tick} Your words, exactly as you wrote them</span></p>
+<p class="slip-row"><span>Our draft</span><span>${plumbing.second.draft}</span></p>
+<p class="slip-row"><span>You texted</span><span class="pen">YES</span></p>
+<p class="slip-row"><span>Posted</span><span>${tick} On your Google profile</span></p>
 </div></div></section>
 
-<section class="band tape" id="photos"><div class="wrap split flip">
-<div><h2>Text a job photo and we put it on your profile.</h2>
-<p>Snap it, send it, say a few words if you like. It goes into your profile's photos and up as a post with a Call button.</p>
+${
+  f.calls
+    ? html`<section class="band pink" id="calls"><div class="wrap split flip">
+<div><h2>Can't pick up? Get the job by text.</h2>
+<p>On Pilot + Calls, a caller you miss hears your business name and three questions. You get their answers as a text.</p>
 ${list([
-  "We write a short caption from the picture and what you told us.",
-  "It's told not to guess the town, the customer, the brand or the price.",
-  "We text you the caption as soon as it's posted.",
-  "Nothing new in 30 days? We send a nudge, once a month at most.",
+  "Their name, the job and the address.",
+  "Texts about jobs that sound urgent start with URGENT.",
+  "Customers keep calling your mobile number, the same as now.",
+  "It's for calls to a mobile. It doesn't work with landlines or office phone systems.",
+])}
+<p><a class="more" href="/missed-calls">How missed calls work</a></p>
+<p>$${PRICE.calls} a month, with everything in Pilot.</p></div>
+${wywo()}
+</div></section>`
+    : ""
+}
+
+<section class="band tape" id="photos"><div class="wrap split${f.calls ? "" : " flip"}">
+<div><h2>Text a job photo and we put it on your profile.</h2>
+<p>Send it with a few words if you like. It goes into your profile's photos and up as a post with a Call button.</p>
+${list([
+  "An AI writes a short caption from the picture and what you told it. It's told not to guess the town, the customer or the price.",
+  html`<strong>Sending it is the yes.</strong> We don't ask again before posting, so only send pictures you're happy to show.`,
+  "We text you the caption once it's up.",
 ])}
 <p><a class="more" href="/how-it-works#photos-rules">Which photos work</a></p></div>
 <div class="print">${scene(roofing)}<div class="print-cap"><p class="slip-head"><span>Job photo</span><span class="no">Example</span></p><p class="slip-row"><span>You texted</span><span class="pen">${roofing.photoNote}</span></p><p class="slip-row"><span>Caption</span><span>${roofing.caption}</span></p></div></div>
 </div></section>
 
-<section class="band canary" id="monday"><div class="wrap split">
-<div><h2>Your numbers, every Monday at ${f.summaryHour}.</h2>
-<p>One text with your latest full week on Google. No charts and no login, and a copy goes to your email.</p>
-${list([
-  "People who tapped Call, clicked to your website or asked for directions.",
-  "Each number next to the week before.",
-  "New reviews, your rating, and what we posted for you.",
-])}
-<p><a class="more" href="/how-it-works#monday-lines">Read a report line by line</a></p></div>
+<section class="band bond" id="monday"><div class="wrap centered">
+<h2>Your numbers, every Monday at ${f.summaryHour}.</h2>
+<p class="intro">One text with how many people tapped Call, went to your website or asked for directions, next to the week before. A copy goes to your email.</p>
 <div class="paper weekly"><p class="slip-head"><span>Monday report</span><span class="no">Example</span></p>
 <table><caption class="sr">Example Monday report</caption><tbody>${week.slice(1, -2).map((l) => {
     const m = /^(.+?): ([\d]+)(?: \((.+)\)|, (.+))?$/.exec(l);
     return m ? html`<tr><th scope="row">${m[1]}</th><td class="num">${m[2]}</td><td>${m[3] ?? m[4] ?? ""}</td></tr>` : "";
   })}</tbody></table>
 <p>${week.at(-1)}</p></div>
+<p><a class="more" href="/how-it-works#monday-lines">Read a report line by line</a></p>
 </div></section>
 
-${
-  f.calls
-    ? html`<section class="band pink" id="calls"><div class="wrap split flip">
-<div><h2>On a roof when it rings? Get the job by text.</h2>
-<p>With Pilot + Calls, calls you miss go to your Profile Pilot line. The caller answers three questions, and you get a text you can act on.</p>
-${list([
-  "Their name, the job and the address.",
-  "Texts about jobs that sound urgent start with URGENT.",
-  "Customers keep dialing the number they already have.",
-  "We never text or call them. You do, when you're ready.",
-])}
-<p><a class="more" href="/missed-calls">How missed calls work</a></p></div>
-${wywo()}
-</div></section>`
-    : ""
-}
-
-<section class="band white" id="week"><div class="wrap">
-<h2>A week with Profile Pilot</h2>
-<p class="intro">An example week, to show when you'd hear from us and what you'd do.</p>
-<ol class="week">
-${weekDays(f).map(([day, time, head, what]) => html`<li><p class="day">${day}</p><p class="time">${time}</p><p><strong>${head}</strong> ${what}</p></li>`)}
-</ol></div></section>
-
-<section class="band bond" id="voice"><div class="wrap">
-<h2>It sounds like you, because it reads you first.</h2>
-<p class="intro">Before each draft we read up to 10 of the latest replies on your profile. Here's an example: one review, and the drafts two different owners might get.</p>
-<div class="voice">
-<div class="voice-review paper"><p class="who">Karen Ellis ${stars(5)}</p><p class="quote">Had our water heater swapped the same day. So happy!</p></div>
-<div class="voice-col"><h3>Ray keeps it short</h3>
-<p class="lab">What Ray wrote before</p><ul><li>Appreciate it, Tom. - Ray</li><li>Thanks Lisa. Call any time. - Ray</li><li>Good to hear. Thanks, Bob. - Ray</li></ul>
-<p class="lab">The draft he gets</p><p class="draft">Appreciate it, Karen. Enjoy the hot water. - Ray</p></div>
-<div class="voice-col"><h3>Maria likes a chat</h3>
-<p class="lab">What Maria wrote before</p><ul><li>Thank you so much, Beth! It was a pleasure meeting you and the dogs. - Maria</li><li>Aw, this made our day. Thank you, Jim! - Maria</li><li>So glad we could help, Ana! See you in the spring. - Maria</li></ul>
-<p class="lab">The draft she gets</p><p class="draft">Karen, thank you so much! We're so happy you've got hot water again, and the same day too. Enjoy it! - Maria</p></div>
-</div></div></section>
-
-<section class="band ink" id="control"><div class="wrap">
-<h2>Your name's on the truck. You have the last word.</h2>
-<dl class="rules">
-<div><dt>Written reviews wait for you</dt><dd>A reply goes up only when you answer YES.</dd></div>
-<div><dt>No answer means no</dt><dd>After ${f.approvalHours} hours a draft drops and nothing is posted.</dd></div>
-<div><dt>No drafts at night</dt><dd>They come between 8 AM and 9 PM your time.</dd></div>
-<div><dt>No made-up offers</dt><dd>The AI is told never to add prices, offers, promises or job details that weren't in the review.</dd></div>
-<div><dt>We don't contact your customers</dt><dd>We only ever text you.</dd></div>
-<div><dt>Leave with one word</dt><dd>Text CANCEL and we stop. What's already on Google stays there. <a href="/how-it-works#leaving">What happens next</a></dd></div>
-</dl></div></section>
-
-<section class="band white" id="setup"><div class="wrap">
-<h2>Setting up is six short steps.</h2>
-<p class="intro">Have your phone, a card and your Google sign-in handy.</p>
-${setupSteps(f)}
-</div></section>
-
-<section class="band bond" id="price"><div class="wrap">
+<section class="band white" id="price"><div class="wrap">
 <h2>${f.calls ? "Two plans. Both start free." : "One plan. It starts free."}</h2>
-<p class="intro">${f.trialDays} days free, then month to month${f.pilotYearly ? " or yearly" : ""}. No setup fee.</p>
+<p class="intro">${f.trialDays} days free, then pay by the month${f.pilotYearly ? " or the year" : ""}. No contract and no setup fee.</p>
 ${plans(f)}
-<p class="center"><a class="more" href="/pricing">Everything that's included</a></p>
+<p class="center"><a class="more" href="/pricing">How the trial and billing work</a></p>
+</div></section>
+
+<section class="band bond" id="setup"><div class="wrap">
+<h2>Set up from your phone in four steps.</h2>
+<p class="intro">You need a verified Google Business Profile, the Google account that runs it, a US mobile number and a card.</p>
+<ol class="steps">${setupSteps(f).map(([h, p]) => html`<li><h3>${h}</h3><p>${p}</p></li>`)}</ol>
 </div></section>
 
 <section class="band white" id="faq"><div class="wrap narrow">
@@ -158,10 +123,10 @@ ${faqItems(homeFaqs)}
 
 <section class="band canary" id="start"><div class="wrap split form-split">
 <div><h2>Start with your next review.</h2>
-<p>Fill this in and we email you a link to finish setting up. If your profile has reviews, you get a first draft to try as soon as you're done.</p>
-${list([`Free for ${f.trialDays} days`, "A text two days before the trial ends", "Cancel by text or on the website"])}
+<p>Fill this in and we email you a link to finish setting up. If your profile has reviews, you get a first draft to try once you're done, or the next morning if it's late.</p>
+${list([`Free for ${f.trialDays} days`, "A reminder two days before the trial ends", "Cancel by text or on the website"])}
 </div>
-${signupForm(token)}
+${signupForm(f, token)}
 </div></section>
 ${demoData(TRADES, f)}`;
 
@@ -169,7 +134,7 @@ ${demoData(TRADES, f)}`;
     f,
     {
       path: "/",
-      title: "Profile Pilot: your Google profile, run by text",
+      title: "Google review replies and job photos by text | Profile Pilot",
       description: `Review replies you approve by text, job photos posted for you, and your Google numbers every Monday. Built for the trades. ${priceLine(f)}.`,
       top: "canary",
       jsonLd: [
@@ -207,30 +172,14 @@ function offers(f: SiteFacts) {
   ];
 }
 
-function weekDays(f: SiteFacts): Array<[string, string, string, string]> {
+/** The same four steps on the home page and beside the sign-up form. */
+function setupSteps(f: SiteFacts): Array<[string, string]> {
   return [
-    ["Mon", "8:00 AM", "Your report lands.", "21 call taps, up 7 on the week before."],
-    ["Tue", "2:14 PM", "A 5-star review.", "You read the draft under a sink and text YES."],
-    ["Wed", "4:40 PM", "Job done, photo sent.", "It goes up with a caption, and we text you what it says."],
-    ["Thu", "11:20 PM", "A 3-star review.", "You're asleep. It waits."],
-    ["Fri", "8:00 AM", "The draft comes in.", "You'd rather say it yourself, so you do. We read it back, and you text YES."],
-    f.calls
-      ? ["Sat", "6:12 PM", "You miss a call.", "Soon after they hang up you get a name, an address and URGENT. Burst pipe."]
-      : ["Sat", "6:12 PM", "A 4-star rating, no words.", "You turned auto-replies on, so a thank-you is already up and you get a text saying so."],
-    ["Sun", "All day", "Quiet.", "No news, no text."],
+    ["Fill in the form", "Your name, mobile and email. We email you a link that works once, for an hour."],
+    [f.calls ? "Pick a plan and add a card" : "Add a card", `Your ${f.trialDays} free days start here, and you pay $0 today.`],
+    ["Connect Google", "Sign in, choose your business and tick the box that lets us post for you."],
+    ["Answer our text with YES", "If you have reviews, a first draft comes next."],
   ];
-}
-
-function setupSteps(f: SiteFacts): Html {
-  const steps: Array<[string, string]> = [
-    ["Fill in the form", "Your name, business, mobile and email."],
-    ["Open the link we email you", "The link works once and expires after an hour."],
-    ["Add a card", `Your ${f.trialDays} free days start here.${f.calls ? " This is also where you pick your plan." : ""}`],
-    ["Connect Google", "Sign in with the account that runs your business profile, and pick the profile."],
-    ["Give your OK", "Tick the box that lets us post what you approve. Auto-replies are a separate box, and it's optional."],
-    ["Answer our first text with YES", "If you have reviews, we text you a first draft. If one is still waiting for a reply, you can post it on the spot."],
-  ];
-  return html`<ol class="steps">${steps.map(([h, p]) => html`<li><h3>${h}</h3><p>${p}</p></li>`)}</ol>`;
 }
 
 /** The pink "while you were out" slip every front desk used to have. */
@@ -241,7 +190,7 @@ function wywo(): Html {
 <div class="full"><dt>Caller</dt><dd>${c.name}</dd></div><div class="full"><dt>Phone</dt><dd>${c.phone}</dd></div>
 <div class="full"><dt>Job and address</dt><dd>${c.job}</dd></div><div class="full"><dt>How urgent</dt><dd>${c.urgency}</dd></div></dl>
 <p class="checks"><span><span class="box">${tick}</span>Urgent</span> <span><span class="box"></span>This week</span> <span><span class="box"></span>No rush</span></p>
-<p class="fine">Example. You'd get this as a text and an email.</p></div>`;
+<p class="fine">Example. These details come to you in a text and an email.</p></div>`;
 }
 
 // ---------- How it works ----------
@@ -261,8 +210,8 @@ export function howPage(f: SiteFacts): string {
   const body = html`
 <section class="band canary page-top"><div class="wrap">
 <h1>How it works</h1>
-<p class="lead">You text, we do the typing. This page has the full rules, so you know what happens before it happens.</p>
-<nav class="jump" aria-label="On this page"><a href="#replies">Replies</a><a href="#photos-rules">Photos</a><a href="#monday-lines">Monday report</a><a href="#first-two-weeks">First two weeks</a><a href="#leaving">Leaving</a></nav>
+<p class="lead">What you text, what we do on your Google Business Profile, and what happens when you don't answer.</p>
+<nav class="jump" aria-label="On this page"><a href="#replies">Replies</a><a href="#voice">Your voice</a><a href="#photos-rules">Photos</a><a href="#monday-lines">Monday report</a><a href="#first-two-weeks">First two weeks</a><a href="#leaving">Leaving</a></nav>
 </div></section>
 
 <section class="band white" id="replies"><div class="wrap">
@@ -276,21 +225,31 @@ export function howPage(f: SiteFacts): string {
 <div><h3>You text your own reply</h3><p>We read it back. YES posts it word for word. NO brings back our draft. You get another ${f.approvalHours} hours to decide.</p></div>
 <div><h3>You don't answer</h3><p>After ${f.approvalHours} hours the draft drops. Nothing is posted and nobody chases you.</p></div>
 </div></div>
+<p class="after"><a class="more" href="/reply-to-google-reviews">See ten example replies</a></p>
 <h3 class="sub">When it isn't that simple</h3>
-<dl class="facts">
-<div><dt>Several reviews at once</dt><dd>You get one draft at a time. The rest wait in line, oldest first.</dd></div>
-<div><dt>A review comes in at night</dt><dd>The draft waits until 8 AM your time, and the ${f.approvalHours} hours start then.</dd></div>
-<div><dt>1 to 3 stars</dt><dd>The AI is told to stay calm, not argue or admit fault, and ask the customer to get in touch. Then it's your call.</dd></div>
-<div><dt>The customer changes the review</dt><dd>If you haven't answered yet, we write a new draft. If you'd already sent your own wording, we keep it and ask again. If the reply is already posted, we leave it.</dd></div>
-<div><dt>You already replied on Google</dt><dd>We see it and leave it alone.</dd></div>
-<div><dt>Google rejects a reply</dt><dd>We watch for about a day after posting. If Google rejects it, we ask you for new wording.</dd></div>
-<div><dt>The draft can't be written</dt><dd>You still get the review, and you can text the reply yourself.</dd></div>
-<div><dt>Words that mean something else</dt><dd>HELP gets you help. STOP, CANCEL, END and QUIT close your account, so don't use them as a reply.</dd></div>
-</dl>
+${faqItems([
+    { id: "r-several", q: "Several reviews at once", a: ["You get one draft at a time. The rest wait in line, oldest first. If your YES lands just as a new draft goes out, we ask you to say it again, so it can't post the wrong one."] },
+    { id: "r-changed", q: "The customer changes the review", a: ["If you haven't answered yet, we write a new draft. If you'd already sent your own wording, we keep it and ask again. If the reply is already posted, we leave it."] },
+    { id: "r-taken", q: "You already replied on Google", a: ["We see it and leave it alone."] },
+    { id: "r-words", q: "Words that mean something else", a: ["HELP gets you help. STOP, CANCEL, END and QUIT close your account, and so do texts like \"stop texting me\". If words like that turn up inside a longer reply, we ask before doing anything."] },
+  ])}
 <div class="aside"><div><h3>Auto-replies, if you want them</h3>
 <p>Some reviews are just stars, with nothing written. If you switch this on, 4 and 5 star reviews with no comment get a short thank-you right away, day or night, and we text you what was posted. It's off unless you tick the box at setup or text <strong>AUTO ON</strong>. <strong>AUTO OFF</strong> stops it.</p></div>
-<div class="thread open">${msg("in", T.autoReply("Thank you, Ben! We appreciate it. - Maria", "Ben K.", 5))}</div></div>
+<div class="thread open">${msg("in", T.autoReply("Thank you, Ben! We appreciate it. -\u00a0Maria", "Ben K.", 5))}</div></div>
 </div></section>
+
+<section class="band bond" id="voice"><div class="wrap">
+<h2>Drafts that sound like you</h2>
+<p class="intro">Before each draft the AI reads up to 10 of the latest replies on your profile. Never answered a review? The first drafts are plain and polite, and once a few replies are up it follows how those sound. Here's an example: one review, and the drafts two different owners might get.</p>
+<div class="voice">
+<div class="voice-review paper"><p class="who">Karen Ellis ${stars(5)}</p><p class="quote">Had our water heater swapped the same day. So happy!</p></div>
+<div class="voice-col"><h3>Ray keeps it short</h3>
+<p class="lab">What Ray wrote before</p><ul><li>Appreciate it, Tom. -\u00a0Ray</li><li>Thanks Lisa. Call any time. -\u00a0Ray</li><li>Good to hear. Thanks, Bob. -\u00a0Ray</li></ul>
+<p class="lab">The draft he gets</p><p class="draft">Appreciate it, Karen. Enjoy the hot water. -\u00a0Ray</p></div>
+<div class="voice-col"><h3>Maria likes a chat</h3>
+<p class="lab">What Maria wrote before</p><ul><li>Thank you so much, Beth! It was a pleasure meeting you and the dogs. -\u00a0Maria</li><li>Aw, this made our day. Thank you, Jim! -\u00a0Maria</li><li>So glad we could help, Ana! See you in the spring. -\u00a0Maria</li></ul>
+<p class="lab">The draft she gets</p><p class="draft">Karen, thank you so much! We're so happy you've got hot water again, and the same day too. Enjoy it! -\u00a0Maria</p></div>
+</div></div></section>
 
 <section class="band tape" id="photos-rules"><div class="wrap">
 <h2>From your phone to your profile</h2>
@@ -312,10 +271,10 @@ export function howPage(f: SiteFacts): string {
 <section class="band white" id="first-two-weeks"><div class="wrap">
 <h2>The first two weeks</h2>
 <ol class="timeline">
-<li><p class="day">Day 1</p><h3>You're live</h3><p>You text YES. If you have reviews, we send a first draft in your voice.</p>${f.calls ? html`<p>On Pilot + Calls, your line is set up and we text you the page with your forwarding codes.</p>` : ""}</li>
+<li><p class="day">Day 1</p><h3>You're live</h3><p>You text YES. If you have reviews, we send a first draft, or the next morning if it's late.</p>${f.calls ? html`<p>On Pilot + Calls, your line is set up and we text you the page with your forwarding codes.</p>` : ""}</li>
 <li><p class="day">Day 3</p><h3>A quick check-in</h3><p>If reviews came in, you hear how many got a reply. If not, and you haven't sent a photo yet, we ask for one.</p></li>
 <li><p class="day">Every Monday</p><h3>Your numbers</h3><p>The report starts with your first Monday.</p></li>
-<li><p class="day">Day ${f.trialDays - 2}</p><h3>We remind you</h3><p>A text with the date your trial ends, the price, and what we've posted so far. To leave, reply CANCEL.</p></li>
+<li><p class="day">Day ${f.trialDays - 2}</p><h3>We remind you</h3><p>A message with the date your trial ends, the price, and what we've posted so far. To leave, reply CANCEL.</p></li>
 <li><p class="day">Day ${f.trialDays}</p><h3>The trial ends</h3><p>Your card is charged for the plan you picked, and everything carries on.</p></li>
 </ol></div></section>
 
@@ -329,13 +288,55 @@ export function howPage(f: SiteFacts): string {
 
 <section class="band ink" id="leaving"><div class="wrap split top">
 <div><h2>Leaving is one text</h2>
-<p>Text CANCEL or STOP and we stop texting and posting at once. The account closes ${f.stopGraceDays} days later, or just before your trial ends if that's sooner. Changed your mind? Text START before then and your account carries on.</p>
-<p>You can also cancel on the website, and that closes it right away. Do it there if your plan renews in the next ${f.stopGraceDays} days, so the renewal isn't charged.</p>${f.calls ? html`<p>On Pilot + Calls, your line keeps taking messages until the account closes, and those come by email. Then we send the code that turns forwarding off. Until you dial it, callers hear that the line can't take a message.</p>` : ""}</div>
+<p>Text CANCEL or STOP and we stop texting and posting at once. The account closes ${f.stopGraceDays} days later, or just before your next charge if that's sooner. Changed your mind? Text START before then and your account carries on.</p>
+<p>You can also cancel on the website, and that closes it right away.</p>${f.calls ? html`<p>On Pilot + Calls, your line keeps taking messages until the account closes, and those come by email. Then we send the code that turns forwarding off. Until you dial it, callers hear that the line can't take a message. Dial it soon: after 60 days we give the number up, and calls could reach someone else.</p>` : ""}</div>
 <div><h3>When the account closes</h3>${list(["We remove our access to your Google profile.", "Your subscription is cancelled.", "Stored photos, review text and drafts are deleted.", "Replies and photos already on Google stay there."])}</div>
 </div></section>
 ${closing(f)}`;
 
-  return sitePage(f, { path: "/how-it-works", title: "How it works | Profile Pilot", description: `How Profile Pilot answers Google reviews, posts job photos and reports your numbers by text: what each answer does, when texts arrive, and how to leave.`, top: "canary", jsonLd: [crumbs(f, "/how-it-works", "How it works")] }, body);
+  return sitePage(f, { path: "/how-it-works", title: "How to answer Google reviews by text | Profile Pilot", description: `How Profile Pilot answers Google reviews, posts job photos and reports your numbers by text: what each answer does, when texts arrive, and how to leave.`, top: "canary", jsonLd: [crumbs(f, "/how-it-works", "How it works")] }, body);
+}
+
+// ---------- Guide: replying to reviews ----------
+
+/** Useful on its own to someone who never signs up. The reviews and replies are the demo's examples. */
+export function guidePage(f: SiteFacts): string {
+  const pair = (label: string, r: { full: string; stars: number; text: string }, reply: string): Html =>
+    html`<article class="paper pair"><p class="slip-head"><span>${label}</span><span class="no">Example</span></p><p class="who">${r.full} ${stars(r.stars)}</p><p>${r.text}</p><p class="slip-row"><span>Reply</span><span class="pen">${reply}</span></p></article>`;
+  const body = html`
+<section class="band canary page-top"><div class="wrap">
+<h1>How to reply to Google reviews</h1>
+<p class="lead">Thank them by name, mention the job they mentioned, and stop after two or three sentences. If they're unhappy, stay calm and ask them to call you. Here are ten examples for the trades.</p>
+<nav class="jump" aria-label="On this page"><a href="#in-google">In Google</a><a href="#good">Good reviews</a><a href="#unhappy">Unhappy ones</a><a href="#leave-out">What to leave out</a></nav>
+</div></section>
+
+<section class="band white" id="in-google"><div class="wrap split top">
+<div><h2>Replying in Google is free</h2>
+<p>You don't need us or anyone else for this. Google asks you to verify your business first, and then you can answer any review.</p>
+<p><a class="more" href="https://support.google.com/business/answer/3474050" rel="noopener">Google's own instructions</a></p></div>
+<ol class="next"><li>Sign in to Google and open your Business Profile.</li><li>Choose the option to read your reviews.</li><li>Tap the reply button next to the review.</li><li>Write your reply and send it.</li></ol>
+</div></section>
+
+<section class="band tape" id="good"><div class="wrap">
+<h2>Replies to good reviews</h2>
+<p class="intro">Pick up one thing they said, so it doesn't read like the same reply every time. Sign it with your first name.</p>
+<div class="pairs">${TRADES.map((t) => pair(t.label, t.first, t.first.draft))}</div>
+<p class="callout"><strong>Just stars and no words?</strong> A short thank-you is plenty: <q>Thank you, Ben! We appreciate it. -\u00a0Maria</q></p>
+</div></section>
+
+<section class="band white" id="unhappy"><div class="wrap">
+<h2>Replies to unhappy reviews</h2>
+<p class="intro">Everyone who looks you up can read this one. Thank them, say you'd like to hear more, and take it to the phone. If you got it wrong and want to say so, use your own words.</p>
+<div class="pairs">${TRADES.map((t, i) => pair(t.label, t.second, i % 2 ? t.second.own : t.second.draft))}</div>
+</div></section>
+
+<section class="band bond" id="leave-out"><div class="wrap split top">
+<div><h2>What to leave out</h2>${crosses(["The customer's address, phone number or what they paid.", "Job details they didn't mention themselves.", "Discounts or free work to make a bad review go away.", "An argument about who said what.", "Links and sales talk."])}</div>
+<div><h2>Good habits</h2>${list(["Answer within a couple of days, while they remember you.", "Answer the good ones too, not only the complaints.", "If you're annoyed, write it now and post it tomorrow.", "Read it out loud. If you wouldn't say it at their door, change it."])}</div>
+</div></section>
+
+<section class="band canary closing"><div class="wrap"><h2>Or have the reply written for you.</h2><p>Profile Pilot texts you a reply to each new review. You text back YES and it's posted. Free for ${f.trialDays} days, then $${PRICE.pilot} a month.</p><p class="cta"><a class="btn" href="/start">Start free trial</a><a class="btn btn-line" href="/#demo">Try it on the home page</a></p></div></section>`;
+  return sitePage(f, { path: "/reply-to-google-reviews", title: "How to reply to Google reviews: 10 examples for the trades | Profile Pilot", description: "Ten example replies to good and bad Google reviews, for plumbers, HVAC, electricians, roofers and landscapers. Plus how to post one and what to leave out.", top: "canary", jsonLd: [crumbs(f, "/reply-to-google-reviews", "How to reply to Google reviews")] }, body);
 }
 
 // ---------- Missed calls ----------
@@ -350,9 +351,9 @@ export function callsPage(f: SiteFacts): string {
   const body = html`
 <section class="band pink page-top"><div class="wrap split">
 <div><h1>Missed the call. Got the job details.</h1>
-<p class="lead">Calls you miss go to your Profile Pilot line. The caller says who they are and what's wrong, and you get it as a text, usually within a minute of them hanging up.</p>
-<p class="cta"><a class="btn" href="/start">Start ${f.trialDays}-day free trial</a></p>
-<p class="fine">Part of Pilot + Calls, $${PRICE.calls} a month after the trial.</p></div>
+<p class="lead">When you can't pick up, your caller hears your business name and three questions: who they are, what they need and how urgent it is. You get the answers as a text, usually within a minute of them hanging up.</p>
+<p class="cta"><a class="btn" href="/start">Start free trial</a></p>
+<p class="price-line">Free for ${f.trialDays} days, then $${PRICE.calls} a month with everything in Pilot. For calls to a mobile phone, not a landline or an office phone system.</p></div>
 ${wywo()}
 </div></section>
 
@@ -364,22 +365,27 @@ ${wywo()}
 <li><h3>You get the short version</h3><div class="thread open">${msg("in", T.missed(plumbing.call))}</div><p>The email also has what they said to each question, typed up automatically.</p></li>
 </ol></div></section>
 
+<section class="band ink" id="who-for"><div class="wrap split top">
+<div><h2>Good for you if</h2>${list(["You work alone or with a small crew, and nobody sits by the phone.", "Callers hang up on your voicemail.", "You want the job and the address before you call back."])}</div>
+<div><h2>Not for you if</h2>${crosses(["You want someone to chat with callers or book the job.", "Customers call you on a landline or an office phone system.", "You already answer nearly every call. Get Pilot instead."])}</div>
+</div></section>
 <section class="band bond" id="good-to-know"><div class="wrap">
 <h2>Good to know</h2>
 <dl class="facts">
 <div><dt>They hang up without talking</dt><dd>You still get their number, unless they've hidden it. If the same number hangs up again within 15 minutes, we don't text you twice.</dd></div>
-<div><dt>Robocalls</dt><dd>Hang-up alerts stop at 15 an hour. We text you up to 60 missed calls a day, and any past that are counted in your Monday report.</dd></div>
+<div><dt>Robocalls</dt><dd>Hang-up alerts stop at 15 an hour. We text you up to 60 missed calls a day, and any past that go to your email.</dd></div>
 <div><dt>Calling back</dt><dd>That's up to you. We never text or call your callers, and we don't book jobs.</dd></div>
 <div><dt>Calls are recorded</dt><dd>The greeting tells every caller so.</dd></div>
 <div><dt>Typed up automatically</dt><dd>So there can be mistakes. The phone number comes from the call itself, not from what they said.</dd></div>
 <div><dt>Kept ${f.callRetentionDays} days</dt><dd>Then we delete the recording, the words and the caller's name. We keep the number, the time and how urgent it was.</dd></div>
 <div><dt>Your Monday report</dt><dd>Shows how many calls were caught and how many left a message. The email lists each one.</dd></div>
-<div><dt>If you go back to Pilot</dt><dd>We text you the code that turns forwarding off, and hold your line for 30 days in case you return.</dd></div>
+<div><dt>If you go back to Pilot</dt><dd>We text you the code that turns forwarding off, and hold your line for 30 days in case you return. Dial it before then, because after that the number is given up.</dd></div>
 </dl></div></section>
 
 <section class="band white" id="forwarding"><div class="wrap">
-<h2>Turning it on takes a few short codes</h2>
+<h2>To turn it on, dial one to three short codes</h2>
 <p class="intro">You dial them once, on your own phone. After that, calls you don't answer go to your Profile Pilot line, and so do calls while you're on the phone. Your setup page has the real codes with your line's number in them.</p>
+<div class="faq"><details id="codes"><summary>See the codes for your phone company</summary><div>
 <div class="carrier" id="carrier">
 <div class="field" id="carrier-pick"><label for="carrier-sel">Your phone company</label><select id="carrier-sel">${CARRIER_CHOICES.map((c, i) => html`<option value="c${i}">${c}</option>`)}</select></div>
 ${CARRIER_CHOICES.map((c, i) => {
@@ -391,91 +397,45 @@ ${s.turnOff ? html`<p>To turn it off again: <code>${s.turnOff}</code></p>` : ""}
 ${s.tips.slice(2).map((t) => html`<p class="fine">${t}</p>`)}</section>`;
   })}
 </div>
+<p><strong>Two settings to check.</strong> On an iPhone, turn off Live Voicemail. On a Google Pixel, turn off automatic Call Screen. Either one can pick up before the call is forwarded.</p></div></details></div>
 <div class="two">
 <div><h3>Then test it</h3><p>Tap a button on your setup page and we call you. Let it ring. If the call reaches your Profile Pilot line, forwarding works and we text you to say so. If it doesn't, we text you what to try next.</p></div>
-<div><h3>Two settings to check</h3><p>On an iPhone, turn off Live Voicemail. On a Google Pixel, turn off automatic Call Screen. Either one can pick up before the call is forwarded.</p></div>
+<div><h3>Turn it off any time</h3><p>One more code sends missed calls back to your own voicemail. It's on your setup page, and we text it to you if you leave.</p></div>
 </div></div></section>
 
-<section class="band ink" id="who-for"><div class="wrap split top">
-<div><h2>Good for you if</h2>${list(["You work alone or with a small crew, and nobody sits by the phone.", "Callers hang up on your voicemail.", "You want the job and the address before you call back."])}</div>
-<div><h2>Not for you if</h2>${crosses(["You want someone to chat with callers or book the job.", "Your number is a landline or office system. The codes here are for mobile phones.", "You already answer nearly every call. Pilot will do."])}</div>
-</div></section>
-${closing(f)}`;
+${closing(f, "calls")}`;
   return sitePage(f, { path: "/missed-calls", title: "Missed calls texted to you | Profile Pilot", description: `Missed calls go to your own line, which asks for the caller's name and job and texts you the answers. $${PRICE.calls} a month after a ${f.trialDays}-day free trial.`, top: "pink", jsonLd: [crumbs(f, "/missed-calls", "Missed calls")] }, body);
 }
 
 // ---------- Pricing ----------
 
 export function pricingPage(f: SiteFacts): string {
-  const yes = html`<span class="yes">${tick}<span class="sr">Included</span></span>`;
-  const no = html`<span class="none">Not included</span>`;
-  const rows: Array<[string, Array<[string, boolean]>]> = [
-    [
-      "Reviews",
-      [
-        ["Reply drafts by text, posted on your YES", true],
-        ["Drafts in the tone of your past replies", true],
-        ["Your own wording read back, then posted as written", true],
-        ["Optional auto-replies to star-only reviews", true],
-        ["A text if Google rejects a reply", true],
-      ],
-    ],
-    [
-      "Photos and numbers",
-      [
-        ["Job photos added to your profile and posted with a caption", true],
-        ["Monday report by text and email", true],
-        ["Email copy of every text we send you", true],
-        ["History page with your latest texts and photos", true],
-      ],
-    ],
-    [
-      "Missed calls",
-      [
-        ["Your own missed-call line", false],
-        ["Three questions for the caller, summed up in a text", false],
-        ["Test call to check forwarding works", false],
-        ["Each missed call listed in the Monday email", false],
-      ],
-    ],
-  ];
   const billing = faqs(f).find((g) => g.id === "q-billing")!.items;
   const body = html`
 <section class="band canary page-top"><div class="wrap">
-<h1>${f.calls ? "Two plans, one difference: missed calls." : "One plan with everything in it."}</h1>
-<p class="lead">Free for ${f.trialDays} days. After that it's a flat price, however many reviews you get or photos you send.</p>
+<h1>${f.calls ? `$${PRICE.pilot} a month, or $${PRICE.calls} with missed calls.` : `One plan, $${PRICE.pilot} a month.`}</h1>
+<p class="lead">Free for ${f.trialDays} days. After that it's a flat price, however many reviews you get or photos you send. No contract and no setup fee.</p>
 ${plans(f)}
-<p class="fine center">Prices in US dollars. One business profile per account. Your phone company's message rates apply.</p>
+<p class="fine center">Prices in US dollars. One business profile per account, and one free trial per person and business. Your phone company's message rates apply.</p>
 </div></section>
 
-${
-  f.calls
-    ? html`<section class="band white" id="compare"><div class="wrap">
-<h2>Side by side</h2>
-<section class="scroll" tabindex="0" aria-label="Plan comparison"><table class="compare"><thead><tr><th scope="col"><span class="sr">What you get</span></th><th scope="col">Pilot</th><th scope="col">Pilot + Calls</th></tr></thead>
-${rows.map(([g, rs]) => html`<tbody><tr class="group"><th colspan="3" scope="rowgroup">${g}</th></tr>${rs.map(([l, inPilot]) => html`<tr><th scope="row">${l}</th><td>${inPilot ? yes : no}</td><td>${yes}</td></tr>`)}</tbody>`)}
-<tfoot><tr><th scope="row">A month</th><td>$${PRICE.pilot}</td><td>$${PRICE.calls}</td></tr>${f.pilotYearly && f.callsYearly ? html`<tr><th scope="row">A year, paid up front</th><td>$${YEARLY.pilot}</td><td>$${YEARLY.calls}</td></tr>` : ""}</tfoot></table></section>
-</div></section>`
-    : ""
-}
-
-<section class="band ${f.calls ? "bond" : "white"}" id="trial"><div class="wrap">
+<section class="band white" id="trial"><div class="wrap">
 <h2>How the free trial goes</h2>
 <ol class="timeline three-up">
 <li><p class="day">Today</p><h3>You add a card and pay $0</h3><p>Everything on your plan works as soon as you finish setting up.</p></li>
-<li><p class="day">Day ${f.trialDays - 2}</p><h3>We text you</h3><p>The date your trial ends, the price, and what's been posted so far. Reply CANCEL before it ends and you won't be charged.</p></li>
+<li><p class="day">Day ${f.trialDays - 2}</p><h3>We remind you</h3><p>The date your trial ends, the price, and what's been posted so far. Reply CANCEL before it ends and you won't be charged.</p></li>
 <li><p class="day">Day ${f.trialDays}</p><h3>Your plan starts</h3><p>Your card is charged for the month${f.pilotYearly ? " or the year, whichever you picked" : ""}. It renews until you cancel.</p></li>
 </ol>
 <p class="intro">If a payment fails, we text you a link to update your card.</p>
 </div></section>
 
-<section class="band white" id="billing-questions"><div class="wrap narrow">
+<section class="band bond" id="billing-questions"><div class="wrap narrow">
 <h2>Questions about price</h2>
 ${faqItems(billing)}
 <p><a class="more" href="/questions">All questions</a></p>
 </div></section>
 ${closing(f)}`;
-  return sitePage(f, { path: "/pricing", title: "Pricing | Profile Pilot", description: `Pilot is $${PRICE.pilot} a month${f.calls ? ` and Pilot + Calls is $${PRICE.calls} a month` : ""}, after a ${f.trialDays}-day free trial. See what's included and how the trial works.`, top: "canary", jsonLd: [crumbs(f, "/pricing", "Pricing")] }, body);
+  return sitePage(f, { path: "/pricing", title: `Google review replies from $${PRICE.pilot} a month: pricing | Profile Pilot`, description: `Pilot is $${PRICE.pilot} a month${f.calls ? ` and Pilot + Calls is $${PRICE.calls} a month` : ""}, after a ${f.trialDays}-day free trial. See what's included and how the trial works.`, top: "canary", jsonLd: [crumbs(f, "/pricing", "Pricing")] }, body);
 }
 
 // ---------- Questions ----------
@@ -496,7 +456,7 @@ ${closing(f)}`;
     f,
     {
       path: "/questions",
-      title: "Questions and answers | Profile Pilot",
+      title: "Questions about review replies, photos and price | Profile Pilot",
       description: "What gets posted without you, what happens to bad reviews, which photos work, what it costs and how to cancel.",
       top: "canary",
       jsonLd: [
@@ -512,14 +472,14 @@ ${closing(f)}`;
 
 export function startPage(f: SiteFacts, token: string, error?: string, values: FormValues = {}): string {
   const body = html`
-<section class="band canary page-top fill"><div class="wrap split form-split">
-<div><h1>Start your free trial</h1>
-<p class="lead">Tell us where to reach you, and finish the rest from the link we email you.</p>
-<h2 class="small">What happens next</h2>
-<ol class="next"><li>Open the link in your email. It works once and expires after an hour.</li><li>${f.calls ? "Pick a plan and add" : "Add"} a card. You pay $0 today.</li><li>Sign in to Google and choose your business profile.</li><li>Answer our first text with YES.</li></ol>
+<section class="band canary page-top fill"><div class="wrap start-grid">
+<div class="start-intro"><h1>Start your free trial</h1>
+<p class="lead">Tell us where to reach you, and finish the rest from the link we email you.</p></div>
+<div class="start-form">${signupForm(f, token, error, values)}</div>
+<div class="start-next"><h2 class="small">What happens next</h2>
+<ol class="next">${setupSteps(f).slice(1).map(([h, p]) => html`<li><span><strong>${h}.</strong> ${p}</span></li>`)}</ol>
 <p>${f.calls ? `Pilot is $${PRICE.pilot} a month and Pilot + Calls is $${PRICE.calls}` : `It's $${PRICE.pilot} a month`} after ${f.trialDays} days.</p>
-<p>Already signed up? <a href="/login">Sign in with Google</a></p></div>
-${signupForm(token, error, values)}
+<p>Stopped part way? Fill in the form again with the same mobile and we'll send you a new link. All set up? <a href="/login">Sign in with Google</a></p></div>
 </div></section>`;
   return sitePage(f, { path: "/start", title: `${error ? "Error: " : ""}Start your free trial | Profile Pilot`, description: `Try Profile Pilot free for ${f.trialDays} days. Review replies, job photos and your Google numbers, all by text.`, top: "canary", noindex: Boolean(error) }, body);
 }
@@ -546,8 +506,9 @@ export function notFoundPage(f: SiteFacts): string {
   return plainPage(f, "/404", "Page not found", "That page doesn't exist.", html`<h1>Page not found</h1><p>That page isn't here, or it has moved.</p><a class="btn" href="/">Go to the home page</a>`, true);
 }
 
-function closing(f: SiteFacts): Html {
-  return html`<section class="band canary closing"><div class="wrap"><h2>See what it writes for you.</h2><p>${f.trialDays} days free. Text CANCEL if it's not for you.</p><p class="cta"><a class="btn" href="/start">Start free trial</a></p></div></section>`;
+function closing(f: SiteFacts, about: "reviews" | "calls" = "reviews"): Html {
+  const [head, price] = about === "calls" ? ["Catch the next call you miss.", PRICE.calls] : ["Try it on your next review.", PRICE.pilot];
+  return html`<section class="band canary closing"><div class="wrap"><h2>${head}</h2><p>Free for ${f.trialDays} days, then $${price} a month. Text CANCEL any time.</p><p class="cta"><a class="btn" href="/start">Start free trial</a></p></div></section>`;
 }
 
 function crumbs(f: SiteFacts, path: string, name: string) {
@@ -563,6 +524,6 @@ function crumbs(f: SiteFacts, path: string, name: string) {
 
 /** Pages search engines should know about. */
 export function sitemap(f: SiteFacts): string {
-  const paths = ["/", ...nav(f).map(([p]) => p), "/start", "/terms", "/privacy"];
+  const paths = ["/", ...nav(f).map(([p]) => p), "/reply-to-google-reviews", "/start", "/terms", "/privacy"];
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${paths.map((p) => `<url><loc>${esc(f.baseUrl + p)}</loc></url>`).join("\n")}\n</urlset>\n`;
 }

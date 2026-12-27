@@ -1,4 +1,4 @@
-import { SIGNUP_SMS_DISCLOSURE } from "../legal.js";
+import { smsDisclosure } from "../legal.js";
 import { Html, html } from "../views.js";
 import { assetUrl } from "./assets.js";
 import { PRICE, type SiteFacts, T, type Trade, YEARLY } from "./content.js";
@@ -37,7 +37,7 @@ ${msg("out", "YES")}
 ${msg("in", T.posted(t.first.who))}
 </div>
 <div class="compose" id="compose" hidden>
-<div class="chips" id="chips"></div>
+<div class="chips" id="chips" role="group" aria-label="Your answer"></div>
 <form id="say"><label class="sr" for="say-text">Your text</label><input id="say-text" type="text" autocomplete="off" maxlength="300" placeholder="Or type your own answer"><button type="submit">Send</button></form>
 </div></div>`;
 }
@@ -48,7 +48,7 @@ const earlier = (o: Trade["older"]): Html =>
 export function listing(t: Trade): Html {
   return html`<section class="listing" id="listing" aria-label="What customers see on the example profile" tabindex="0">
 <p class="listing-tag">On your Google profile</p>
-<h2 id="l-name">${t.business}</h2>
+<h3 id="l-name">${t.business}</h3>
 <p class="rate"><strong id="l-rating">${t.week.rating}</strong> ${stars(5)} <span id="l-total">${t.week.total} reviews</span></p>
 <div id="l-items"><article class="rev"><p class="who">${t.first.full} ${stars(t.first.stars)}</p><p>${t.first.text}</p><div class="reply"><p class="who">Reply from the owner</p><p>${t.first.draft}</p></div></article>${earlier(t.older)}</div>
 </section>`;
@@ -72,6 +72,7 @@ export function demoData(trades: Trade[], f: SiteFacts): Html {
     skipped: T.skipped,
     idle: T.idle,
     short: T.short,
+    reaction: T.reaction,
     help: T.help(f),
     autoOn: T.autoOn,
     autoOff: T.autoOff,
@@ -116,44 +117,43 @@ export function planCard(f: SiteFacts, plan: "pilot" | "calls"): Html {
   const yearly = plan === "calls" ? f.callsYearly : f.pilotYearly;
   const lines: string[] =
     plan === "pilot"
-      ? ["Review replies, posted on your YES", "Drafts in your own voice", "Job photos posted with a caption", "Monday report by text and email", "Email copy of every text we send you"]
-      : ["Everything in Pilot", "Your own line for missed calls", "Callers answer three short questions", "Name, job and address texted to you", "Missed calls counted in your Monday report"];
+      ? ["Review replies, posted on your YES", "Drafts in your own voice", "Auto-replies to star-only reviews, if you want them", "Job photos posted with a caption", "Monday report by text and email", "Email copy of every text we send you"]
+      : ["Your own line for missed calls", "Callers answer three short questions", "Name, job and address texted to you", "A test call to check it works", "For US mobile numbers, not landlines"];
   const month = `$${PRICE[plan]}`;
   const year = `$${YEARLY[plan]}`;
   return html`<article class="invoice ${plan}">
 <h3>${plan === "pilot" ? "Pilot" : "Pilot + Calls"}</h3>
-<p class="for">${plan === "pilot" ? "Reviews, photos and your weekly numbers." : "For owners who can't always pick up."}</p>
+<p class="for">${plan === "pilot" ? "Reviews, photos and your weekly numbers." : html`Everything in Pilot, plus your missed calls.<span class="m"> $${PRICE.calls - PRICE.pilot} more a month.</span>`}</p>
 <p class="price">${termed(html`<strong>${month}</strong> a month`, yearly ? html`<strong>${year}</strong> a year` : html`<strong>${month}</strong> a month`)}</p>
 <ul class="lines">${lines.map((l) => html`<li>${tick}<span>${l}</span></li>`)}</ul>
-<dl class="due"><div><dt>Due today</dt><dd>$0</dd></div><div><dt>After ${f.trialDays} days</dt><dd>${termed(month, yearly ? year : month)}</dd></div></dl>
+<dl class="due"><div><dt>Due today</dt><dd>$0</dd></div><div><dt>After ${f.trialDays} days</dt><dd>${termed(`${month} a month`, yearly ? `${year} a year` : `${month} a month`)}</dd></div></dl>
 ${!yearly && anyYearly(f) ? html`<p class="only y">This plan is billed monthly only.</p>` : ""}
 <a class="btn" href="/start">Start free trial</a>
 </article>`;
 }
 
 export function plans(f: SiteFacts): Html {
-  return html`<div class="plans"><h2 class="sr">Plans</h2>${termSwitch(f)}<div class="invoices${f.calls ? "" : " one"}">${planCard(f, "pilot")}${f.calls ? planCard(f, "calls") : ""}</div>${f.calls || anyYearly(f) ? html`<p class="center pick">You choose your plan after you sign up.</p>` : ""}</div>`;
+  return html`<div class="plans">${f.calls || anyYearly(f) ? html`<p class="pick">${f.calls ? "Same sign-up for both. You pick your plan when you add a card." : "You pick monthly or yearly when you add a card."}</p>` : ""}${termSwitch(f)}<div class="invoices${f.calls ? "" : " one"}">${planCard(f, "pilot")}${f.calls ? planCard(f, "calls") : ""}</div></div>`;
 }
 
 // ---------- Sign-up ----------
 
 export type FormValues = Record<string, string | undefined>;
 
-export function signupForm(token: string, error?: string, values: FormValues = {}): Html {
+export function signupForm(f: SiteFacts, token: string, error?: string, values: FormValues = {}): Html {
   // The messages come from validation in services/signup.ts; tie each to the box it's about.
   const bad = !error ? null : /mobile number/i.test(error) ? "mobile" : /email/i.test(error) ? "email" : /your name/i.test(error) ? "owner_name" : null;
   const flag = (name: string, hint = ""): Html =>
     bad === name ? html` aria-invalid="true" aria-describedby="${`form-error ${hint}`.trim()}" autofocus` : hint ? html` aria-describedby="${hint}"` : html``;
-  return html`<form class="ticket" method="post" action="/signup#signup" id="signup">
+  return html`<form class="ticket" method="post" action="/signup" id="signup">
 <input type="hidden" name="form_token" value="${token}">
 <input type="hidden" name="timezone" id="tz">
-${error ? html`<p class="error" role="alert" id="form-error">${error}</p>` : ""}
+${error ? html`<p class="error" role="alert" id="form-error" tabindex="-1"${bad ? "" : html` autofocus`}>${error}</p>` : ""}
 <div class="field"><label for="owner_name">Your name</label><input id="owner_name" name="owner_name" type="text" autocomplete="name" required${flag("owner_name")} value="${values.owner_name ?? ""}"></div>
-<div class="field"><label for="business_name">Business name (optional)</label><input id="business_name" name="business_name" type="text" autocomplete="organization" value="${values.business_name ?? ""}"></div>
-<div class="field"><label for="mobile">Mobile number</label><input id="mobile" name="mobile" type="tel" inputmode="tel" autocomplete="tel" required${flag("mobile", "mobile-h")} value="${values.mobile ?? ""}"><small id="mobile-h">US numbers only. This is the phone we text.</small></div>
+<div class="field"><label for="mobile">Mobile number</label><input id="mobile" name="mobile" type="tel" inputmode="tel" autocomplete="tel" required${flag("mobile", "mobile-h")} value="${values.mobile ?? ""}"><small id="mobile-h">US mobile numbers only. This is the phone we text.</small>
+<p class="fine consent">${smsDisclosure(f)} See our <a href="/terms">Terms</a> and <a href="/privacy">Privacy Policy</a>.</p></div>
 <div class="field"><label for="email">Email</label><input id="email" name="email" type="email" autocomplete="email" required${flag("email", "email-h")} value="${values.email ?? ""}"><small id="email-h">Your setup link goes here, and so does a copy of every text.</small></div>
-<button class="btn" type="submit">Start free trial</button>
-<p class="fine">You add a card on a later step. Cancel any time by text or on the website.</p>
-<p class="fine">${SIGNUP_SMS_DISCLOSURE} See our <a href="/terms">Terms</a> and <a href="/privacy">Privacy Policy</a>.</p>
+<button class="btn" type="submit">Email me the link</button>
+<p class="fine">No card on this step. You add one next, and new customers pay $0 today. Cancel any time by text or on the website.</p>
 </form>`;
 }

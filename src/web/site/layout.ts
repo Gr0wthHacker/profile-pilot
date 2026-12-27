@@ -38,10 +38,10 @@ export function sitePage(f: SiteFacts, meta: PageMeta, body: Html): string {
 <details class="menu"><summary>Menu</summary><nav aria-label="Menu">${links.map(([p, l]) => html`<a href="${p}"${here(p)}>${l}</a>`)}<a href="/login">Sign in</a></nav></details>
 </div></header>`;
   const footer = html`<footer class="site-foot"><div class="wrap">
-<div class="foot-brand"><a class="brand" href="/">${new Html(MARK_LIGHT)}<span>Profile Pilot</span></a><p>Your Google profile, looked after by text.</p></div>
-<nav aria-label="Pages"><h2>Pages</h2>${links.map(([p, l]) => html`<a href="${p}">${l}</a>`)}<a href="/start">Start free trial</a></nav>
+<div class="foot-brand"><a class="brand" href="/">${new Html(MARK_LIGHT)}<span>Profile Pilot</span></a><p>Google reviews answered by text, and job photos posted for you.</p></div>
+<nav aria-label="Pages"><h2>Pages</h2>${links.map(([p, l]) => html`<a href="${p}">${l}</a>`)}<a href="/reply-to-google-reviews">How to reply to reviews</a><a href="/start">Start free trial</a></nav>
 <nav aria-label="Account and legal"><h2>Account</h2><a href="/login">Sign in</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="mailto:${f.supportEmail}">${f.supportEmail}</a></nav>
-<p class="notice">${FREE_NOTICE}</p>
+<p class="notice">${FREE_NOTICE} Before you hire anyone to look after your profile, read <a href="https://support.google.com/business/answer/7163406" rel="noopener">Google's notice on working with a third party</a>.</p>
 </div></footer>`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(meta.title)}</title>
@@ -50,7 +50,7 @@ ${meta.noindex ? '<meta name="robots" content="noindex">' : `<link rel="canonica
 <meta property="og:type" content="website"><meta property="og:site_name" content="Profile Pilot">
 <meta property="og:title" content="${esc(meta.title)}"><meta property="og:description" content="${esc(meta.description)}">
 ${meta.noindex ? "" : `<meta property="og:url" content="${esc(url)}">`}<meta property="og:image" content="${esc(f.baseUrl + assetUrl("og.png"))}">
-<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="Profile Pilot: your Google profile, run by text">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="Profile Pilot: your Google reviews, answered by text">
 <meta name="twitter:card" content="summary_large_image"><meta name="theme-color" content="#ffd84a"><meta name="color-scheme" content="light">
 <link rel="icon" href="${assetUrl("favicon.svg")}" type="image/svg+xml"><link rel="apple-touch-icon" href="${assetUrl("apple-touch-icon.png")}">
 <link rel="preload" href="${assetUrl("archivo.woff2")}" as="font" type="font/woff2" crossorigin>
