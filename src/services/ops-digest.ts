@@ -17,6 +17,7 @@ const SECTIONS: Array<[NeedsYou["kind"], string]> = [
   ["closing", "Closings near Google's deadline"],
   ["dispute", "Card disputes"],
   ["job", "Jobs that gave up"],
+  ["post", "Not posted to Google"],
   ["text", "Texts not delivered"],
   ["payment", "Failed payments"],
   ["setup", "Stuck in setup"],

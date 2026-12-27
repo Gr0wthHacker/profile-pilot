@@ -38,6 +38,7 @@ envVarGroups:
       - { key: STRIPE_WEBHOOK_SECRET, sync: false }
       - { key: STRIPE_PRICE_PILOT_MONTHLY, sync: false }
       - { key: ALERT_WEBHOOK_URL, sync: false }
+      - { key: OPERATOR_EMAILS, sync: false }
 
 services:
   - type: web

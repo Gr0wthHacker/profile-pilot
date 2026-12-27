@@ -68,8 +68,8 @@ const SECRET_SHAPES: RegExp[] = [
   /([?&](?:t|token|key|sig|signature|code|state|X-Amz-[A-Za-z-]+)=)[^&\s"']+/gi,
 ];
 const LONG_OPAQUE = /[A-Za-z0-9_-]{32,}/g;
-/** 13 to 19 digits in a row, spaces and dashes allowed: the shape of a card number. Phone numbers are shorter. */
-const CARD_SHAPE = /(?<![\w+])(?:\d[ -]?){12,18}\d(?!\w)/g;
+/** 13 to 19 digits in a row, spaces and dashes allowed: the shape of a card number. Phone numbers are shorter. Our own ids match first, and stay. */
+const CARD_SHAPE = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|(?<![\w+])(?:\d[ -]?){12,18}\d(?!\w)/gi;
 
 /**
  * Free text on its way to an operator's screen or inbox (a text someone sent, a provider's error): anything
@@ -78,7 +78,7 @@ const CARD_SHAPE = /(?<![\w+])(?:\d[ -]?){12,18}\d(?!\w)/g;
 export function scrub(text: string | null | undefined): string {
   let out = String(text ?? "");
   for (const re of SECRET_SHAPES) out = out.replace(re, (_m, name) => `${typeof name === "string" ? name : ""}[removed]`);
-  out = out.replace(CARD_SHAPE, "[number removed]");
+  out = out.replace(CARD_SHAPE, (m) => (isUuid(m) ? m : "[number removed]"));
   return out.replace(LONG_OPAQUE, (m) => (isUuid(m) || !/\d/.test(m) || !/[A-Za-z]/.test(m) ? m : "[removed]"));
 }
 
@@ -353,7 +353,7 @@ export async function spend(ctx: AppContext, from: Date, to: Date): Promise<Spen
 // ---------- What needs a person ----------
 
 export type NeedsYou = {
-  kind: "setup" | "job" | "dispute" | "payment" | "text" | "closing" | "google";
+  kind: "setup" | "job" | "post" | "dispute" | "payment" | "text" | "closing" | "google";
   text: string;
   accountId?: string;
   /** News since yesterday, or urgent enough to say every day. The morning email goes out only when something is. */
@@ -406,6 +406,17 @@ export async function needsYou(ctx: AppContext): Promise<NeedsYou[]> {
     [ago(1)],
   );
   for (const t of texts.rows) out.push({ kind: "text", accountId: t.id, daily: true, text: `${t.name}: ${num(t.n)} ${num(t.n) === 1 ? "text" : "texts"} not delivered since yesterday (${scrubError(t.error).slice(0, 120) || "no reason given"}).` });
+
+  // A reply or photo Google refused to the end finishes its job normally (the owner is told), so it never shows as a failed job.
+  const posts = (
+    await ctx.db.query<{ replies: number; photos: number }>(
+      `SELECT (SELECT count(*)::int FROM messages WHERE direction = 'out' AND kind = 'reply_failed' AND created_at >= $1) AS replies,
+         (SELECT count(*)::int FROM photos WHERE status = 'failed' AND created_at >= $1 AND COALESCE(error, '') NOT IN ('account not active', 'profile changed')) AS photos`,
+      [ago(1)],
+    )
+  ).rows[0]!;
+  const notPosted = [num(posts.replies) ? `${num(posts.replies)} review ${num(posts.replies) === 1 ? "reply" : "replies"}` : "", num(posts.photos) ? `${num(posts.photos)} ${num(posts.photos) === 1 ? "photo" : "photos"}` : ""].filter(Boolean);
+  if (notPosted.length) out.push({ kind: "post", daily: true, text: `${notPosted.join(" and ")} couldn't be posted to Google since yesterday. The owners were told. More than a few means something is wrong with Google or our access to it.` });
 
   const unpaid = await ctx.db.query<{ id: string; name: string; billing_event_at: Date | null }>(
     `SELECT a.id, ${NAME_SQL} AS name, a.billing_event_at FROM accounts a WHERE a.status IN ('pending', 'active') AND a.offboard_at IS NULL AND a.billing_status IN ('past_due', 'unpaid') ORDER BY a.billing_event_at NULLS LAST`,
