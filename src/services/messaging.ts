@@ -35,6 +35,7 @@ export type OutboundKind =
   | "photo_problem"
   | "summary"
   | "trial_ending"
+  | "billing_notice"
   | "help"
   | "stop_confirm"
   | "start_confirm"
@@ -88,6 +89,7 @@ const AT_NIGHT: Record<OutboundKind, "any" | "answer" | "day"> = {
   reply_rejected: "day",
   summary: "day",
   trial_ending: "day",
+  billing_notice: "day",
   google_disconnected: "day",
   payment_failed: "day",
   billing_paused: "day",
@@ -122,6 +124,7 @@ const SUBJECTS: Record<OutboundKind, string> = {
   photo_problem: "Photo not posted",
   summary: "Your Monday Google summary",
   trial_ending: "Your trial ends soon",
+  billing_notice: "Your plan",
   help: "Help",
   stop_confirm: "You're unsubscribed",
   start_confirm: "You're back on",

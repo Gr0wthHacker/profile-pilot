@@ -1,11 +1,12 @@
 import { SendRejectedError } from "../adapters/types.js";
-import type { AppContext } from "../context.js";
+import { type AppContext, inTx } from "../context.js";
 import { formatUsPhone } from "../lib/phone.js";
 import { DAY, HOUR, localParts, longDate } from "../lib/time.js";
 import { enqueueForAccounts, PRIORITY } from "../queue/queue.js";
 import { type Account, firstName, getAccount } from "./accounts.js";
 import { priceLabel } from "./billing.js";
-import { recordAddressEvent } from "./delivery.js";
+import { emailIsDead, recordAddressEvent } from "./delivery.js";
+import { sendToOwner } from "./messaging.js";
 
 /**
  * Emails about money that has to be announced before (or right after) it moves.
@@ -32,8 +33,8 @@ const TRIAL_NOTICE_MS = 7 * DAY + HOUR;
 const TRIAL_NOTICE_MIN_TRIAL_DAYS = 8;
 
 /**
- * What is due now, for every account or for one. Closed and closing accounts, paused or disputed ones, dead
- * addresses, subscriptions set to end before the charge and notices already sent are all left out here.
+ * What is due now, for every account or for one. Someone whose email bounces gets what comes before a charge by text
+ * instead, if they take texts. Closed and closing accounts, paused or disputed ones, subscriptions set to end before the charge and notices already sent are all left out here.
  */
 export async function dueNotices(ctx: AppContext, accountId: string | null = null): Promise<DueNotice[]> {
   const now = ctx.clock.now();
@@ -41,15 +42,16 @@ export async function dueNotices(ctx: AppContext, accountId: string | null = nul
   const r = await ctx.db.query<DueNotice>(
     `WITH a AS (
        SELECT id, stripe_subscription_id AS sub, billing_status, billing_interval, trial_ends_at, current_period_ends_at, subscription_ends_at, subscription_started_at AS started,
+              email_failed_address IS NOT DISTINCT FROM lower(email) AS by_text,
               -- the next twelve-month mark at least 15 days away
               ((subscription_started_at AT TIME ZONE 'UTC') + make_interval(years => 1 + GREATEST(0, extract(year FROM age($6::timestamptz AT TIME ZONE 'UTC', subscription_started_at AT TIME ZONE 'UTC'))::int))) AT TIME ZONE 'UTC' AS mark
        FROM accounts
        WHERE status IN ('pending', 'active') AND stripe_subscription_id IS NOT NULL AND billing_status IN ('trialing', 'active')
          AND offboard_at IS NULL AND billing_paused_at IS NULL AND disputed_at IS NULL
-         AND email_failed_address IS DISTINCT FROM lower(email) AND ($2::uuid IS NULL OR id = $2::uuid)
+         AND (email_failed_address IS DISTINCT FROM lower(email) OR (sms_opt_in_at IS NOT NULL AND sms_opted_out_at IS NULL)) AND ($2::uuid IS NULL OR id = $2::uuid)
      ), due AS (
        SELECT id, 'started' AS kind, 'started:' || sub AS key, CASE WHEN billing_status = 'trialing' THEN trial_ends_at ELSE started END AS charge_at, subscription_ends_at
-         FROM a WHERE started > $3 AND (billing_status = 'active' OR trial_ends_at IS NOT NULL)
+         FROM a WHERE NOT by_text AND started > $3 AND (billing_status = 'active' OR trial_ends_at IS NOT NULL)
        UNION ALL
        SELECT id, 'trial7', 'trial7:' || to_char(trial_ends_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), trial_ends_at, subscription_ends_at
          FROM a WHERE billing_status = 'trialing' AND trial_ends_at > $1 AND trial_ends_at <= $4 AND trial_ends_at - COALESCE(started, trial_ends_at - interval '14 days') >= make_interval(days => $9)
@@ -88,6 +90,7 @@ export async function sendBillingNotice(ctx: AppContext, accountId: string, key:
   const n = (await dueNotices(ctx, accountId)).find((x) => x.key === key);
   const a = n && (await getAccount(ctx, accountId));
   if (!n || !a) return;
+  if (emailIsDead(a)) return textNotice(ctx, a, n);
   // The row goes in once the email is accepted. A worker stopped in between sends it a second time, which is better
   // than never: these announce a charge. One account's jobs never run side by side, so nothing else sends it twice.
   try {
@@ -97,6 +100,23 @@ export async function sendBillingNotice(ctx: AppContext, accountId: string, key:
     throw e;
   }
   await ctx.db.query(`INSERT INTO billing_notices (account_id, key, sent_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [accountId, key, ctx.clock.now()]);
+}
+
+/** The same news in one text, for someone our emails don't reach. The text and the row that says it went commit together. */
+async function textNotice(ctx: AppContext, a: Account, n: DueNotice): Promise<void> {
+  const on = longDate(localParts(n.charge_at, a.timezone));
+  const [amount, , every] = priceLabel(a.billing_interval, a.plan).split(" "); // "$24 a month"
+  const tax = ctx.config.BILLING_AUTOMATIC_TAX ? " plus any sales tax" : "";
+  const what =
+    n.kind === "trial7"
+      ? `your free trial ends on ${on}. That day your card is charged ${amount}${tax}, then every ${every} until you cancel.`
+      : n.kind === "year"
+        ? `your plan keeps renewing at ${amount}${tax} every ${every} until you cancel.`
+        : `your yearly plan renews on ${on}, and your card is charged ${amount}${tax} that day.`;
+  await inTx(ctx, async (tc) => {
+    const mine = await tc.db.query(`INSERT INTO billing_notices (account_id, key, sent_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING key`, [a.id, n.key, tc.clock.now()]);
+    if (mine.rowCount) await sendToOwner(tc, a, { kind: "billing_notice", body: `Profile Pilot: ${what} To cancel, reply CANCEL. We're texting this because our emails to you are bouncing.`, once: n.key });
+  });
 }
 
 /** The words of each notice. Plain text, the date and the amount first, and a cancel link that works signed out. */

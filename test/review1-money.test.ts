@@ -150,3 +150,32 @@ describe("a billing notice and a worker that dies", () => {
     expect(t.mocks.email.sent.filter((m) => m.subject.includes("has started"))).toHaveLength(1);
   });
 });
+
+describe("billing notices when the email address bounces", () => {
+  it("announces a yearly renewal by text", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    await subscription(t, a.id, { status: "active", trialEnd: null, interval: "year", periodEnd: at(t, 40), startedAt: at(t, -325) });
+    await t.ctx.db.query(`UPDATE accounts SET email_failed_address = email WHERE id = $1`, [a.id]);
+    await pass(t, 39);
+    const texts = textsTo(t).filter((x) => x.includes("renews on"));
+    expect(texts).toEqual(Array(2).fill("Profile Pilot: your yearly plan renews on January 11, 2027, and your card is charged $240 that day. To cancel, reply CANCEL. We're texting this because our emails to you are bouncing."));
+    await ownerTexts(t, "CANCEL");
+    await pass(t, 1);
+    expect(t.mocks.billing.cancelled).toEqual(["sub_1"]); // before the charge
+  });
+
+  it("does the same a week before a trial ends, and says nothing to someone who takes no texts", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    await subscription(t, a.id);
+    await t.ctx.db.query(`UPDATE accounts SET email_failed_address = email WHERE id = $1`, [a.id]);
+    await pass(t, 8);
+    const about = () => textsTo(t).filter((x) => x.includes("free trial ends"));
+    expect(about()).toEqual(["Profile Pilot: your free trial ends on December 16, 2026. That day your card is charged $24, then every month until you cancel. To cancel, reply CANCEL. We're texting this because our emails to you are bouncing."]);
+    await t.ctx.db.query(`UPDATE accounts SET sms_opt_in_at = NULL, status = 'pending' WHERE id = $1`, [a.id]);
+    await t.ctx.db.query(`DELETE FROM billing_notices`);
+    await pass(t, 1);
+    expect(about()).toHaveLength(1);
+  });
+});
