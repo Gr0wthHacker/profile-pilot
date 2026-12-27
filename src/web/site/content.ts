@@ -38,6 +38,8 @@ export type SiteFacts = {
   legalDate: string;
   /** Sign-up asks for an invite code (the beta, or a pause in new sign-ups). */
   inviteOnly?: boolean;
+  /** This visitor came with a personal invite: the form carries its token, and trialDays is what it promises. */
+  invited?: { token: string; name?: string };
   companyName?: string;
   companyAddress?: string;
 };

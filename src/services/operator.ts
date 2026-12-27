@@ -11,6 +11,7 @@ import { onboardingStep, sendOptInPrompt } from "./onboarding.js";
 import { emailIsDead } from "./delivery.js";
 import { type AnnouncementInput, checkInput, queueTest, saveAnnouncement, sendToCustomers, unreachedNotices } from "./announcements.js";
 import { hitRateLimit } from "./ratelimit.js";
+import { repeatTrial } from "./repeat-trial.js";
 import { CANCEL_LEAD_MS, cancelsUnfinished } from "./unfinished.js";
 import { createResumeToken, EMAILS_PER_DAY } from "./signup.js";
 
@@ -157,7 +158,7 @@ export type State = keyof typeof STATES;
 export const isState = (s: string): s is State => Object.hasOwn(STATES, s);
 
 /** One state per account, the most pressing first. The setup steps are the same ones, in the same order, as onboardingStep. */
-const STATE_SQL = `CASE
+export const STATE_SQL = `CASE
   WHEN a.status = 'deleted' THEN 'closed'
   WHEN a.status = 'cancelled' OR (a.offboard_at IS NOT NULL AND (a.billing_ended_at IS NULL OR a.sms_opted_out_at IS NOT NULL)) THEN 'closing'
   WHEN a.disputed_at IS NOT NULL OR a.billing_paused_at IS NOT NULL OR a.operator_hold_at IS NOT NULL THEN 'on_hold'
@@ -173,7 +174,7 @@ const STATE_SQL = `CASE
   WHEN a.billing_status = 'active' THEN 'active'
   ELSE 'other' END`;
 
-const NAME_SQL = `COALESCE(a.google_location_title, a.business_name, a.owner_name)`;
+export const NAME_SQL = `COALESCE(a.google_location_title, a.business_name, a.owner_name)`;
 
 /** What one account pays us a month. */
 function monthlyPrice(plan: string, interval: string): number {
@@ -712,7 +713,7 @@ function hoursWords(h: { status: string; error: string | null; finished_at: Date
   return words[h.status] ?? `Not changed: ${scrubError(h.error) || h.status}`;
 }
 
-const CONSENT_WORDS: Record<string, string> = { post_and_reply: "post and reply for them", hours_edit: "change their hours", sms_signup: "texts, on the sign-up form", auto_reply: "automatic replies", sms_opt_in: "texts", sms_opt_out: "texts (they opted out)" };
+const CONSENT_WORDS: Record<string, string> = { post_and_reply: "post and reply for them", hours_edit: "change their hours", sms_signup: "texts, on the sign-up form", auto_reply: "automatic replies", sms_opt_in: "texts", sms_opt_out: "texts (they opted out)", charge_today: "end the free trial and charge the card that day", took_over: "took over a business that had a free trial before" };
 
 function draftWords(d: { status: string; decision: string | null; error: string | null; prompted_at: Date | null; posted_at: Date | null; reply_state: string | null }): string {
   switch (d.status) {
@@ -736,7 +737,7 @@ function draftWords(d: { status: string; decision: string | null; error: string 
 
 // ---------- Actions ----------
 
-export const ACTIONS = ["resend-setup", "sign-in-email", "clear-dispute", "extend-trial", "hold", "unhold", "close"] as const;
+export const ACTIONS = ["resend-setup", "sign-in-email", "clear-dispute", "extend-trial", "allow-trial", "hold", "unhold", "close"] as const;
 export type Action = (typeof ACTIONS)[number];
 export const isAction = (s: string): s is Action => (ACTIONS as readonly string[]).includes(s);
 
@@ -745,6 +746,7 @@ export const ACTION_NAMES: Record<string, string> = {
   "sign-in-email": "Email them a sign-in link",
   "clear-dispute": "Clear the dispute hold",
   "extend-trial": "Extend the trial",
+  "allow-trial": "Let them keep the free trial",
   hold: "Put on hold",
   unhold: "Take off hold",
   close: "Close the account",
@@ -756,6 +758,8 @@ export const ACTION_NAMES: Record<string, string> = {
   "notice-send": "Sent a notice",
   viewed: "Viewed a customer",
   searched: "Searched customers",
+  invite: "Made an invite",
+  "invite-withdraw": "Withdrew an invite",
 };
 
 export const MAX_TRIAL_EXTENSION_DAYS = 30;
@@ -789,6 +793,9 @@ export function unavailable(ctx: AppContext, a: Account, action: Action): string
       if (a.billing_status !== "trialing" || !a.stripe_subscription_id || !a.trial_ends_at) return "They aren't in a trial.";
       if (a.trial_ends_at <= now) return "The trial has already ended.";
       return null;
+    case "allow-trial":
+      if (closing) return "This account is closing.";
+      return a.billing_status === "trialing" && a.google_location_id && !a.consent_at && !a.repeat_trial ? null : "Nothing is holding up their free trial.";
     case "hold":
       return a.operator_hold_at ? "It's already on hold." : closing ? "This account is closing." : null;
     case "unhold":
@@ -830,6 +837,11 @@ export async function runAction(ctx: AppContext, accountId: string, action: Acti
         return clearDispute(ctx, a);
       case "extend-trial":
         return extendTrial(ctx, a, newEnd!);
+      case "allow-trial": {
+        if (!(await repeatTrial(ctx, a))) return { ok: false, message: "Nothing is holding up their free trial." };
+        await ctx.db.query(`UPDATE accounts SET repeat_trial = 'allowed' WHERE id = $1 AND repeat_trial IS NULL`, [a.id]);
+        return { ok: true, message: "They keep the free trial and can carry on with setup. They aren't told, so let them know." };
+      }
       case "hold": {
         const r = await ctx.db.query(`UPDATE accounts SET operator_hold_at = $2 WHERE id = $1 AND operator_hold_at IS NULL AND status IN ('pending', 'active')`, [a.id, ctx.clock.now()]);
         return r.rowCount ? { ok: true, message: "On hold. Nothing more is drafted or posted until you take it off." } : { ok: false, message: "The account changed meanwhile. Look again." };

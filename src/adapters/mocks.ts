@@ -356,6 +356,13 @@ export class MockBilling implements BillingAdapter {
     }
     this.trialsExtended.push({ subscriptionId, trialEnd });
   }
+  trialsEnded: string[] = [];
+  endTrialAnswer: "paid" | "declined" | "down" = "paid";
+  async endTrialNow(subscriptionId: string): Promise<"paid" | "declined"> {
+    if (this.endTrialAnswer === "down") throw new Error("Mock Stripe error");
+    if (this.endTrialAnswer === "paid") this.trialsEnded.push(subscriptionId);
+    return this.endTrialAnswer;
+  }
   /** Charge id → customer id, as Stripe would report it. */
   chargeCustomers = new Map<string, string>();
   async customerForCharge(chargeId: string) {

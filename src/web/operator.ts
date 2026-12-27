@@ -46,6 +46,7 @@ import {
 } from "../services/operator.js";
 import { backupHealth, copyLine } from "../services/backup.js";
 import { announcementEmail, AUDIENCES, confirmWords, earliestDay, getAnnouncement, listAnnouncements, NOTICE_DAYS, people, progress, sendProblem, waitingFor } from "../services/announcements.js";
+import { repeatTrial } from "../services/repeat-trial.js";
 import { cancelsUnfinished } from "../services/unfinished.js";
 import { WORKER_SILENT, workerHealth } from "../services/health.js";
 import { pendingMobileLabel } from "../services/details.js";
@@ -182,6 +183,8 @@ function consequences(ctx: AppContext, a: Account, action: Action): Html {
       return html`<p>Drafts and posts start again. The dispute itself isn't touched: check in Stripe that it is over first. They aren't texted about this.</p>`;
     case "extend-trial":
       return html`<p>The trial ends ${when(a.trial_ends_at)} now. ${a.status === "pending" && cancelsUnfinished(ctx) ? "They get that much longer to finish setting up, with new reminders 7 and 2 days before the new date. If they still haven't, the trial is cancelled and they aren't charged." : "Stripe charges the card on the new date instead. The usual trial ending text goes two days before it."}</p>`;
+    case "allow-trial":
+      return html`<p>This business had a free trial on an earlier account, so setup waits for them to start paying, say they took it over, or leave. This lets the trial they have now carry on to its end.</p>`;
     case "hold":
       return html`<p>Nothing more is drafted or posted, and missed calls aren't taken. Stripe keeps charging them. They aren't texted about this, but a text they send gets a reply that the account is on hold.</p>`;
     case "unhold":
@@ -583,7 +586,9 @@ async function customerPage(ctx: AppContext, a: Account, beforeRaw: string): Pro
   const state = (await stateOf(ctx, a.id)) ?? "other";
   const { items, more } = await timeline(ctx, a, before);
   const problems = blockers(a, now, { cancelsUnfinished: cancelsUnfinished(ctx) });
-  const usable = ACTIONS.filter((x) => !unavailable(ctx, a, x));
+  const repeat = await repeatTrial(ctx, a);
+  if (repeat) problems.push("This business had a free trial on an earlier account. Setup waits while they choose: pay from today, say they took it over, or leave. Nothing is charged unless they press the button.");
+  const usable = ACTIONS.filter((x) => !unavailable(ctx, a, x) && (x !== "allow-trial" || repeat));
   const row = (k: string, v: unknown) => html`<li class="row"><span class="muted">${k}</span><span>${v}</span></li>`;
   const deleted = a.status === "deleted";
   const pending = pendingMobileLabel(ctx, a);

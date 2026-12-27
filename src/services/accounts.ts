@@ -71,6 +71,12 @@ export type Account = {
   setup_charge_at: Date | null;
   /** What Stripe took before we got to cancel. A person refunds it. */
   setup_charged_cents: number | null;
+  /** Free days promised by a personal invite. Null: TRIAL_DAYS. */
+  trial_days: number | null;
+  /** When they last connected Google or picked a profile, for telling who is stuck in setup. */
+  setup_moved_at: Date | null;
+  /** The business had its free trial before, and this is what was decided about the one now running (services/repeat-trial.ts). */
+  repeat_trial: "paid" | "took_over" | "allowed" | null;
 };
 
 export class ValidationError extends Error {}

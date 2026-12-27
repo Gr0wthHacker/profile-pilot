@@ -7,6 +7,7 @@ import { sendToOwner } from "./messaging.js";
 import { formatUsPhone } from "../lib/phone.js";
 import { reviewerShortName } from "../lib/text.js";
 import { photoJobKey } from "./photos.js";
+import { repeatTrial } from "./repeat-trial.js";
 import { draftForReview, draftOrEmpty } from "./reviews.js";
 
 /**
@@ -87,9 +88,9 @@ export async function connectGoogle(ctx: AppContext, accountId: string, tokens: 
   try {
     await ctx.db.query(
       `UPDATE accounts SET google_sub = $2, google_email = $3, google_refresh_token_enc = $4, google_access_token_enc = $5, google_token_expires_at = $6,
-         google_disconnected_at = NULL, google_reconnect_texted_at = NULL
+         google_disconnected_at = NULL, google_reconnect_texted_at = NULL, setup_moved_at = $7
        WHERE id = $1`,
-      [accountId, sub, tokens.idToken?.email ?? null, ctx.cipher.encrypt(tokens.refreshToken, `${accountId}:refresh`), ctx.cipher.encrypt(tokens.accessToken, `${accountId}:access`), tokens.expiresAt],
+      [accountId, sub, tokens.idToken?.email ?? null, ctx.cipher.encrypt(tokens.refreshToken, `${accountId}:refresh`), ctx.cipher.encrypt(tokens.accessToken, `${accountId}:access`), tokens.expiresAt, ctx.clock.now()],
     );
   } catch (e) {
     // Two accounts connected the same Google login at the same moment: the database lets only one through.
@@ -146,8 +147,8 @@ export async function selectLocation(ctx: AppContext, accountId: string, loc: Go
   let r;
   try {
     r = await ctx.db.query<{ consent_at: Date | null }>(
-      `UPDATE accounts SET google_account_name = $2, google_location_id = $3, google_location_title = $4 WHERE id = $1 RETURNING consent_at`,
-      [accountId, loc.accountName, loc.locationId, loc.title],
+      `UPDATE accounts SET google_account_name = $2, google_location_id = $3, google_location_title = $4, setup_moved_at = $5 WHERE id = $1 RETURNING consent_at`,
+      [accountId, loc.accountName, loc.locationId, loc.title, ctx.clock.now()],
     );
   } catch (e) {
     // Two sign-ups picked the same profile at the same moment: the database lets only one through.
@@ -170,6 +171,8 @@ export async function giveConsent(ctx: AppContext, accountId: string, source: st
   if (!account.google_account_name) throw new Error("Connect a Google profile first.");
   // Without a card on file nothing may be texted: otherwise anyone could make us text any number.
   if (!billingLive(account)) throw new UserFacingError("Start your trial first.");
+  // The business had its free trial before: they choose how to go on first (the page at /onboarding/trial).
+  if (await repeatTrial(ctx, account)) throw new UserFacingError("One question about your free trial first. Go back to your setup page.");
   const now = ctx.clock.now();
   await recordConsent(ctx, accountId, "post_and_reply", true, `${CONSENT_TEXT}\n\n${FREE_NOTICE}`, source);
   await recordConsent(ctx, accountId, "auto_reply", Boolean(opts.autoReply), AUTO_REPLY_TEXT, source);

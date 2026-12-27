@@ -5,6 +5,7 @@ import { DAY, HOUR } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
 import { type Account, deleteUnfinishedSignups, firstName, getAccount, requireAccount } from "./accounts.js";
 import { alertOnce } from "./alerting.js";
+import { purgeInvites } from "./invites.js";
 import { sendToOwner } from "./messaging.js";
 import { forgetTrialUse, recordTrialUse, trialUsedBefore } from "./trials.js";
 
@@ -199,6 +200,10 @@ async function sendSetupCancelledEmail(ctx: AppContext, a: Account): Promise<voi
   const c = ctx.config;
   const trial = a.trial_ends_at !== null;
   const again = trial && c.TRIAL_DAYS >= 1 && !(await trialUsedBefore(ctx, a));
+  // A personal invite works once, so while sign-up is closed its owner has no code to come back with.
+  const back = a.trial_days !== null && c.SIGNUP_INVITE_CODE
+    ? `Write to ${c.SUPPORT_EMAIL} and we'll send you a new invite.`
+    : `Sign up at ${c.PUBLIC_BASE_URL}/start any time with the same mobile number.${again ? ` You still get your ${c.TRIAL_DAYS} free days.` : ""}${c.SIGNUP_INVITE_CODE ? " You'll need your invite code." : ""}`;
   const money = a.setup_charged_cents
     ? `Your card was charged $${(a.setup_charged_cents / 100).toFixed(2)} before we got to it. We're sorry. We're refunding all of it, and your bank can take 5 to 10 business days to show it. You won't be charged again.`
     : trial
@@ -209,7 +214,7 @@ async function sendSetupCancelledEmail(ctx: AppContext, a: Account): Promise<voi
     subject: `Profile Pilot: your ${trial ? "free trial" : "subscription"} is cancelled`,
     text:
       `Hi ${firstName(a.owner_name)},\n\nSetup wasn't finished, so we've cancelled your ${trial ? "free trial" : "subscription"} and closed your account. ${money}\n\n` +
-      `Want to start again? Sign up at ${c.PUBLIC_BASE_URL}/start any time with the same mobile number.${again ? ` You still get your ${c.TRIAL_DAYS} free days.` : ""}${c.SIGNUP_INVITE_CODE ? " You'll need your invite code." : ""}\n\n` +
+      `Want to start again? ${back}\n\n` +
       `We've removed our access to your Google profile and deleted anything we stored from it. We keep your name, mobile number, email and the record of what you agreed to for ${c.CONSENT_RETENTION_YEARS} years.\n\nQuestions? Write to ${c.SUPPORT_EMAIL}.\n\nProfile Pilot`,
   });
 }
@@ -313,6 +318,7 @@ export async function purgeExpired(ctx: AppContext): Promise<{ apiContent: numbe
   await ctx.db.query(`DELETE FROM jobs WHERE status = 'done' AND type IN ('review.reconcile', 'profile.watch') AND finished_at < $1`, [new Date(now.getTime() - 2 * DAY)]);
   await ctx.db.query(`DELETE FROM jobs WHERE status = 'failed' AND finished_at < $1`, [new Date(now.getTime() - 90 * DAY)]);
   await purgeUnfinishedSignups(ctx, new Date(now.getTime() - 7 * DAY));
+  await purgeInvites(ctx);
   await purgeOldIdentities(ctx);
   let photos = 0;
   for (const p of old.rows) {

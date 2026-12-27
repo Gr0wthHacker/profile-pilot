@@ -300,6 +300,8 @@ export interface BillingAdapter {
   subscriptionNow(subscriptionId: string): Promise<SubscriptionNow | null>;
   /** Move the end of a running trial. Fails if the subscription isn't in its trial any more. */
   extendTrial(subscriptionId: string, trialEnd: Date): Promise<void>;
+  /** End a running trial and charge the card on file now. "declined": the bank refused, so nothing changed. Does nothing to a subscription that is already paid for. */
+  endTrialNow(subscriptionId: string): Promise<"paid" | "declined">;
   /** The Stripe customer a charge belongs to (a dispute event only names the charge). Null if the charge has none. */
   customerForCharge(chargeId: string): Promise<string | null>;
   /** What a finished Checkout did, read straight from Stripe, for an owner who is back before the webhook. Null while it isn't complete. */

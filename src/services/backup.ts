@@ -75,6 +75,9 @@ export const CHANGED: Record<string, { set?: Record<string, string>; where?: str
   hours_requests: { where: `status NOT IN ('checking', 'awaiting', 'approved', 'posting')` },
   calls: { set: { caller_name: "NULL", job: "NULL", summary: "NULL", status: "'processed'" } },
   call_recordings: { set: { transcript: "NULL", provider_url: "NULL" } },
+  // An open invite holds the name and number of someone who isn't a customer. It is quicker to make a new one than to keep that.
+  invites: { where: "account_id IS NOT NULL" },
+  owner_feedback: { set: { held_text: "NULL", held_draft_id: "NULL", held_at: "NULL" } },
   // Only what is scheduled for later and nothing else would schedule again.
   jobs: { where: `status = 'queued' AND type IN ('onboarding.day3', 'billing.trial_ending', 'billing.ended_notice')`, set: { last_error: "NULL" } },
 };
