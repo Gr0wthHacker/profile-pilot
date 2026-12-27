@@ -48,7 +48,9 @@ describe("the worker's alarm", () => {
     t.mocks.alerts.send = send;
     expect(await alertOnce(t.ctx, "k", 3600_000, { title: "x" })).toBe(true);
     const noDb = { ...t.ctx, db: { ...t.ctx.db, query: async () => Promise.reject(new Error("no database")) } };
-    expect(await alertOnce(noDb, "k", 3600_000, { title: "x" })).toBe(true);
+    const before = t.mocks.alerts.sent.length;
+    for (let i = 0; i < 5; i++) await alertOnce(noDb, "k", 3600_000, { title: "x" });
+    expect(t.mocks.alerts.sent.length - before).toBe(1); // and an outage isn't one alert per failed request
   });
 });
 

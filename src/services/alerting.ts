@@ -1,5 +1,8 @@
 import type { AppContext } from "../context.js";
 
+/** Used only while the database is away: then every request fails, and each would otherwise send its own alert. */
+const sentWithoutDb = new WeakMap<object, Map<string, number>>();
+
 /**
  * Alerts that repeat (every job of a kind failing while a provider is down) go out once per `key` per
  * cooldown, across all processes. The next one says how many were held back. Every held one is still in the log.
@@ -26,7 +29,11 @@ export async function alertOnce(ctx: AppContext, key: string, cooldownMs: number
     }
     held = Number(r.rows[0].held_before);
   } catch {
-    // The database may be the very thing that is down: an alert too many beats none.
+    // The database may be the very thing that is down. Fall back to what this process remembers.
+    const mine = sentWithoutDb.get(ctx.adapters.alerts) ?? new Map<string, number>();
+    sentWithoutDb.set(ctx.adapters.alerts, mine);
+    if (now.getTime() - (mine.get(key) ?? -Infinity) < cooldownMs) return false;
+    mine.set(key, now.getTime());
   }
   try {
     await ctx.adapters.alerts.send({ title: alert.title, detail: held ? { ...alert.detail, "more like this since the last alert": held } : alert.detail });

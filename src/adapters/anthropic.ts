@@ -49,7 +49,7 @@ export class AnthropicLlm implements LlmAdapter {
     apiKey: string,
     private model: string,
   ) {
-    this.client = new Anthropic({ apiKey });
+    this.client = new Anthropic({ apiKey, timeout: 45_000, maxRetries: 1 }); // the default waits 10 minutes, which would tie up a job slot; the queue retries anyway
   }
 
   async draftReviewReply(input: DraftInput): Promise<string> {
