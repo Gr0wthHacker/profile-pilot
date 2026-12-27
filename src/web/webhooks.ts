@@ -77,26 +77,30 @@ export function registerWebhooks(app: FastifyInstance, ctx: AppContext): void {
     const body = req.body as { message?: { data?: string; messageId?: string; message_id?: string } } | undefined;
     const msg = body?.message;
     if (!msg?.data) return reply.code(204).send();
-    let n: { type?: string; review?: string; reviewName?: string; location?: string; locationName?: string };
+    // Google documents the notification only in passing. Live messages carry type, location and review (full resource names).
+    let n: { type?: string; review?: string; review_name?: string; reviewName?: string };
     try {
       n = JSON.parse(Buffer.from(msg.data, "base64").toString("utf8"));
     } catch {
       return reply.code(204).send(); // unparseable: acknowledge so Pub/Sub stops redelivering
     }
     const type = n.type ?? "";
-    const reviewName = n.review ?? n.reviewName ?? "";
-    if (!["NEW_REVIEW", "UPDATED_REVIEW"].includes(type) || !reviewName) return reply.code(204).send();
+    const named = n.review ?? n.review_name ?? n.reviewName ?? "";
+    if (!["NEW_REVIEW", "UPDATED_REVIEW"].includes(type) || !named) return reply.code(204).send();
 
-    // accounts/{a}/locations/{l}/reviews/{r} → match the account that connected that profile
-    const m = /^(accounts\/[^/]+)\/locations\/([^/]+)\/reviews\/[^/]+$/.exec(reviewName);
+    // accounts/{a}/locations/{l}/reviews/{r}
+    const m = /^accounts\/[^/]+\/locations\/([^/]+)\/reviews\/([^/]+)$/.exec(named);
     if (!m) return reply.code(204).send();
-    const [, accountName, locationId] = m;
-    const accounts = await ctx.db.query<{ id: string }>(
-      `SELECT id FROM accounts WHERE google_account_name = $1 AND google_location_id = $2 AND status = 'active'`,
-      [accountName, locationId],
+    const [, locationId, reviewId] = m;
+    // Matched on the location alone (one live account per location): the same profile can be named under the
+    // owner's own account or a business group. The review is then named the way this account reads it.
+    const accounts = await ctx.db.query<{ id: string; google_account_name: string }>(
+      `SELECT id, google_account_name FROM accounts WHERE google_location_id = $1 AND google_account_name IS NOT NULL AND status = 'active'`,
+      [locationId],
     );
-    const messageId = msg.messageId ?? msg.message_id ?? reviewName;
+    const messageId = msg.messageId ?? msg.message_id ?? named;
     for (const a of accounts.rows) {
+      const reviewName = `${a.google_account_name}/locations/${locationId}/reviews/${reviewId}`;
       await enqueue(ctx, "review.notification", { accountId: a.id, reviewName, notificationType: type }, { dedupeKey: `pubsub:${messageId}:${a.id}` });
     }
     return reply.code(204).send();

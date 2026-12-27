@@ -9,8 +9,8 @@ import { alertOnce } from "../services/alerting.js";
 import { recordReceipt, sendTextsFailingEmail } from "../services/delivery.js";
 import { checkIn, WORKER_CHECK_IN_MS } from "../services/health.js";
 import { deliverMessage, sendEmailCopy } from "../services/messaging.js";
-import { processPhoto } from "../services/photos.js";
-import { checkReplyState, expireDraft, expireOverdue, handleReviewNotification, postReply, promptNext, reconcileReviews, sendRejectedNotice } from "../services/reviews.js";
+import { checkPostState, processPhoto } from "../services/photos.js";
+import { checkReplyState, expireDraft, expireOverdue, handleReviewNotification, postReply, promptNext, reconcileReviews, reviseDraft, sendRejectedNotice } from "../services/reviews.js";
 import { redact } from "../lib/redact.js";
 import { HOUR, nextSendableTime } from "../lib/time.js";
 import { queueDueSummaries, sendWeeklySummary } from "../services/summary.js";
@@ -26,7 +26,7 @@ const handlers: { [T in JobType]: Handler<T> } = {
   "message.deliver": (ctx, p, job) => deliverMessage(ctx, p.messageId, job.attempts),
   "message.email_copy": (ctx, p) => sendEmailCopy(ctx, p.messageId),
   "review.notification": (ctx, p) => handleReviewNotification(ctx, p),
-  "review.prompt_next": (ctx, p) => promptNext(ctx, p.accountId, { updated: p.updated }),
+  "review.prompt_next": (ctx, p) => promptNext(ctx, p.accountId, { updated: p.updated, again: p.again }),
   "review.reconcile": async (ctx, p) => {
     await reconcileReviews(ctx, p.accountId);
   },
@@ -34,6 +34,8 @@ const handlers: { [T in JobType]: Handler<T> } = {
   "review.check_state": (ctx, p) => checkReplyState(ctx, p.draftId, p.attempt),
   "review.rejected_notice": (ctx, p) => sendRejectedNotice(ctx, p.draftId),
   "review.expire": (ctx, p) => expireDraft(ctx, p.draftId),
+  "review.revise": (ctx, p, job) => reviseDraft(ctx, p.draftId, p.request, job),
+  "photo.check_post": (ctx, p) => checkPostState(ctx, p.photoId, p.attempt),
   "photo.process": (ctx, p, job) => processPhoto(ctx, p.photoId, job),
   "summary.send": (ctx, p) => sendWeeklySummary(ctx, p.accountId, p.weekKey),
   "onboarding.after_opt_in": (ctx, p) => afterOptIn(ctx, p.accountId),
@@ -96,23 +98,26 @@ export async function schedulerTick(ctx: AppContext): Promise<void> {
   }
 }
 
+/** How often each profile is read for reviews and edits Pub/Sub didn't tell us about. */
+const RECONCILE_EVERY_HOURS = 3;
 /** Four accounts a second: inside Google's 300 calls a minute, with room for everything else going on. */
-const DAILY_CHECK_SPACING_MS = 250;
+const CHECK_SPACING_MS = 250;
 
-/** Once a day per account: look for reviews Pub/Sub missed, and check whether the 30-day photo nudge is due. */
+/** Every few hours per account: look for reviews Pub/Sub missed. Once a day: check whether the 30-day photo nudge is due. */
 async function queueDailyAccountChecks(ctx: AppContext, day: string): Promise<void> {
+  const slot = `${day}:${Math.floor(ctx.clock.now().getUTCHours() / RECONCILE_EVERY_HOURS)}`;
   const r = await ctx.db.query<Account>(
     `SELECT a.* FROM accounts a WHERE a.status = 'active' AND a.sms_opted_out_at IS NULL
        AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.dedupe_key = 'reconcile:' || a.id || ':' || $1)
      ORDER BY a.created_at, a.id`,
-    [day],
+    [slot],
   );
   const due = r.rows.filter(isServiceable);
   const nudges = await accountsDueForNoPostNudge(ctx, due);
-  // Nudges first: once an account has its reconcile job for the day, this doesn't look at it again.
-  const opts = { spacingMs: DAILY_CHECK_SPACING_MS, priority: PRIORITY.bulk, reviveFailed: false };
+  // Nudges first: once an account has its reconcile job for these hours, this doesn't look at it again.
+  const opts = { spacingMs: CHECK_SPACING_MS, priority: PRIORITY.bulk, reviveFailed: false };
   await enqueueForAccounts(ctx, "nudge.no_post", nudges.map((a) => ({ payload: { accountId: a.id }, dedupeKey: `nudge:${a.id}:${day}`, runAt: nextSendableTime(ctx.clock.now(), a.timezone) })), opts);
-  await enqueueForAccounts(ctx, "review.reconcile", due.map((a) => ({ payload: { accountId: a.id }, dedupeKey: `reconcile:${a.id}:${day}` })), { ...opts, maxAttempts: 3 });
+  await enqueueForAccounts(ctx, "review.reconcile", due.map((a) => ({ payload: { accountId: a.id }, dedupeKey: `reconcile:${a.id}:${slot}` })), { ...opts, maxAttempts: 3 });
 }
 
 /** Job types whose final failure leaves a customer worse off than a missed text: page a person. */

@@ -222,9 +222,9 @@ export const T = {
       ...(calls ? [`Missed calls we caught (last 7 days): ${w.missed}, ${w.left} left a message`] : []),
       `Website clicks: ${w.clicks[0]} (${w.clicks[1]})`,
       `Directions: ${w.directions[0]} (${w.directions[1]})`,
-      `New reviews: ${w.reviews}, rated ${w.rating} stars from ${w.total}`,
       "",
-      `In the last 7 days we posted ${w.replies} ${w.replies === 1 ? "reply" : "replies"} and ${w.photos} ${w.photos === 1 ? "photo" : "photos"}.`,
+      `Last 7 days: ${w.reviews} new ${w.reviews === 1 ? "review" : "reviews"}, ${w.replies} ${w.replies === 1 ? "reply" : "replies"} and ${w.photos} ${w.photos === 1 ? "photo" : "photos"} posted`,
+      `Your rating: ${w.rating} stars from ${w.total} reviews`,
     ].join("\n"),
 };
 

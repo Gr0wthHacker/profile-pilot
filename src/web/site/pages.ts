@@ -203,8 +203,8 @@ export function howPage(f: SiteFacts): string {
     ...(f.calls ? ([[`Missed calls we caught (last 7 days): ${plumbing.week.missed}, ${plumbing.week.left} left a message`, "Pilot + Calls only. The email lists each one."]] as Array<[string, string]>) : []),
     [`Website clicks: ${plumbing.week.clicks[0]} (${plumbing.week.clicks[1]})`, "People who went from your profile to your website."],
     [`Directions: ${plumbing.week.directions[0]} (${plumbing.week.directions[1]})`, "People who asked for the way to you."],
-    [`New reviews: ${plumbing.week.reviews}, rated ${plumbing.week.rating} stars from ${plumbing.week.total}`, "New ones that week, then your rating and total today."],
-    ["In the last 7 days we posted 2 replies and 1 photo.", "What we did on your profile. If the answer is nothing, we remind you to send a photo."],
+    [`Last 7 days: ${plumbing.week.reviews} new ${plumbing.week.reviews === 1 ? "review" : "reviews"}, ${plumbing.week.replies} replies and ${plumbing.week.photos} photo posted`, "New reviews up to this morning, and what we did on your profile. In a week with no photo we suggest one."],
+    [`Your rating: ${plumbing.week.rating} stars from ${plumbing.week.total} reviews`, "Where you stand on Google today."],
   ];
 
   const body = html`

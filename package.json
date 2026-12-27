@@ -12,7 +12,8 @@
     "simulate": "tsx scripts/simulate.ts",
     "preview:site": "tsx scripts/preview-site.ts",
     "loadtest": "tsx scripts/loadtest.ts",
-    "rotate-keys": "tsx scripts/rotate-keys.ts"
+    "rotate-keys": "tsx scripts/rotate-keys.ts",
+    "eval:drafts": "tsx scripts/eval-drafts.ts"
   },
   "license": "UNLICENSED",
   "dependencies": {

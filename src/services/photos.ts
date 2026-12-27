@@ -1,14 +1,15 @@
+import { LlmDeclinedError } from "../adapters/types.js";
 import { type AppContext, inTx } from "../context.js";
-import { photoProblem, sniffImage } from "../lib/image.js";
-import { clip, stripContactsAndLinks } from "../lib/text.js";
+import { photoProblem, sniffImage, stripMetadata } from "../lib/image.js";
+import { clip, clipSentence, publicText, stripContactsAndLinks } from "../lib/text.js";
 import { enqueue, type Job } from "../queue/queue.js";
 import { type Account, businessName, GoogleDisconnectedError, googleAccessToken, isServiceable, requireAccount, waitingOnGoogle } from "./accounts.js";
 import { sendToOwner } from "./messaging.js";
 
 /**
- * Texted job photo → stored privately → captioned by the LLM from the photo and the
+ * Texted job photo → location and other hidden data removed → stored privately → captioned by the LLM from the photo and the
  * owner's words → added to the gallery (AT_WORK) and published as a STANDARD local
- * post with a CALL button → link texted back.
+ * post with a CALL button → link texted back. More photos in the same text go to the gallery only.
  */
 type PhotoRow = {
   id: string;
@@ -23,8 +24,16 @@ type PhotoRow = {
   post_url: string | null;
   post_started_at: Date | null;
   media_started_at: Date | null;
+  gallery_only: boolean;
   status: string;
 };
+
+/** Photos we take from one text. The first gets the post, the rest go to the gallery. */
+const MAX_PHOTOS_PER_TEXT = 10;
+/** Google allows 10 edits a minute on a profile. */
+const GALLERY_GAP_MS = 10_000;
+/** Google's posts hold 1,500 characters, but the caption is also texted back, where 10 segments is the limit. */
+const MAX_CAPTION_CHARS = 700;
 
 /** Most gallery pages we read looking for our own photo (100 a page). */
 const MAX_MEDIA_PAGES = 5;
@@ -66,17 +75,27 @@ export async function receivePhoto(
     await sendToOwner(ctx, account, { kind: "photo_problem", body: "I can only post photos. Text a JPG or PNG of the job and I'll put it on Google." });
     return;
   }
-  const r = await ctx.db.query<{ id: string }>(
-    `INSERT INTO photos (account_id, inbound_message_id, source_url, content_type, owner_text, status, created_at)
-     VALUES ($1, $2, $3, $4, $5, 'received', $6) RETURNING id`,
-    [account.id, input.inboundMessageId, first.url, first.contentType ?? null, input.text.trim() || null, ctx.clock.now()],
-  );
-  // No words with it: give a caption sent as its own text a minute to arrive (phones often split them).
-  const runAt = input.text.trim() ? undefined : new Date(ctx.clock.now().getTime() + CAPTION_WAIT_MS);
-  await enqueue(ctx, "photo.process", { photoId: r.rows[0]!.id }, { maxAttempts: 4, runAt, dedupeKey: photoJobKey(r.rows[0]!.id) });
-  if (images.length > 1) {
-    await sendToOwner(ctx, account, { kind: "info", body: "Got it. I'll post the first photo. Send the others one at a time if you'd like them posted too." });
-  }
+  const words = input.text.trim();
+  const now = ctx.clock.now().getTime();
+  const taken = images.slice(0, MAX_PHOTOS_PER_TEXT);
+  await inTx(ctx, async (tc) => {
+    for (const [i, m] of taken.entries()) {
+      const r = await tc.db.query<{ id: string }>(
+        `INSERT INTO photos (account_id, inbound_message_id, source_url, content_type, owner_text, status, created_at, gallery_only)
+         VALUES ($1, $2, $3, $4, $5, 'received', $6, $7) RETURNING id`,
+        [account.id, input.inboundMessageId, m.url, m.contentType ?? null, words || null, new Date(now), i > 0],
+      );
+      const id = r.rows[0]!.id;
+      // No words with it: give a caption sent as its own text a minute to arrive (phones often split them).
+      const runAt = i > 0 ? new Date(now + i * GALLERY_GAP_MS) : words ? undefined : new Date(now + CAPTION_WAIT_MS);
+      await enqueue(tc, "photo.process", { photoId: id }, { maxAttempts: 4, runAt, dedupeKey: photoJobKey(id) });
+    }
+    if (taken.length > 1) {
+      const rest = taken.length - 1;
+      const over = images.length > taken.length ? ` I can take ${MAX_PHOTOS_PER_TEXT} at a time, so send the rest in another text.` : "";
+      await sendToOwner(tc, account, { kind: "info", body: `Got ${taken.length} photos. I'll post the first one and add the other${rest === 1 ? "" : ` ${rest}`} to the photos on your profile.${over}` });
+    }
+  });
 }
 
 /** Google's link to the post, kept only if it really is an https link on a google.com host (it goes in texts and on the history page). */
@@ -103,7 +122,7 @@ export async function attachCaptionToRecentPhoto(ctx: AppContext, account: Accou
   const now = ctx.clock.now();
   const r = await ctx.db.query<{ id: string }>(
     `UPDATE photos SET owner_text = $2 WHERE id = (
-       SELECT id FROM photos WHERE account_id = $1 AND status = 'received' AND owner_text IS NULL AND caption IS NULL AND created_at > $3
+       SELECT id FROM photos WHERE account_id = $1 AND status = 'received' AND NOT gallery_only AND owner_text IS NULL AND caption IS NULL AND created_at > $3
        ORDER BY created_at DESC LIMIT 1) AND owner_text IS NULL
      RETURNING id`,
     [account.id, t.slice(0, 1000), new Date(now.getTime() - CAPTION_WINDOW_MS)],
@@ -132,20 +151,23 @@ export async function processPhoto(ctx: AppContext, photoId: string, job: Job): 
     let data: Buffer | undefined;
 
     if (!storageKey) {
-      const dl = await ctx.adapters.sms.downloadMedia(photo.source_url!);
-      const info = sniffImage(dl.data);
-      const problem = photoProblem(info);
-      if (problem || !info) {
-        await inTx(ctx, async (tc) => {
-          const upd = await tc.db.query(`UPDATE photos SET status = 'rejected', error = $2 WHERE id = $1 AND status = 'received'`, [photoId, problem]);
-          if (upd.rowCount) await sendToOwner(tc, account, { kind: "photo_problem", body: `${problem} Nothing was posted.` });
-        });
-        return;
+      let raw: Buffer;
+      try {
+        raw = (await ctx.adapters.sms.downloadMedia(photo.source_url!)).data;
+      } catch (e) {
+        if (!/too large/i.test((e as Error).message)) throw e;
+        return refusePhoto(ctx, account, photo, "That photo is over Google's 5 MB limit. Try a smaller one.");
       }
+      const seen = sniffImage(raw);
+      // A job photo is taken at a customer's home and phones write the GPS position into it. Take that out
+      // before anything is stored, sent to the model or published.
+      if (seen) data = stripMetadata(raw, seen.type);
+      const info = data ? sniffImage(data) : null;
+      const problem = photoProblem(info, raw);
+      if (problem || !info || !data) return refusePhoto(ctx, account, photo, problem ?? "Google only takes JPG or PNG photos.");
       contentType = info.type;
-      data = dl.data;
       storageKey = `photos/${account.id}/${photoId}.${info.type === "image/png" ? "png" : "jpg"}`;
-      await ctx.adapters.storage.put(storageKey, dl.data, info.type);
+      await ctx.adapters.storage.put(storageKey, data, info.type);
       await ctx.db.query(`UPDATE photos SET storage_key = $2, content_type = $3, bytes = $4, width = $5, height = $6 WHERE id = $1`, [
         photoId,
         storageKey,
@@ -160,8 +182,21 @@ export async function processPhoto(ctx: AppContext, photoId: string, job: Job): 
     if (!caption) {
       // On a retry, read our own copy: Telnyx's media links expire.
       if (!data) data = await ctx.adapters.storage.get(storageKey);
-      const raw = await ctx.adapters.llm.writeCaption({ businessName: businessName(account), ownerText: photo.owner_text ?? "", image: { data, mediaType: contentType ?? "image/jpeg" } });
-      caption = clip(stripContactsAndLinks(raw), 1400);
+      const anyway = POST_ANYWAY.test(photo.owner_text ?? "");
+      const ownerText = (photo.owner_text ?? "").replace(POST_ANYWAY, "").trim();
+      let out;
+      try {
+        out = await ctx.adapters.llm.writeCaption({ businessName: businessName(account), ownerText, image: { data, mediaType: contentType ?? "image/jpeg" } });
+      } catch (e) {
+        // The model won't look at this picture. Asking again won't change that, and it shouldn't go up unseen.
+        if (e instanceof LlmDeclinedError) return refusePhoto(ctx, account, photo, "I can't use that photo. Try a different one.");
+        throw e;
+      }
+      // Photos are published without a second look from the owner, so an invoice or an ID texted by mistake stops here.
+      if (out.holdBack && !anyway) {
+        return refusePhoto(ctx, account, photo, `I held that photo back because it looks like it shows ${clip(stripContactsAndLinks(out.holdBack), 80).replace(/[.\s]+$/, "")}. If it's fine for everyone to see, send it again with the words POST ANYWAY.`);
+      }
+      caption = clipSentence(publicText(out.caption), MAX_CAPTION_CHARS) || `A recent job by ${businessName(account)}.`;
       await ctx.db.query(`UPDATE photos SET caption = $2 WHERE id = $1`, [photoId, caption]);
     }
 
@@ -177,6 +212,11 @@ export async function processPhoto(ctx: AppContext, photoId: string, job: Job): 
         media = await ctx.adapters.google.createMedia(token, account.google_account_name!, account.google_location_id!, url);
       }
       await ctx.db.query(`UPDATE photos SET media_name = $2 WHERE id = $1`, [photoId, media.name]);
+    }
+    if (photo.gallery_only) {
+      // The owner was told it was going up when it arrived, so there's no second text. A failure does get one.
+      await ctx.db.query(`UPDATE photos SET status = 'posted', posted_at = $2, error = NULL WHERE id = $1 AND status = 'received'`, [photoId, ctx.clock.now()]);
+      return;
     }
     let postUrl = photo.post_url;
     if (!photo.post_name) {
@@ -196,7 +236,9 @@ export async function processPhoto(ctx: AppContext, photoId: string, job: Job): 
     const link = postUrl ? `\n\nSee it: ${postUrl}` : "";
     await inTx(ctx, async (tc) => {
       const upd = await tc.db.query(`UPDATE photos SET status = 'posted', posted_at = $2, error = NULL WHERE id = $1 AND status = 'received'`, [photoId, ctx.clock.now()]);
-      if (upd.rowCount) await sendToOwner(tc, account, { kind: "photo_posted", body: `Posted your photo to Google with this caption: "${caption}"${link}` });
+      if (!upd.rowCount) return;
+      await sendToOwner(tc, account, { kind: "photo_posted", body: `Posted your photo to Google with this caption: "${caption}"${link}` });
+      await enqueue(tc, "photo.check_post", { photoId, attempt: 1 }, { runAt: new Date(ctx.clock.now().getTime() + POST_CHECK_MS[0]!) });
     });
   } catch (e) {
     if (job.attempts < job.max_attempts || e instanceof GoogleDisconnectedError) throw e;
@@ -209,4 +251,42 @@ export async function processPhoto(ctx: AppContext, photoId: string, job: Job): 
       if (upd.rowCount) await sendToOwner(tc, account, { kind: "photo_problem", body });
     });
   }
+}
+
+const POST_ANYWAY = /\bpost (?:it )?anyway\b[.!]*/i;
+
+/** Tell the owner why a photo can't go up. "Nothing was posted" is only true of the photo they mean when it came on its own. */
+async function refusePhoto(ctx: AppContext, account: Account, photo: PhotoRow, problem: string): Promise<void> {
+  const body = photo.gallery_only ? `One of the extra photos didn't go up. ${problem}` : `${problem} Nothing was posted.`;
+  await inTx(ctx, async (tc) => {
+    const upd = await tc.db.query(`UPDATE photos SET status = 'rejected', error = $2 WHERE id = $1 AND status = 'received'`, [photo.id, problem.slice(0, 500)]);
+    if (upd.rowCount) await sendToOwner(tc, account, { kind: "photo_problem", body });
+  });
+}
+
+/** When to look at how Google's moderation judged a post, counted from the last look. */
+const POST_CHECK_MS = [30 * 60_000, 4 * 3600_000, 24 * 3600_000];
+
+/** Google takes a post, then moderates it. We said "Posted", so if it's turned down the owner has to hear that too. */
+export async function checkPostState(ctx: AppContext, photoId: string, attempt: number): Promise<void> {
+  const r = await ctx.db.query<PhotoRow>(`SELECT * FROM photos WHERE id = $1`, [photoId]);
+  const photo = r.rows[0];
+  if (!photo || photo.status !== "posted" || !photo.post_name) return;
+  const account = await requireAccount(ctx, photo.account_id);
+  if (!isServiceable(account)) return;
+  const posts = await ctx.adapters.google.listLocalPosts(await googleAccessToken(ctx, account), account.google_account_name!, account.google_location_id!, 50);
+  const state = posts.find((p) => p.name === photo.post_name)?.state;
+  if (state === "REJECTED") {
+    await inTx(ctx, async (tc) => {
+      const upd = await tc.db.query(`UPDATE photos SET status = 'rejected', error = 'Google rejected the post' WHERE id = $1 AND status = 'posted'`, [photoId]);
+      if (!upd.rowCount) return;
+      await sendToOwner(tc, account, {
+        kind: "photo_problem",
+        body: "Google turned down the post I made with your photo, so the post isn't showing. The photo itself is still in the photos on your profile. You can send it again with different words, or try another photo.",
+      });
+    });
+    return;
+  }
+  const next = POST_CHECK_MS[attempt];
+  if (state === "PROCESSING" && next) await enqueue(ctx, "photo.check_post", { photoId, attempt: attempt + 1 }, { runAt: new Date(ctx.clock.now().getTime() + next) });
 }

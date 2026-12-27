@@ -170,7 +170,7 @@ describe("the phone demo matches the app", () => {
       const parts = text
         .split(/ on \u0001|\u0001|\n|\d+(?:\.\d+)?|Dec|up |URGENT\. | from /)
         .map((p) => p.trim().replace(/^[^\w]+|[^\w]+$/g, ""))
-        .filter((p) => p.length > 5 && !["replies and", "reviews", "photo"].includes(p));
+        .filter((p) => p.length > 5 && !["replies and", "reviews", "photo", "new reviews", "reply and", "photo posted", "photos posted", "Last"].includes(p));
       expect(parts.length).toBeGreaterThan(0);
       for (const p of parts) expect(source, p).toContain(p);
     });

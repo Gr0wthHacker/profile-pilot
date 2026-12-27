@@ -418,4 +418,18 @@ UPDATE consent_records c SET phone = a.mobile FROM accounts a WHERE a.id = c.acc
 ALTER TABLE messages ADD COLUMN to_mobile text;
 `,
   },
+  {
+    id: "009_reviews",
+    sql: `
+-- Older unanswered reviews: offered once by text, and drafted a few a day after the owner says CATCHUP.
+ALTER TABLE accounts ADD COLUMN catchup_offered_at timestamptz;
+ALTER TABLE accounts ADD COLUMN catchup_on_at timestamptz;
+-- Google has refused every read of the profile since this time (no longer a manager, profile suspended).
+ALTER TABLE accounts ADD COLUMN google_denied_since timestamptz;
+ALTER TABLE review_drafts ADD COLUMN catch_up boolean NOT NULL DEFAULT false;
+ALTER TABLE review_drafts ADD COLUMN bumped_at timestamptz;       -- put back in line so a bad review could go first
+ALTER TABLE review_drafts ADD COLUMN pending_edit_at timestamptz; -- when the owner's own wording arrived
+ALTER TABLE photos ADD COLUMN gallery_only boolean NOT NULL DEFAULT false; -- second and later photos of one text
+`,
+  },
 ];

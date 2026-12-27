@@ -16,6 +16,10 @@ export function sniffImage(buf: Buffer): ImageInfo | null {
         continue;
       }
       const marker = buf[off + 1]!;
+      if (marker === 0xff) {
+        off++; // padding before a marker
+        continue;
+      }
       if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
         off += 2;
         continue;
@@ -34,10 +38,126 @@ export function sniffImage(buf: Buffer): ImageInfo | null {
 export const PHOTO_LIMITS = { minBytes: 10 * 1024, maxBytes: 5 * 1024 * 1024, minSide: 250 };
 
 /** Returns a short owner-facing reason when the photo can't go to Google, or null when it's fine. */
-export function photoProblem(info: ImageInfo | null): string | null {
-  if (!info) return "Google only takes JPG or PNG photos.";
+export function photoProblem(info: ImageInfo | null, buf?: Buffer): string | null {
+  if (!info) return otherImageKind(buf) ?? "Google only takes JPG or PNG photos.";
   if (info.bytes < PHOTO_LIMITS.minBytes) return "That photo is too small for Google. Try sending it at full size.";
   if (info.bytes > PHOTO_LIMITS.maxBytes) return "That photo is over Google's 5 MB limit. Try a smaller one.";
   if (info.width < PHOTO_LIMITS.minSide || info.height < PHOTO_LIMITS.minSide) return "That photo is too small for Google (it needs at least 250 pixels a side).";
   return null;
+}
+
+/** Say what they sent and what to do about it. A screenshot of a photo is always a JPG or PNG. */
+function otherImageKind(buf: Buffer | undefined): string | null {
+  if (!buf || buf.length < 12) return null;
+  const tag = buf.toString("latin1", 0, 12);
+  const fix = "Take a screenshot of it and text me that instead.";
+  if (tag.slice(4, 8) === "ftyp") {
+    return /^(?:hei|hev|mif|msf|avi)/.test(tag.slice(8, 11)) ? `That photo is in the iPhone HEIC format, and Google only takes JPG or PNG. ${fix}` : "That looks like a video. Google posts need a photo.";
+  }
+  if (tag.startsWith("GIF8")) return `That's a GIF, and Google only takes JPG or PNG. ${fix}`;
+  if (tag.startsWith("RIFF") && tag.slice(8) === "WEBP") return `That photo is in WebP format, and Google only takes JPG or PNG. ${fix}`;
+  return null;
+}
+
+/**
+ * Remove everything a camera or phone tucks into a photo besides the picture: GPS position, time,
+ * device, serial numbers, captions, embedded previews and any video appended after the image. A job
+ * photo is taken at a customer's home, so its location must never be stored or published.
+ * Kept: the picture itself, its colour profile, and which way up it is (without that, a phone photo
+ * would show sideways). The picture is copied byte for byte, never re-encoded.
+ */
+export function stripMetadata(buf: Buffer, type: ImageInfo["type"]): Buffer {
+  return type === "image/png" ? stripPng(buf) : stripJpeg(buf);
+}
+
+function stripJpeg(buf: Buffer): Buffer {
+  const out: Buffer[] = [buf.subarray(0, 2)];
+  let orientation = 1;
+  let off = 2;
+  while (off < buf.length) {
+    if (buf[off] !== 0xff) {
+      // Picture data (or padding): copy through to the next marker.
+      const next = buf.indexOf(0xff, off);
+      const end = next < 0 ? buf.length : next;
+      out.push(buf.subarray(off, end));
+      off = end;
+      continue;
+    }
+    const marker = buf[off + 1];
+    if (marker === undefined) break;
+    if (marker === 0xff) {
+      off++;
+      continue;
+    }
+    if (marker === 0x00 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
+      out.push(buf.subarray(off, off + 2)); // a literal ff inside picture data, or a restart marker: no length follows
+      off += 2;
+      continue;
+    }
+    if (marker === 0xd9) {
+      out.push(buf.subarray(off, off + 2));
+      break; // end of the picture: anything after it (a motion photo's video, a second image) is dropped
+    }
+    if (off + 4 > buf.length) break;
+    const end = off + 2 + buf.readUInt16BE(off + 2);
+    if (end < off + 4 || end > buf.length) break;
+    const seg = buf.subarray(off, end);
+    if (marker === 0xe1) orientation = exifOrientation(seg) ?? orientation;
+    if (keepSegment(marker, seg)) out.push(seg);
+    off = end;
+  }
+  if (orientation !== 1) out.splice(1, 0, orientationSegment(orientation));
+  return Buffer.concat(out);
+}
+
+/** Everything that isn't an application or comment segment draws the picture. Of those, only three affect how it looks. */
+function keepSegment(marker: number, seg: Buffer): boolean {
+  if (marker === 0xfe) return false;
+  if (marker < 0xe0 || marker > 0xef) return true;
+  const name = seg.toString("latin1", 4, 16);
+  return (marker === 0xe0 && name.startsWith("JFIF\0")) || (marker === 0xe2 && name.startsWith("ICC_PROFILE\0")) || (marker === 0xee && name.startsWith("Adobe"));
+}
+
+function exifOrientation(seg: Buffer): number | null {
+  if (seg.toString("latin1", 4, 10) !== "Exif\0\0") return null;
+  const t = seg.subarray(10);
+  if (t.length < 14) return null;
+  const le = t.toString("latin1", 0, 2) === "II";
+  const u16 = (o: number) => (le ? t.readUInt16LE(o) : t.readUInt16BE(o));
+  const ifd = le ? t.readUInt32LE(4) : t.readUInt32BE(4);
+  if (ifd + 2 > t.length) return null;
+  const n = u16(ifd);
+  for (let i = 0; i < n; i++) {
+    const e = ifd + 2 + i * 12;
+    if (e + 12 > t.length) return null;
+    if (u16(e) === 0x0112) {
+      const v = u16(e + 8);
+      return v >= 1 && v <= 8 ? v : null;
+    }
+  }
+  return null;
+}
+
+/** The smallest Exif block there is: one field, the orientation. */
+function orientationSegment(o: number): Buffer {
+  return Buffer.from([0xff, 0xe1, 0x00, 0x22, 0x45, 0x78, 0x69, 0x66, 0, 0, 0x4d, 0x4d, 0, 0x2a, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, o, 0, 0, 0, 0, 0, 0]);
+}
+
+const PNG_DROP = new Set(["eXIf", "tEXt", "zTXt", "iTXt", "tIME"]);
+
+function stripPng(buf: Buffer): Buffer {
+  const out: Buffer[] = [buf.subarray(0, 8)];
+  let off = 8;
+  while (off + 12 <= buf.length) {
+    const type = buf.toString("latin1", off + 4, off + 8);
+    const end = off + 12 + buf.readUInt32BE(off);
+    if (!/^[A-Za-z]{4}$/.test(type) || end > buf.length) {
+      out.push(buf.subarray(off)); // not a readable PNG from here on; Google will refuse it anyway
+      break;
+    }
+    if (!PNG_DROP.has(type)) out.push(buf.subarray(off, end));
+    off = end;
+    if (type === "IEND") break;
+  }
+  return Buffer.concat(out);
 }

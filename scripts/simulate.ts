@@ -20,8 +20,8 @@ const owner = (text: string) => console.log(`\n[owner texts] ${text || "(photo)"
 const a = await createActiveAccount(t);
 console.log(`Account ready: ${a.business_name}, texting line ${a.texting_line}`);
 
-const r1 = t.mocks.google.addReview({ reviewerName: "Sam Carter", starRating: 5, comment: "Fixed our burst pipe on a Sunday. Fast and fair." });
-const r2 = t.mocks.google.addReview({ reviewerName: "Dana Lee", starRating: 3, comment: "Good work but arrived an hour late." });
+const r1 = t.mocks.google.addReview({ reviewerName: "Sam Carter", starRating: 5, comment: "Fixed our burst pipe on a Sunday. Fast and fair.", createTime: t.clock.now() });
+const r2 = t.mocks.google.addReview({ reviewerName: "Dana Lee", starRating: 3, comment: "Good work but arrived an hour late.", createTime: t.clock.now() });
 await enqueue(t.ctx, "review.notification", { accountId: a.id, reviewName: r1.name, notificationType: "NEW_REVIEW" });
 await enqueue(t.ctx, "review.notification", { accountId: a.id, reviewName: r2.name, notificationType: "NEW_REVIEW" });
 await drain(t.ctx);
@@ -34,6 +34,21 @@ show("Owner approves the first draft");
 owner("Thanks Dana, sorry about the wait. We've changed how we schedule Sunday calls.");
 await ownerTexts(t, "Thanks Dana, sorry about the wait. We've changed how we schedule Sunday calls.");
 show("Owner writes their own reply to the second");
+
+owner("YES");
+await ownerTexts(t, "YES");
+show("And approves the read-back");
+
+const r3 = t.mocks.google.addReview({ reviewerName: "Ana López", starRating: 5, comment: "Excelente trabajo, llegaron muy rápido y todo quedó bien.", createTime: t.clock.now() });
+await enqueue(t.ctx, "review.notification", { accountId: a.id, reviewName: r3.name, notificationType: "NEW_REVIEW" });
+await drain(t.ctx);
+show("A review in Spanish");
+
+owner("Yes but make it shorter");
+await ownerTexts(t, "Yes but make it shorter");
+owner("YES");
+await ownerTexts(t, "YES");
+show("Owner asks for a change, then approves it");
 
 const url = "https://media.telnyx.example/job.jpg";
 t.mocks.sms.media.set(url, { data: fakeJpeg(1600, 1200), contentType: "image/jpeg" });

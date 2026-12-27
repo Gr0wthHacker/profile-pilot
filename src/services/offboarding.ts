@@ -260,6 +260,8 @@ export async function purgeExpired(ctx: AppContext): Promise<{ apiContent: numbe
   await ctx.db.query(`DELETE FROM stripe_events WHERE received_at < $1`, [new Date(now.getTime() - 90 * DAY)]);
   // Job payloads hold only our ids, but last_error can quote a provider's response: keep failures 90 days for debugging.
   await ctx.db.query(`DELETE FROM jobs WHERE status = 'done' AND finished_at < $1`, [cutoff]);
+  // Eight a day for every customer, and nobody looks back at one: these would soon be most of the table.
+  await ctx.db.query(`DELETE FROM jobs WHERE status = 'done' AND type = 'review.reconcile' AND finished_at < $1`, [new Date(now.getTime() - 2 * DAY)]);
   await ctx.db.query(`DELETE FROM jobs WHERE status = 'failed' AND finished_at < $1`, [new Date(now.getTime() - 90 * DAY)]);
   await purgeUnfinishedSignups(ctx, new Date(now.getTime() - 7 * DAY));
   await purgeOldIdentities(ctx);
