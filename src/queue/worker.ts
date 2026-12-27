@@ -100,6 +100,7 @@ async function queueDailyAccountChecks(ctx: AppContext, day: string): Promise<vo
 /** Job types whose final failure leaves a customer worse off than a missed text: page a person. */
 const ALERT_ON_FAILURE: ReadonlySet<JobType> = new Set<JobType>([
   "account.offboard",
+  "billing.ended_notice", // the one warning before a lapsed account's data is deleted
   "review.post_reply",
   "photo.process",
   "retention.purge",

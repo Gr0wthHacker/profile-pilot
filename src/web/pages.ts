@@ -4,7 +4,7 @@ import { randomToken } from "../lib/crypto.js";
 import { formatUsPhone, normalizeUsMobile } from "../lib/phone.js";
 import { localParts, localTime, shortDate } from "../lib/time.js";
 import { type Account, getAccount, needsCheckout, releaseMobile, ValidationError } from "../services/accounts.js";
-import { checkResumeToken, startSignIn, startSignup, useResumeToken } from "../services/signup.js";
+import { checkResumeToken, startSignIn, startSignup, useResumeToken, validateSignup } from "../services/signup.js";
 import { hitRateLimit } from "../services/ratelimit.js";
 import { allowedPlan, annualOffered, applyCheckoutReturn, handleBillingEvent, priceLabel, startCheckout, trialDaysFor } from "../services/billing.js";
 import { maskPhone } from "../services/messaging.js";
@@ -93,12 +93,14 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
     const b = fields(req.body);
     const token = formToken(ctx, req, reply);
     if (!checkFormToken(ctx, req, b.form_token)) return send(reply, signupPage(token, "Your session expired. Please try again.", b), 400);
-    if (await hitRateLimit(ctx, `signup:ip:${req.ip}`, 5, 3600_000)) return send(reply, signupPage(token, "Too many sign-ups from this network. Please try again in an hour.", b), 429);
-    const mobile = normalizeUsMobile(b.mobile ?? "");
-    if (mobile && (await hitRateLimit(ctx, `signup:mobile:${mobile}`, 3, 24 * 3600_000))) return send(reply, signupPage(token, "Please try again tomorrow.", b), 429);
+    const input = { ownerName: b.owner_name ?? "", businessName: b.business_name, mobile: b.mobile ?? "", email: b.email ?? "", timezone: b.timezone, consent: { text: SIGNUP_SMS_DISCLOSURE, source: `ip:${req.ip}` } };
     try {
+      // Mistakes first, uncounted: three typos must not lock someone out until tomorrow.
+      const { mobile } = validateSignup(input);
+      if (await hitRateLimit(ctx, `signup:ip:${req.ip}`, 5, 3600_000)) return send(reply, signupPage(token, "Too many sign-ups from this network. Please try again in an hour.", b), 429);
+      if (await hitRateLimit(ctx, `signup:mobile:${mobile}`, 3, 24 * 3600_000)) return send(reply, signupPage(token, "Please try again tomorrow.", b), 429);
       // Same answer whether or not the number already has an account: the emailed link is the way in.
-      await startSignup(ctx, { ownerName: b.owner_name ?? "", businessName: b.business_name, mobile: b.mobile ?? "", email: b.email ?? "", timezone: b.timezone, consent: { text: SIGNUP_SMS_DISCLOSURE, source: `ip:${req.ip}` } });
+      await startSignup(ctx, input);
     } catch (e) {
       if (e instanceof ValidationError) return send(reply, signupPage(token, e.message, b), 400);
       throw e;
