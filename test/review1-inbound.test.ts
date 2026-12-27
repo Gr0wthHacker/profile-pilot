@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import { SendRejectedError } from "../src/adapters/types.js";
 import { HOUR } from "../src/lib/time.js";
 import { enqueue } from "../src/queue/queue.js";
+import { requireAccount } from "../src/services/accounts.js";
+import { recordReceipt } from "../src/services/delivery.js";
+import { requestMobileChange } from "../src/services/details.js";
 import { createActiveAccount, createTestEnv, drain, lastText, ownerTexts, type TestEnv, textsTo } from "./helpers.js";
 
 async function newReview(t: TestEnv, accountId: string) {
@@ -39,5 +42,28 @@ describe("START from someone who is already on", () => {
     expect(textsTo(t)).toHaveLength(2);
     await ownerTexts(t, "YES");
     expect(t.mocks.google.replies).toHaveLength(1);
+  });
+});
+
+const NEW = "+12145550177";
+
+describe("moving to a new number", () => {
+  it("a new number that can't get texts says nothing about the phone the owner has", async () => {
+    for (const refusedAtOnce of [true, false]) {
+      const t = await createTestEnv();
+      const a = await createActiveAccount(t);
+      const send = t.mocks.sms.send.bind(t.mocks.sms);
+      if (refusedAtOnce)
+        t.mocks.sms.send = async (m) => {
+          if (m.to === NEW) throw new SendRejectedError("Telnyx refused the text: 40001", "bad_number", "40001");
+          return send(m);
+        };
+      await requestMobileChange(t.ctx, a, NEW);
+      await drain(t.ctx);
+      if (!refusedAtOnce) await recordReceipt(t.ctx, { providerId: t.mocks.sms.sent.find((m) => m.to === NEW)!.providerId, status: "failed", code: "40001", detail: "Not routable", reason: "bad_number" });
+      await drain(t.ctx);
+      expect(t.mocks.email.sent.filter((m) => m.subject.includes("aren't reaching you"))).toEqual([]);
+      expect((await requireAccount(t.ctx, a.id)).mobile).toBe(a.mobile);
+    }
   });
 });

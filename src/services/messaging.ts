@@ -252,7 +252,8 @@ export async function deliverMessage(ctx: AppContext, messageId: string, attempt
       if (e.reason === "blocked" && m.kind === "start_confirm" && attempt < 3) throw new Error(e.message);
       // Otherwise the answer won't change. After STOP it is expected: Telnyx has already sent its own confirmation.
       await ctx.db.query(`UPDATE messages SET status = 'failed', error = $2 WHERE id = $1`, [m.id, e.reason === "blocked" ? CARRIER_OPT_OUT : e.message]);
-      if (!m.sms_opted_out_at) await noteTextFailure(ctx, m.account_id, e.reason === "bad_address" ? "bad_number" : e.reason);
+      // A number other than the account's own (a new one being confirmed) says nothing about the owner's phone; the email copy says this text didn't go.
+      if (!m.sms_opted_out_at && !m.other_number) await noteTextFailure(ctx, m.account_id, e.reason === "bad_address" ? "bad_number" : e.reason);
     }
     if (sent) await ctx.db.query(`UPDATE messages SET status = 'sent', provider_id = $2, sent_at = $3 WHERE id = $1`, [m.id, sent.providerId, ctx.clock.now()]);
   }

@@ -24,12 +24,12 @@ const FILTER_SHARE = 0.2;
  */
 export async function recordReceipt(ctx: AppContext, r: DeliveryReceipt): Promise<boolean> {
   const failed = r.status === "failed";
-  const m = await ctx.db.query<{ id: string; account_id: string; changed: boolean }>(
-    `WITH found AS (SELECT id, account_id, delivery_status FROM messages WHERE direction = 'out' AND provider_id = $1 FOR UPDATE),
+  const m = await ctx.db.query<{ id: string; account_id: string; changed: boolean; other_number: boolean }>(
+    `WITH found AS (SELECT id, account_id, delivery_status, to_mobile FROM messages WHERE direction = 'out' AND provider_id = $1 FOR UPDATE),
           upd AS (UPDATE messages m SET delivery_status = $2, delivery_code = $3, delivered_at = CASE WHEN $2 = 'delivered' THEN $4::timestamptz END,
                     status = CASE WHEN $2 = 'failed' THEN 'failed' ELSE m.status END, error = CASE WHEN $2 = 'failed' THEN $5 ELSE m.error END
                   FROM found f WHERE m.id = f.id AND f.delivery_status IS NULL RETURNING m.id)
-     SELECT f.id, f.account_id, EXISTS (SELECT 1 FROM upd) AS changed FROM found f`,
+     SELECT f.id, f.account_id, EXISTS (SELECT 1 FROM upd) AS changed, (f.to_mobile IS NOT NULL AND f.to_mobile <> a.mobile) AS other_number FROM found f JOIN accounts a ON a.id = f.account_id`,
     [r.providerId, r.status, r.code ?? null, ctx.clock.now(), failed ? `not delivered: ${r.code ?? ""} ${r.detail ?? ""}`.trim() : null],
   );
   const row = m.rows[0];
@@ -40,7 +40,8 @@ export async function recordReceipt(ctx: AppContext, r: DeliveryReceipt): Promis
   if (reason === "sender") await alertSender(ctx, r.code, r.detail);
   else {
     await alertIfFiltered(ctx);
-    await noteTextFailure(ctx, row.account_id, reason);
+    // Only a text to the owner's own number says anything about their phone.
+    if (!row.other_number) await noteTextFailure(ctx, row.account_id, reason);
   }
   return true;
 }
@@ -73,7 +74,8 @@ export async function noteTextFailure(ctx: AppContext, accountId: string, reason
   if (reason === "carrier") {
     // One lost text is noise (a phone switched off for a day). Two in a row with nothing delivered since isn't.
     const r = await ctx.db.query<{ delivery_status: string }>(
-      `SELECT delivery_status FROM messages WHERE account_id = $1 AND direction = 'out' AND delivery_status IN ('delivered', 'failed') AND created_at > $2 ORDER BY created_at DESC LIMIT 2`,
+      `SELECT m.delivery_status FROM messages m JOIN accounts a ON a.id = m.account_id
+       WHERE m.account_id = $1 AND m.direction = 'out' AND m.delivery_status IN ('delivered', 'failed') AND m.created_at > $2 AND COALESCE(m.to_mobile, a.mobile) = a.mobile ORDER BY m.created_at DESC LIMIT 2`,
       [accountId, new Date(ctx.clock.now().getTime() - 7 * DAY)],
     );
     if (r.rows.length < 2 || r.rows.some((x) => x.delivery_status !== "failed")) return;
