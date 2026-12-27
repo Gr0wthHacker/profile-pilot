@@ -388,7 +388,7 @@ describe("sign-up and checkout pages", () => {
     const b = await signIn(t, app);
     const page = await b.go("GET", "/onboarding");
     expect(page.body).toContain("your card is charged today");
-    expect(page.body).not.toContain("You won't be charged today");
+    expect(page.body).not.toContain("won't be charged today");
     expect((await requireAccount(t.ctx, again.id)).billing_status).toBe("none");
 
     // Back from Stripe before the webhook: no second offer to pay.

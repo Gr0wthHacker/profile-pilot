@@ -3,7 +3,7 @@ import { type AppContext, inTx } from "../context.js";
 import { randomToken, safeEqual } from "../lib/crypto.js";
 import { formatUsPhone, normalizeUsMobile } from "../lib/phone.js";
 import { localParts, localTime, shortDate } from "../lib/time.js";
-import { type Account, getAccount, needsCheckout, recordConsent, releaseMobile, saidStop, ValidationError } from "../services/accounts.js";
+import { type Account, getAccount, isServiceable, needsCheckout, recordConsent, releaseMobile, saidStop, ValidationError } from "../services/accounts.js";
 import { checkResumeToken, SIGN_IN_NEXT, type SignInNext, signInNext, startSignIn, startSignup, useResumeToken, validateSignup } from "../services/signup.js";
 import { hitRateLimit } from "../services/ratelimit.js";
 import { allowedPlan, annualOffered, applyCheckoutReturn, handleBillingEvent, priceLabel, startCheckout, trialDaysFor } from "../services/billing.js";
@@ -144,14 +144,14 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
 
   function loginPage(token: string, error?: string, typed = "", next?: SignInNext): string {
     return page(
-      "Sign in",
+      error ? "Error: Sign in" : "Sign in",
       html`<h1>Sign in</h1>
 ${next === "cancel" ? html`<p>Sign in to cancel your account. The link we email you opens the cancel page.</p>` : ""}
 <form class="card" method="post" action="/login">
 <input type="hidden" name="form_token" value="${token}">${next ? html`<input type="hidden" name="next" value="${next}">` : ""}
 ${error ? html`<p class="error" role="alert" id="login_error">${error}</p>` : ""}
 <label for="who">Email or mobile number on your account</label>
-<input id="who" name="who" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="254" required value="${typed}" ${error ? html`aria-invalid="true" aria-describedby="login_error"` : ""}>
+<input id="who" name="who" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="254" required value="${typed}" ${error ? html`aria-invalid="true" aria-describedby="login_error" autofocus` : ""}>
 <button type="submit">Email me a sign-in link</button>
 <p class="muted">New phone, or lost your old one? This works without it: the link goes to your email.</p>
 </form>
@@ -196,16 +196,18 @@ ${error ? html`<p class="error" role="alert" id="login_error">${error}</p>` : ""
   const STEPS = ["billing", "google", "location", "consent", "texting", "done"] as const;
   const notYet = (a: Account, step: (typeof STEPS)[number]) => STEPS.indexOf(onboardingStep(a, billingRequired)) < STEPS.indexOf(step);
 
-  /** The way out for someone who added a card and hasn't finished setting up: the history page, with its cancel button, isn't open to them yet. */
-  const leave = (a: Account) => (a.billing_status === "none" ? "" : html`<p class="muted">Changed your mind? <a href="/account/cancel">Cancel your account</a></p>`);
+  /** The way out of a setup page. Someone who hasn't finished can't open the history page, with its cancel button, yet; an owner changing profile or reconnecting can. */
+  const leave = (a: Account) =>
+    a.status === "active" ? html`<p class="muted"><a href="/history">Back to your history</a></p>` : (a.billing_status === "none" ? "" : html`<p class="muted">Changed your mind? <a href="/account/cancel">Cancel your account</a></p>`);
   /** Pick a plan and go to Stripe. What it says about today's charge must be true for this owner: a second sign-up gets no free days. */
   async function billingPage(a: Account, cancelled: boolean): Promise<string> {
     const days = await trialDaysFor(ctx, a);
     const trial = days > 0;
     const title = trial ? "Start your free trial" : a.stripe_subscription_id ? "Restart your subscription" : "Start your subscription";
+    const cycle = annualOffered(ctx) || annualOffered(ctx, "calls") ? "month or year" : "month";
     const today = trial
-      ? `${days} days free. You won't be charged today, and you can cancel any time by texting CANCEL.`
-      : "You've already had your free trial, so your card is charged today. You can cancel any time by texting CANCEL.";
+      ? `${days} days free, and you won't be charged today. After that your card is charged for the plan you pick, and again every ${cycle} until you cancel. Cancel any time by texting CANCEL or on our website.`
+      : `You've already had your free trial, so your card is charged today, and again every ${cycle} until you cancel. Cancel any time by texting CANCEL or on our website.`;
     const plans = ctx.config.CALLS_TIER_ENABLED ? (["pilot", "calls"] as const) : (["pilot"] as const);
     const what = {
       pilot: "Review replies you approve by text, photo posts, and a Monday report.",
@@ -221,7 +223,7 @@ ${plans.map((p) => {
   return html`<h2>${name}, ${priceLabel("month", p)}${annualOffered(ctx, p) ? ` or ${priceLabel("year", p)} (two months free)` : ""}</h2><p>${what[p]}</p>
 <a class="btn" href="/onboarding/billing?plan=${p}">${label("month")}</a>
 ${annualOffered(ctx, p) ? html`<p><a class="btn btn-quiet" href="/onboarding/billing?plan=${p}&interval=year">${label("year")}</a></p>` : ""}`;
-})}</div>`,
+})}<p class="muted">You pay on Stripe's page. By starting, you agree to our <a href="/terms">Terms of service</a>. Our <a href="/privacy">Privacy policy</a> says what we keep.</p></div>`,
     );
   }
 
@@ -255,7 +257,7 @@ ${tries < 20 ? "" : html`<p class="muted">If this doesn't change in a few minute
   const TEXTING_ERRORS: Record<string, string> = {
     limit: "You've asked for a few texts already. Please try again later.",
     wait: "We just sent it. Texts can take a minute or two to arrive.",
-    taken: "That number already has an account.",
+    taken: "That number already has an account. Sign in to that one, or use another number.",
     agree: "Tick the texting box first, or text START from your phone.",
     closing: "This account is already being closed, so its number can't be changed.",
   };
@@ -293,6 +295,7 @@ ${q.sent === "1" ? html`<p role="status"><strong>Sent again.</strong></p>` : ""}
 <p>We texted ${maskPhone(a.mobile)} from ${line}. Reply <strong>YES</strong> to finish setup.</p>
 <p class="muted">Save ${line} as "Profile Pilot" so you know it's us.</p>
 <form method="post" action="/onboarding/resend"><input type="hidden" name="csrf" value="${csrfFor(a)}"><button class="btn btn-quiet" type="submit">Text me again</button></form>
+<p><a class="btn btn-quiet" href="/onboarding">I've answered, check now</a></p>
 ${wrongNumber}</div>${leave(a)}`,
     );
   }
@@ -305,6 +308,7 @@ ${wrongNumber}</div>${leave(a)}`,
     const q = fields(req.query);
     if (q.checkout === "done" && needsCheckout(a)) return backFromCheckout(a, q, reply);
     const step = onboardingStep(a, billingRequired);
+    const lost = a.status === "active" && a.google_disconnected_at !== null;
     switch (step) {
       case "billing":
         return send(reply, await billingPage(a, q.checkout === "cancelled"));
@@ -312,10 +316,11 @@ ${wrongNumber}</div>${leave(a)}`,
         return send(
           reply,
           page(
-            "Connect Google",
-            html`<h1>Connect your Google profile</h1><div class="card">
-<p>Sign in with the Google account that owns or manages your business profile, and allow Profile Pilot to manage it.</p>
-<a class="btn" href="/auth/google/start">Connect Google</a></div>${leave(a)}`,
+            lost ? "Reconnect Google" : "Connect Google",
+            html`<h1>${lost ? "Reconnect your Google profile" : "Connect your Google profile"}</h1><div class="card">
+${lost ? html`<p><strong>We've lost access to your Google profile</strong>, so new reviews and photos are on hold. This happens when our permission is removed in your Google account.</p>` : ""}
+<p>Sign in with the Google account that owns or manages your business profile, and allow Profile Pilot to manage it. Leave the box about your business profile ticked.</p>
+<a class="btn" href="/auth/google/start">${lost ? "Reconnect Google" : "Connect Google"}</a></div>${leave(a)}`,
           ),
         );
       case "location":
@@ -457,7 +462,8 @@ ${locations.map(
   (l, i) =>
     html`<label class="check"><input type="radio" name="location" value="${l.accountName}|${l.locationId}" ${(a.google_location_id ? l.locationId === a.google_location_id : i === 0) ? html`checked` : ""} required> ${l.title}</label>`,
 )}</fieldset>
-<button type="submit">Use this profile</button></form>${leave(a)}`,
+<button type="submit">Use this profile</button></form>
+<p class="muted">Your business isn't in the list? <a href="/auth/google/start">Use a different Google account</a></p>${leave(a)}`,
       ),
     );
   });
@@ -494,6 +500,7 @@ ${locations.map(
 <input type="hidden" name="csrf" value="${csrfFor(a)}">
 ${error ? html`<p class="error" role="alert">${error}</p>` : ""}
 <p>Profile: <strong>${a.google_location_title ?? ""}</strong></p>
+<p class="muted">Not your business? <a href="/onboarding/location">Pick a different profile</a></p>
 <label class="check"><input type="checkbox" name="consent" value="yes" required> <span>${CONSENT_TEXT}</span></label>
 <label class="check"><input type="checkbox" name="auto_reply" value="yes"> <span>${AUTO_REPLY_TEXT} <em>(Optional.)</em></span></label>
 <p class="muted">${FREE_NOTICE}</p>
@@ -618,6 +625,16 @@ ${error ? html`<p class="error" role="alert">${error}</p>` : ""}
         html`<div class="banner" role="status"><strong>Your subscription is paused.</strong> Review drafts and photo posts are on hold until you resume it.<form method="post" action="/billing/portal"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Resume</button></form></div>`,
       );
     }
+    const step = onboardingStep(a, billingRequired);
+    if (step === "google" || step === "location" || step === "consent") {
+      const [what, todo] =
+        step === "consent"
+          ? ["We need your permission for this profile.", "Give permission"]
+          : step === "location"
+            ? ["Pick which business profile to use.", "Pick a profile"]
+            : ["We've lost access to your Google profile.", "Reconnect Google"];
+      out.push(html`<div class="banner" role="status"><strong>${what}</strong> Until then, new reviews and photos are on hold.<p><a class="btn" href="/onboarding">${todo}</a></p></div>`);
+    }
     if (a.operator_hold_at) {
       out.push(
         html`<div class="banner" role="status"><strong>Your account is on hold.</strong> Review replies and posts are paused for now. Questions: <a href="mailto:${ctx.config.SUPPORT_EMAIL}">${ctx.config.SUPPORT_EMAIL}</a></div>`,
@@ -638,7 +655,8 @@ ${error ? html`<p class="error" role="alert">${error}</p>` : ""}
   app.get("/history", async (req, reply) => {
     const a = await current(req);
     if (!a) return reply.redirect("/login");
-    if (a.status === "cancelled" || onboardingStep(a, billingRequired) !== "done") return reply.redirect("/onboarding");
+    // Once they've finished setup this page stays open to them, whatever happens to Google or the card: it says what is wrong and holds the way to fix it.
+    if (a.status !== "active") return reply.redirect("/onboarding");
     const msgs = await ctx.db.query<{ direction: string; kind: string; body: string; created_at: Date; status: string }>(
       `SELECT direction, kind, body, created_at, status FROM messages WHERE account_id = $1 ORDER BY created_at DESC LIMIT 60`,
       [a.id],
@@ -651,6 +669,8 @@ ${error ? html`<p class="error" role="alert">${error}</p>` : ""}
     );
     const when = (d: Date) => `${shortDate(localParts(d, a.timezone))}, ${localTime(d, a.timezone)}`;
     const billing = billingLabel(a);
+    const working = isServiceable(a); // on hold, a photo would only get "not active" back
+    const count = (n: number | undefined, one: string, many: string) => `${n ?? 0} ${n === 1 ? one : many}`;
     const csrf = csrfFor(a);
     return send(
       reply,
@@ -658,9 +678,9 @@ ${error ? html`<p class="error" role="alert">${error}</p>` : ""}
         "History",
         html`<h1>${a.google_location_title ?? "Your profile"}</h1>
 ${banners(a, csrf)}
-<p class="muted">${billing} · ${replies.rows[0]?.n ?? 0} replies posted · ${photoCount.rows[0]?.n ?? 0} photos posted</p>
-<p class="muted">Your texting line: <strong>${formatUsPhone(a.texting_line)}</strong>. Text it a job photo any time.</p>
-<p class="muted"><a href="/card">Print a QR code for reviews</a></p>
+<p class="muted">${billing} · ${count(replies.rows[0]?.n, "reply", "replies")} posted · ${count(photoCount.rows[0]?.n, "photo", "photos")} posted</p>
+<p class="muted">Your texting line: <strong>${formatUsPhone(a.texting_line)}</strong>.${working ? " Text it a job photo any time, or HELP for what else you can text." : ""}</p>
+${working ? html`<p class="muted"><a href="/card">Print a QR code for reviews</a></p>` : ""}
 ${ctx.config.CALLS_TIER_ENABLED && a.plan === "calls" ? html`<p class="muted">Missed-call line: ${a.voice_number ? html`<strong>${formatUsPhone(a.voice_number)}</strong>. ${a.forwarding_verified_at ? "Call forwarding works." : "Call forwarding isn't on yet."} <a href="/calls/setup">Call forwarding setup</a>` : "being set up."}</p>` : ""}
 <h2>Texts</h2><div class="card"><ul class="log">
 ${msgs.rows.length ? msgs.rows.map((m) => html`<li><div class="tag">${m.direction === "out" ? "Profile Pilot" : "You"} · ${when(m.created_at)}${m.status === "failed" ? " · not delivered" : ""}</div><div class="text">${m.body}</div></li>`) : html`<li class="muted">No texts yet.</li>`}

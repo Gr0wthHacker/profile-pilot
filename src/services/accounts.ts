@@ -261,11 +261,13 @@ export async function markGoogleDisconnected(ctx: AppContext, account: Account):
     if (!r.rowCount || account.status !== "active" || account.sms_opted_out_at) return;
     await sendToOwner(ctx, account, {
       kind: "google_disconnected",
-      body: `Profile Pilot lost access to your Google profile, so new reviews and photos are on hold. Reconnect here: ${ctx.config.PUBLIC_BASE_URL}/onboarding`,
+      body: googleLostText(ctx.config.PUBLIC_BASE_URL),
       db: t,
     });
   });
 }
+
+export const googleLostText = (base: string): string => `Profile Pilot lost access to your Google profile, so new reviews and photos are on hold. Reconnect here: ${base}/onboarding`;
 
 export async function recordConsent(ctx: AppContext, accountId: string, kind: string, granted: boolean, textShown: string, source?: string, db: Db = ctx.db, phone?: string): Promise<void> {
   // The number is stored with the record: consent is for that number, and the account's can change.

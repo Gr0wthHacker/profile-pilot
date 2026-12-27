@@ -82,7 +82,7 @@ ${f.calls ? html`<li>Deepgram: turns callers' recorded answers into text.</li>` 
 </ul>
 <p>We may also share information if the law requires it.</p>
 <h2>How long we keep it</h2>
-<p>Photos you text us are deleted from our storage after ${f.retentionDays} days; the ones on Google stay there. Captions, reply drafts and the log of texts stay until you close your account. The internet address a sign-up came from is kept for up to 7 days to stop abuse. Sign-ups that never add a card are deleted after 7 days.</p>
+<p>Photos you text us are deleted from our storage after ${f.retentionDays} days; the ones on Google stay there. We take the location out of a photo before we store it or post it. The companies that carry our texts${f.calls ? ", calls" : ""} and emails hold their own copies for a while, under their own rules, and that includes the photo as you sent it. Captions, reply drafts and the log of texts stay until you close your account. The internet address a sign-up came from is kept for up to 7 days to stop abuse. Sign-ups that never add a card are deleted after 7 days.</p>
 <p>After you close your account we keep your name, business name, mobile number, email and the record of what you agreed to for ${f.consentYears} years, as proof that we had your permission to text you, with a scrambled record that you've had a free trial. Then we delete those too.</p>
 <h2>Cookies</h2>
 <p>Three, all needed for the site to work: one keeps you signed in, one protects the sign-up form and one protects the Google sign-in. There are no advertising or tracking cookies. We don't follow you across other websites, so the site works the same whether or not your browser sends a do-not-track signal.</p>

@@ -753,7 +753,9 @@ export async function postReply(ctx: AppContext, draftId: string, job: Job): Pro
     const body =
       draft.decision === "auto"
         ? `Auto-reply: posted "${draft.final_text}" on ${who}'s ${draft.star_rating ?? 5}-star review (stars only, no comment). Text AUTO OFF to stop auto-replies.`
-        : `Posted your reply to ${who}'s review on Google.`;
+        : state === "APPROVED"
+          ? `Posted your reply to ${who}'s review on Google.`
+          : `Posted your reply to ${who}'s review on Google. It usually shows within 10 minutes.`; // Google moderates it first
     const now = ctx.clock.now();
     await inTx(ctx, async (tc) => {
       const upd = await tc.db.query(
@@ -836,6 +838,16 @@ export async function checkReplyState(ctx: AppContext, draftId: string, attempt:
       await enqueue(tc, "review.prompt_next", { accountId: account.id });
     });
     return;
+  }
+  // We said "usually within 10 minutes". A day later that needs a word, or the owner looks, sees nothing and thinks we made it up.
+  if (state === "PENDING" && draft.decision !== "auto" && draft.posted_at && ctx.clock.now().getTime() - draft.posted_at.getTime() >= DAY) {
+    const stored = await loadStoredReview(ctx, account.id, draft.review_name);
+    await sendToOwner(ctx, account, {
+      kind: "info",
+      body: `Google is still checking your reply to ${stored ? reviewerShortName(stored.reviewerName) : "a customer"}'s review, so it may not show yet. That can take up to 30 days. There's nothing for you to do: I'll text you if they turn it down.`,
+      containsApiContent: true,
+      once: `reply_pending:${draftId}:${draft.posted_at.getTime()}`,
+    });
   }
   // Still pending: check again with growing gaps, then daily. Google: "usually up to 10 minutes ... but
   // sometimes a review can take up to 30 days". If it doesn't give a state at all, stop after about a day.

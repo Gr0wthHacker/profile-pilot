@@ -22,13 +22,13 @@ import { handleLinkText } from "./review-link.js";
  * by their own mobile number; texts from anyone else are dropped without a reply,
  * because we only ever text our own customers.
  */
-const STOP_WORDS = new Set(["STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT", "REVOKE", "OPTOUT"]);
-const HELP_WORDS = new Set(["HELP", "INFO"]);
+export const STOP_WORDS = new Set(["STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT", "REVOKE", "OPTOUT"]);
+export const HELP_WORDS = new Set(["HELP", "INFO"]);
 /**
  * Exactly the words that lift Telnyx's own block after a STOP. Taking any other word (YES, RESUME) as "keep my
  * account" would leave it open with every text to the owner refused by the carrier.
  */
-const RESUBSCRIBE_WORDS = new Set(["START", "UNSTOP"]);
+export const RESUBSCRIBE_WORDS = new Set(["START", "UNSTOP"]);
 
 export type InboundOutcome =
   | "ignored_unknown_sender"
@@ -101,7 +101,7 @@ function keywordOf(text: string): string {
   return text.toUpperCase().replace(/[^A-Z]/g, "");
 }
 
-function helpText(ctx: AppContext): string {
+export function helpText(ctx: { config: Pick<AppContext["config"], "PUBLIC_BASE_URL" | "SUPPORT_EMAIL"> }): string {
   return `Profile Pilot posts your Google review replies and job photos. Reply YES to approve a draft, SKIP to skip it. Text a photo to post it, "closed Dec 25" to change hours, or LINK for your review link. Account: ${ctx.config.PUBLIC_BASE_URL}/history. Help: ${ctx.config.SUPPORT_EMAIL}. Reply STOP to cancel.`;
 }
 

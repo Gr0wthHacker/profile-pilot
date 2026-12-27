@@ -286,7 +286,7 @@ describe("one YES, two questions: the last one asked wins", () => {
     // ...and a real one does.
     await ownerTexts(t, "YES");
     expect(t.mocks.google.replies).toHaveLength(1);
-    expect(lastText(t)).toBe("Posted your reply to Sam C.'s review on Google.");
+    expect(lastText(t)).toBe("Posted your reply to Sam C.'s review on Google. It usually shows within 10 minutes.");
   });
 
   it("an hours question waits, then a review draft arrives: YES posts the review, then the hours are asked again", async () => {

@@ -99,9 +99,10 @@ Telnyx handles STOP itself and that can't be turned off: it blocks the owner's n
 
 - Inbound webhook `{PUBLIC_BASE_URL}/webhooks/telnyx`, API version 2. Put the same address in the failover field: it buys two more tries.
 - Opt-out rule for `*`: keywords STOP, STOPALL, STOP ALL, UNSUBSCRIBE, CANCEL, END, QUIT, REVOKE, OPT OUT, OPTOUT, OPT-OUT. Reply: `Profile Pilot: you're unsubscribed and won't get more texts. Your account will be closed in up to 3 days. Changed your mind? Reply START before then.`
-- Opt-in rule for `*`: keywords START, UNSTOP. Reply: `Profile Pilot: texts are on.` Don't add YES: owners use it to approve replies.
+- Opt-in rule for `*`: keywords START, UNSTOP. Reply: `Profile Pilot: texts are on. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to cancel.` (For someone who left the texting box unticked, this is the first text they get from us.) Don't add YES: owners use it to approve replies.
 - No rule for HELP: the app answers it.
 - AI opt-out detection off. "Stop by anytime!" in a review reply isn't an opt-out.
+- Telnyx keeps its own copy of every text and of each photo as it was sent, location included. Its API (checked Dec 2026) has no call that deletes a received photo: the links just expire, and the Media Storage API is for files we upload. It can hide the contents of messages from its records if you ask support to turn on message redaction. Ask for level 1 only: the default, level 2, also blanks the texts and photos sent to our webhook, and nothing would work.
 
 ## Running it day to day
 
@@ -161,7 +162,7 @@ The box on the sign-up form is optional and starts unticked. Its wording is `sms
 - **Not ticked:** we never text first. The last setup step shows the same wording and asks them to text START to their line; START (or YES) from their number is the opt-in.
 - Changing the number at that step needs the box again. A resend is refused without it.
 
-For the 10DLC campaign, describe both ways in and give the reviewers a screenshot of the form with the box unticked.
+For the 10DLC campaign, run `npm run texting-registration` with `PUBLIC_BASE_URL`, `SUPPORT_EMAIL` and `TELNYX_FROM_NUMBERS` set. It prints every field ready to paste, with the wording taken from the code that sends it, so the form, the site and the texts agree. Paste from it again whenever one of those texts changes. Add a public link to a screenshot of the form with the box unticked.
 
 ## Data rules
 

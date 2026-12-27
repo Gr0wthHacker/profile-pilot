@@ -36,7 +36,7 @@ button,.btn{display:inline-block;background:var(--accent);color:var(--accent-tex
 .muted{color:var(--muted);font-size:.92rem}.error{color:var(--warn);font-weight:600}.check{display:flex;gap:10px;align-items:flex-start;font-weight:400}.check input{margin-top:5px}
 ul.log{list-style:none;padding:0;margin:0}ul.log li{border-top:1px solid var(--line);padding:10px 0}.tag{font-size:.8rem;color:var(--muted)}
 footer{max-width:640px;margin:0 auto;padding:0 16px 32px;color:var(--muted);font-size:.85rem}
-a{color:var(--accent)}a.btn{color:var(--accent-text)}a.btn-quiet{color:var(--text)}
+a{color:var(--accent)}a.btn{color:var(--accent-text)}a.btn-quiet{color:var(--text)}a.danger{color:var(--warn)}
 :focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 .banner{border-left:4px solid var(--warn);background:var(--card);border-radius:8px;padding:12px 16px;margin:16px 0}.banner.ok{border-left-color:var(--accent)}
 fieldset{border:0;padding:0;margin:14px 0 0}legend{font-weight:600;padding:0}.text{white-space:pre-line}ul.log,.card,.banner{overflow-wrap:anywhere}
@@ -49,6 +49,6 @@ export function page(title: string, body: Html): string {
 <footer>${esc(FREE_NOTICE)} <a href="/terms">Terms</a> · <a href="/privacy">Privacy</a></footer></body></html>`;
 }
 
-export function errorPage(message: string): string {
-  return page("Something went wrong", html`<h1>Something went wrong</h1><div class="card"><p class="error" role="alert">${message}</p><a class="btn btn-quiet" href="/">Back</a></div>`);
+export function errorPage(message: string, back: { href: string; label: string } = { href: "/", label: "Back" }): string {
+  return page("Something went wrong", html`<h1>Something went wrong</h1><div class="card"><p class="error" role="alert">${message}</p><a class="btn btn-quiet" href="${back.href}">${back.label}</a></div>`);
 }
