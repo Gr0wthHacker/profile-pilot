@@ -48,6 +48,11 @@ describe("texted job photo becomes a gallery photo and a local post", () => {
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png, 0);
     png.writeUInt32BE(800, 16);
     png.writeUInt32BE(600, 20);
+    // Real chunks: a header, then the picture up to the end of the file.
+    png.writeUInt32BE(13, 8);
+    png.write("IHDR", 12, "latin1");
+    png.writeUInt32BE(png.length - 45, 33);
+    png.write("IDAT", 37, "latin1");
     t.mocks.sms.media.set(url, { data: png });
     await ownerTexts(t, "yes", { media: [{ url, contentType: "image/png" }] });
     expect(t.mocks.google.posts).toHaveLength(1);

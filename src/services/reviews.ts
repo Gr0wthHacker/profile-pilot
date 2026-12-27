@@ -466,7 +466,7 @@ function promptBody(draft: ReviewDraft, stored: StoredReview | null, who: string
   const behind = o.behind ? ` ${o.behind} more ${o.behind === 1 ? "review is" : "reviews are"} waiting after this one.` : "";
   if (!draft.draft_text) return `${head}\n\nI couldn't write a draft this time. Text the reply you'd like posted and I'll read it back first, or reply SKIP.${behind}`;
   const inLang = stored?.language ? ` in ${languageName(stored.language)}` : "";
-  const gist = stored?.language && stored.draftEnglish ? `\n\nIn English: "${clip(stored.draftEnglish, MAX_DRAFT_CHARS)}"` : "";
+  const gist = stored?.language && stored.draftEnglish ? `\n\nIn English: "${clip(stripContactsAndLinks(stored.draftEnglish), MAX_DRAFT_CHARS)}"` : "";
   const build = (g: string) => `${head}\n\nDraft reply${inLang}: "${draft.draft_text}"${g}\n\nReply YES to post it, SKIP to skip, or text your own reply.${behind}`;
   // In alphabets that take a text down to 67 characters a segment, all three quotes may not fit in one text.
   return fitsSms(build(gist)) ? build(gist) : build("");
@@ -499,7 +499,8 @@ export async function hasAwaitingDraft(ctx: AppContext, accountId: string): Prom
   return (await ctx.db.query(`SELECT 1 FROM review_drafts WHERE account_id = $1 AND status = 'awaiting' LIMIT 1`, [accountId])).rowCount > 0;
 }
 
-export async function handleOwnerDecision(ctx: AppContext, account: Account, text: string): Promise<boolean> {
+/** `unsure`: their yes or no came straight after a text that wasn't a question, so it may not be about the draft. */
+export async function handleOwnerDecision(ctx: AppContext, account: Account, text: string, unsure = false): Promise<boolean> {
   if (await handleCatchUpWord(ctx, account, text)) return true;
   if (isSkipAll(text)) return skipAll(ctx, account);
   const r = await ctx.db.query<ReviewDraft>(`SELECT * FROM review_drafts WHERE account_id = $1 AND status = 'awaiting' LIMIT 1`, [account.id]);
@@ -530,6 +531,10 @@ export async function handleOwnerDecision(ctx: AppContext, account: Account, tex
       });
       return true;
     }
+    if (unsure) {
+      await sendToOwner(ctx, account, { kind: "info", body: `Just checking: skip ${who}'s review? Reply SKIP to skip it, or YES to post the draft reply.`, containsApiContent: true });
+      return true;
+    }
     await inTx(ctx, async (tc) => {
       const upd = await tc.db.query(`UPDATE review_drafts SET status = 'skipped', decision = 'skip', decided_at = $2 WHERE id = $1 AND status = 'awaiting'`, [draft.id, now]);
       if (!upd.rowCount) return;
@@ -546,6 +551,10 @@ export async function handleOwnerDecision(ctx: AppContext, account: Account, tex
     }
     if (draft.reply_state === "REJECTED" && !draft.pending_edit) {
       await sendToOwner(ctx, account, { kind: "info", body: "Google turned that reply down, so text the new wording you'd like posted, or reply SKIP." });
+      return true;
+    }
+    if (unsure) {
+      await sendToOwner(ctx, account, { kind: "info", body: `Just checking: post ${draft.pending_edit ? "your" : "the draft"} reply to ${who}'s review? Reply YES to post it.`, containsApiContent: true });
       return true;
     }
     // A YES that lands seconds after this draft went out was probably meant for the one before it.

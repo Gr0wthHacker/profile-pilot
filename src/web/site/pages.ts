@@ -228,7 +228,7 @@ export function howPage(f: SiteFacts): string {
 <p class="after"><a class="more" href="/reply-to-google-reviews">See ten example replies</a></p>
 <h3 class="sub">When it isn't that simple</h3>
 ${faqItems([
-    { id: "r-several", q: "Several reviews at once", a: ["You get one draft at a time. The rest wait in line, oldest first. If your YES lands just as a new draft goes out, we ask you to say it again, so it can't post the wrong one."] },
+    { id: "r-several", q: "Several reviews at once", a: ["You get one draft at a time. The rest wait in line, oldest first, except that a 1 or 2 star review goes ahead of the happy ones. If your YES lands just as a new draft goes out, we ask you to say it again, so it can't post the wrong one."] },
     { id: "r-changed", q: "The customer changes the review", a: ["If you haven't answered yet, we write a new draft. If you'd already sent your own wording, we keep it and ask again. If the reply is already posted, we leave it."] },
     { id: "r-taken", q: "You already replied on Google", a: ["We see it and leave it alone."] },
     { id: "r-words", q: "Words that mean something else", a: ["HELP gets you help. STOP, CANCEL, END and QUIT close your account, and so do texts like \"stop texting me\". If words like that turn up inside a longer reply, we ask before doing anything."] },
@@ -377,7 +377,7 @@ ${wywo()}
 <div><dt>Robocalls</dt><dd>Hang-up alerts stop at 15 an hour. We text you up to 60 missed calls a day, and any past that go to your email.</dd></div>
 <div><dt>Calling back</dt><dd>That's up to you. We never text or call your callers, and we don't book jobs.</dd></div>
 <div><dt>Calls are recorded</dt><dd>The greeting tells every caller so.</dd></div>
-<div><dt>Typed up automatically</dt><dd>So there can be mistakes. The phone number comes from the call itself, not from what they said.</dd></div>
+<div><dt>Typed up automatically</dt><dd>So there can be mistakes. The phone number comes from the call itself. If they say a different one, you get that too, on its own line.</dd></div>
 <div><dt>Kept ${f.callRetentionDays} days</dt><dd>Then we delete the recording, the words and the caller's name. We keep the number, the time and how urgent it was.</dd></div>
 <div><dt>Your Monday report</dt><dd>Shows how many calls were caught and how many left a message. The email lists each one.</dd></div>
 <div><dt>If you go back to Pilot</dt><dd>We text you the code that turns forwarding off, and hold your line for 30 days in case you return. Dial it before then, because after that the number is given up.</dd></div>

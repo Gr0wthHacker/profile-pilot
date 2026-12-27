@@ -3,7 +3,7 @@ import { WebhookAuthError } from "../adapters/types.js";
 import type { AppContext } from "../context.js";
 import { type Account, getAccount } from "../services/accounts.js";
 import { hitRateLimit } from "../services/ratelimit.js";
-import { checkCsrf, csrfToken, readSession } from "../web/session.js";
+import { checkCsrf, csrfToken, fields, readSession } from "../web/session.js";
 import { html, page } from "../web/views.js";
 import { CARRIER_CHOICES, carrierGroup, forwardingSteps } from "./forwarding.js";
 import { callsEnabled, displayPhone, handleVoiceEvent, latestForwardingTest, startForwardingTest } from "./service.js";
@@ -41,7 +41,7 @@ export function registerCallsRoutes(app: FastifyInstance, ctx: AppContext): void
     }
     const s = forwardingSteps(a.carrier, a.voice_number);
     const test = await latestForwardingTest(ctx, a.id);
-    const q = req.query as Record<string, string | undefined>;
+    const q = fields(req.query);
     const csrf = csrfToken(ctx, a.id, a.session_version);
     const status =
       q.test === "limit"
@@ -86,7 +86,7 @@ ${status}
   app.post("/calls/test", async (req, reply) => {
     if (!callsEnabled(ctx)) return reply.code(404).send("Not found");
     const a = await current(req);
-    const b = req.body as Record<string, string | undefined>;
+    const b = fields(req.body);
     if (!a || !checkCsrf(ctx, a.id, a.session_version, b.csrf)) return reply.redirect("/login");
     if (a.plan !== "calls" || !a.voice_number) return reply.redirect("/calls/setup");
     // Each test is a real outbound call we pay for: a few a day is plenty.
@@ -105,7 +105,7 @@ ${status}
   app.post("/calls/carrier", async (req, reply) => {
     if (!callsEnabled(ctx)) return reply.code(404).send("Not found");
     const a = await current(req);
-    const b = req.body as Record<string, string | undefined>;
+    const b = fields(req.body);
     if (!a || !checkCsrf(ctx, a.id, a.session_version, b.csrf)) return reply.redirect("/login");
     const choice = (CARRIER_CHOICES as readonly string[]).find((c) => c === b.carrier);
     if (choice && a.plan === "calls") {

@@ -25,6 +25,9 @@ A job was tried several times and stopped. The type is in the title. Open `/ops/
 - `calls.provision`: a new Pilot + Calls customer has no call line. Check the Telnyx balance and that numbers exist in their area code, then retry.
 - `calls.release`: a call line wasn't given back after a move to Pilot. It costs about $1 a month. Retry.
 - `billing.ended_notice`: someone whose subscription ended may not know their account is about to close and be deleted. Retry today. If it fails again, write to them yourself.
+- `billing.notice`: an email that has to announce a charge (trial started, trial ending, yearly renewal) didn't go. Fix the cause, usually Postmark, and retry before the charge. If you can't, write to them yourself.
+- `account.signup_email`: someone who asked for a sign-up or sign-in link didn't get it. Many at once is Postmark: a wrong token, or sending paused. Once it works, use "Email them a sign-in link" on the customer's page.
+- `message.email_copy`: a text's email copy didn't go. The text itself is not affected. Many at once is Postmark, as above.
 - `hours.post`: a change to someone's hours may not have reached Google. The owner is told when it fails. Look at the customer's page before you retry.
 - `retention.purge`: old Google content wasn't deleted. It runs again tomorrow. Two days in a row breaks the 30 day limit: read the error (storage or database), fix it and retry.
 

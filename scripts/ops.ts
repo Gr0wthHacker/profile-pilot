@@ -1,5 +1,6 @@
 /**
- * The console's reads from a terminal, for when the web app is down. Needs only DATABASE_URL:
+ * The console's reads from a terminal, for when the web app is down. Needs only DATABASE_URL
+ * (and DATABASE_SSL=require when connecting from outside the host's network):
  *   npm run ops -- status
  *   npm run ops -- customer <name, business, mobile, email or id>
  *   npm run ops -- failed-jobs
@@ -131,8 +132,8 @@ async function main(): Promise<number> {
   }
   // The commands only read and write the database. Every outside service stays a mock, so running this from a
   // laptop needs no other key and can't text, post or charge anything.
-  const config = loadConfig({ DATABASE_URL: url, API_CONTENT_RETENTION_DAYS: process.env.API_CONTENT_RETENTION_DAYS, ADAPTER_MODE: "mock" });
-  const db = createPgDb(url, { max: 2 });
+  const config = loadConfig({ DATABASE_URL: url, DATABASE_SSL: process.env.DATABASE_SSL, API_CONTENT_RETENTION_DAYS: process.env.API_CONTENT_RETENTION_DAYS, ADAPTER_MODE: "mock" });
+  const db = createPgDb(url, { ssl: config.DATABASE_SSL, max: 2 });
   const ctx = createContext({ config, db, adapters: buildAdapters(config), clock: systemClock, log: silentLogger });
   try {
     return await runOps(ctx, process.argv.slice(2), (line) => console.log(line), `cli:${userInfo().username}`);

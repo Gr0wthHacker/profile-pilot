@@ -149,12 +149,13 @@ export function splitTranslation(comment: string): { original: string; english?:
   return before ? { original: before, english } : { original: english };
 }
 
-/** "Sam Carter" → "Sam C."; empty or anonymous → "a customer". */
+/** "Sam Carter" → "Sam C."; empty, anonymous, or a link or phone number in place of a name → "a customer". */
 export function reviewerShortName(full: string): string {
+  if (hasContact(full)) return "a customer"; // it goes into texts from our number, like the review's own words
   const parts = full.trim().split(/\s+/).filter(Boolean);
   if (!parts.length || /^a (google user|customer)$/i.test(full.trim())) return "a customer";
   if (parts.length < 2) return parts[0]!;
-  return `${parts[0]} ${parts[parts.length - 1]![0]}.`;
+  return `${parts[0]} ${Array.from(parts[parts.length - 1]!)[0]}.`;
 }
 
 const NOT_A_FIRST_NAME = new Set(["mr", "mrs", "ms", "miss", "dr", "prof", "sir", "the", "a", "an", "local", "google", "user", "anonymous", "customer", "owner", "team", "llc", "inc"]);

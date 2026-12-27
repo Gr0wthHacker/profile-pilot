@@ -85,7 +85,7 @@ const AT_NIGHT: Record<OutboundKind, "any" | "answer" | "day"> = {
   photo_posted: "answer",
   photo_problem: "answer",
   calls_setup: "answer",
-  review_prompt: "day",
+  review_prompt: "answer", // a new draft waits for the morning by itself (promptNext); this is for one they are changing right now
   reply_rejected: "day",
   summary: "day",
   trial_ending: "day",
@@ -110,6 +110,7 @@ const AT_NIGHT: Record<OutboundKind, "any" | "answer" | "day"> = {
 };
 /** How recently the owner must have texted for an "answer" to go at night. */
 const TALKING_WINDOW_MS = 3600_000;
+const CAP_REACHED = "daily text cap reached";
 /** Stored on a text the carrier refused because that phone sent STOP to our line. */
 const CARRIER_OPT_OUT = "blocked by the carrier: this number opted out";
 
@@ -233,7 +234,7 @@ export async function deliverMessage(ctx: AppContext, messageId: string, attempt
       );
       if (Number(recent.rows[0]?.n ?? 0) >= (missed ? DAILY_MISSED_CALL_CAP : DAILY_TEXT_CAP)) {
         if (missed) return emailInsteadOfText(ctx, m.id, m.email_copy_status);
-        await ctx.db.query(`UPDATE messages SET status = 'failed', error = 'daily text cap reached', email_copy_status = 'skipped' WHERE id = $1`, [m.id]);
+        await ctx.db.query(`UPDATE messages SET status = 'failed', error = $2, email_copy_status = 'skipped' WHERE id = $1`, [m.id, CAP_REACHED]);
         await alertOnce(ctx, `text_cap:${m.account_id}:${missed}`, 12 * 3600_000, { title: "daily text cap reached", detail: { messageId: m.id, kind: m.kind } });
         return;
       }
@@ -260,6 +261,62 @@ export async function deliverMessage(ctx: AppContext, messageId: string, attempt
 
   // The email copy is its own job, so an email outage retries the email and never resends the text.
   if (m.email_copy_status === "queued") await enqueue(ctx, "message.email_copy", { messageId: m.id }, { dedupeKey: `email:${m.id}`, maxAttempts: 5, priority: jobPriority(m.kind) });
+}
+
+/** Texts whose YES does something: drafts, hours questions, and the read-backs and reminders that end on "Reply YES". */
+const A_QUESTION = `(kind IN ('review_prompt', 'hours_question') OR (kind IN ('info', 'hours_changed', 'hours_problem') AND body ~* '\\mreply yes\\M'))`;
+
+/**
+ * A question to the owner that hasn't reached their phone yet: held for the morning, or stuck behind an outage.
+ * What they answer now can't be about it, and must never approve words they haven't seen. They are plainly
+ * awake, so it goes out at once. Returns whether there was one.
+ */
+export async function sendHeldQuestion(ctx: AppContext, accountId: string): Promise<boolean> {
+  const held = await ctx.db.query<{ id: string }>(`SELECT id FROM messages WHERE account_id = $1 AND direction = 'out' AND status = 'queued' AND ${A_QUESTION}`, [accountId]);
+  if (!held.rowCount) {
+    // The newest question was dropped at the daily cap: try it again rather than take a YES for it.
+    const newest = await ctx.db.query<{ id: string; status: string; error: string | null }>(
+      `SELECT id, status, error FROM messages WHERE account_id = $1 AND direction = 'out' AND ${A_QUESTION} ORDER BY created_at DESC LIMIT 1`,
+      [accountId],
+    );
+    const q = newest.rows[0];
+    if (q?.status !== "failed" || q.error !== CAP_REACHED) return false;
+    await ctx.db.query(`UPDATE messages SET status = 'queued', error = NULL WHERE id = $1 AND status = 'failed'`, [q.id]);
+    await enqueue(ctx, "message.deliver", { messageId: q.id }, { maxAttempts: 6, lane: accountId });
+    return true;
+  }
+  await ctx.db.query(`UPDATE jobs SET run_at = $2 WHERE type = 'message.deliver' AND status = 'queued' AND run_at > $2 AND payload->>'messageId' = ANY($1::text[])`, [held.rows.map((m) => m.id), ctx.clock.now()]);
+  return true;
+}
+
+export const OPT_OUT_CHECK = "Profile Pilot: did you want these texts to stop? Reply STOP and I'll cancel your account. If not, you don't need to do anything.";
+
+/** Texts that end on something a person answers with a yes or a no, though we never wait for an answer to them. */
+const INVITES_AN_ANSWER = /If that was you, all good\.|If that's wrong, open your profile|If you answered them all, great\.|If you didn't answer it, forwarding|Do you mean |^Is that 5 in the morning|If you mean next year|Text LINK for your review link|Reply CATCHUP and I'll/;
+
+/**
+ * What our newest text was, when it wasn't a question we act on: a notice that invites an answer of its own
+ * ("If that was you, all good"), or only news ("Posted your photo"). Null when it did ask for a YES. A "yes" or
+ * a thumbs-up straight after one of these is as likely about that text as about the draft waiting further up.
+ * "out_of_order": two questions arrived the wrong way round, so we can't tell which one they are answering.
+ */
+export async function newestTextIfNotAQuestion(ctx: AppContext, accountId: string): Promise<"opt_out_check" | "invites_answer" | "out_of_order" | "news" | null> {
+  const r = await ctx.db.query<{ body: string; at: Date }>(
+    `SELECT body, COALESCE(sent_at, created_at) AS at FROM messages WHERE account_id = $1 AND direction = 'out' AND to_mobile IS NULL AND status IN ('sent', 'queued') ORDER BY 2 DESC LIMIT 5`,
+    [accountId],
+  );
+  // A text that had to be tried again can arrive after a newer question: the last one they read isn't the last one we asked.
+  const late = await ctx.db.query(
+    `SELECT 1 FROM (SELECT created_at, sent_at FROM messages WHERE account_id = $1 AND direction = 'out' AND status = 'sent' AND ${A_QUESTION} ORDER BY created_at DESC LIMIT 1) asked,
+                   (SELECT created_at, sent_at FROM messages WHERE account_id = $1 AND direction = 'out' AND status = 'sent' AND ${A_QUESTION} ORDER BY sent_at DESC, created_at DESC LIMIT 1) arrived
+     WHERE arrived.created_at < asked.created_at AND arrived.sent_at > asked.sent_at`,
+    [accountId],
+  );
+  if (late.rowCount) return "out_of_order";
+  const newest = r.rows.filter((m) => m.at.getTime() === r.rows[0]!.at.getTime()).map((m) => m.body);
+  if (!newest.length || newest.some((b) => /\b(?:reply|text) yes\b/i.test(b))) return null;
+  if (newest.includes(OPT_OUT_CHECK)) return "opt_out_check";
+  return newest.some((b) => INVITES_AN_ANSWER.test(b)) ? "invites_answer" : "news";
 }
 
 /** When a text must wait for the morning, the time it may go. Null: send it now. */

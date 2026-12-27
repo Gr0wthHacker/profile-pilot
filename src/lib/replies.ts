@@ -29,6 +29,11 @@ export function isYes(text: string): boolean {
   return new RegExp(`^${lead}${tail}$`).test(t);
 }
 
+/** A yes that is just as often a comment on whatever was texted last: a thumbs-up, "great", "ok", "perfect thanks". */
+export function isLooseYes(text: string): boolean {
+  return isYes(text) && !/^(?:y|ya|yes+|yep|yeah|yup|post|send|approve|go|do)\b/i.test(text.trim());
+}
+
 const OPT_OUT = /\bunsubscribe\b|\bstop (?:texting|messaging|sending)\b|\bopt (?:me )?out\b/;
 const plain = (text: string) => text.trim().toLowerCase().replace(/[^a-z\s]/g, " ").replace(/\s+/g, " ").trim();
 

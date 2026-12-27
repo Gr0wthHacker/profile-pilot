@@ -1,19 +1,20 @@
 import type { InboundSms } from "../adapters/types.js";
 import { type AppContext, inTx } from "../context.js";
 import { normalizeUsPhone } from "../lib/phone.js";
-import { catchUpWord, isNo, isSkip, isStopPhrase, isTapback, isYes, mentionsOptOut } from "../lib/replies.js";
+import { mentionsHours } from "../lib/hours-parse.js";
+import { catchUpWord, isLooseYes, isNo, isSkip, isStopPhrase, isTapback, isYes, mentionsOptOut } from "../lib/replies.js";
 import { DAY, localParts, shortDate } from "../lib/time.js";
 import { catchUpTrialReminder } from "./billing.js";
 import { completeMobileChange, declineMobileChange, pendingMobileChange } from "./details.js";
 import { type Account, findByMobile, isServiceable, recordConsent } from "./accounts.js";
-import { logInbound, sendToOwner } from "./messaging.js";
+import { logInbound, newestTextIfNotAQuestion, OPT_OUT_CHECK, sendHeldQuestion, sendToOwner } from "./messaging.js";
 import { hitRateLimit } from "./ratelimit.js";
 import { offboardScheduled, requestCancellation, scheduleCancellation, scheduleLapsedClosing, undoScheduledCancellation } from "./offboarding.js";
 import { AUTO_REPLY_TEXT, handleOptIn, OPT_IN_TEXT, sendOptInPrompt } from "./onboarding.js";
 import { attachCaptionToRecentPhoto, postAnywayWithoutPhoto, receivePhoto } from "./photos.js";
 import { enqueue } from "../queue/queue.js";
 import { handleOwnerDecision, hasAwaitingDraft, yesAfterExpiry } from "./reviews.js";
-import { handleHoursText } from "./hours.js";
+import { explainHours, handleHoursText } from "./hours.js";
 import { handleLinkText } from "./review-link.js";
 
 /**
@@ -171,7 +172,7 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
   // back before anything is posted (and says how to cancel). Otherwise ask, rather than close the account on a guess.
   if (!sms.media.length && mentionsOptOut(text) && !(isServiceable(account) && (await hasAwaitingDraft(ctx, account.id)))) {
     if (!(await hitRateLimit(ctx, `opt_out_check:${account.id}`, 5, DAY))) {
-      await sendToOwner(ctx, account, { kind: "info", body: "Profile Pilot: did you want these texts to stop? Reply STOP and I'll cancel your account. If not, you don't need to do anything." });
+      await sendToOwner(ctx, account, { kind: "info", body: OPT_OUT_CHECK });
     }
     return "other";
   }
@@ -202,17 +203,31 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
     return "photo";
   }
   if (await postAnywayWithoutPhoto(ctx, account, text)) return "photo";
+  if ((isYes(text) || isNo(text) || isSkip(text)) && (await sendHeldQuestion(ctx, account.id))) {
+    // An hours question they had seen may be what this was for: come back to it once the new one is settled.
+    await enqueue(ctx, "hours.remind", { accountId: account.id, attempt: 1 }, { runAt: new Date(ctx.clock.now().getTime() + 60_000) });
+    return "other";
+  }
+  // A yes or no straight after a text that wasn't a question may be about that text. Then we ask before acting on what is waiting.
+  const after = isYes(text) || isNo(text) ? await newestTextIfNotAQuestion(ctx, account.id) : null;
+  if (after === "opt_out_check" && isYes(text)) {
+    await sendToOwner(ctx, account, { kind: "info", body: "To stop these texts, reply STOP. That cancels your account too." });
+    return "other";
+  }
+  const unsure = after === "news" ? isLooseYes(text) : after !== null;
   // Owner tools come before captions and drafts: LINK or "closed Friday" is never a caption or a review reply.
   if (await handleLinkText(ctx, account, text)) return "link";
-  const hours = await handleHoursText(ctx, account, text, messageId);
+  const hours = await handleHoursText(ctx, account, text, messageId, unsure);
   if (hours) return hours;
 
   // A phone often sends a photo and its words as two texts. Words right after an uncaptioned photo describe the photo.
   if (!isYes(text) && !isSkip(text) && !isNo(text) && !isTapback(text) && !catchUpWord(text) && (await attachCaptionToRecentPhoto(ctx, account, text))) return "photo";
 
-  if (await handleOwnerDecision(ctx, account, text)) return "decision";
+  if (await handleOwnerDecision(ctx, account, text, unsure)) return "decision";
   if (isTapback(text)) return "other"; // a reaction to one of our texts, with nothing waiting
   if (isYes(text) && (await yesAfterExpiry(ctx, account))) return "decision";
+
+  if (mentionsHours(text)) return explainHours(ctx, account, "I haven't changed anything.");
 
   if (await mayAutoReply(ctx, account)) {
     await sendToOwner(ctx, account, {

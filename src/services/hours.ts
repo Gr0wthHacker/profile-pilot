@@ -9,6 +9,7 @@ import { enqueue, type Job } from "../queue/queue.js";
 import { type Account, getAccount, GoogleDisconnectedError, googleAccessToken, isServiceable, recordConsent, requireAccount } from "./accounts.js";
 import { sendToOwner } from "./messaging.js";
 import { attachCaptionToRecentPhoto } from "./photos.js";
+import { hitRateLimit } from "./ratelimit.js";
 
 /**
  * HOURS: "closed Friday" → we read the profile, text back exactly what will change with real dates →
@@ -54,8 +55,9 @@ const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 /**
  * Handles a text that is about hours: a new command, or the answer to an hours question that is on top.
  * Returns null when the text is for something else (a review draft, a caption, nothing).
+ * `unsure`: their yes or no came straight after a text that wasn't a question, so it may not be about this.
  */
-export async function handleHoursText(ctx: AppContext, account: Account, text: string, messageId: string | null): Promise<"hours" | "photo" | null> {
+export async function handleHoursText(ctx: AppContext, account: Account, text: string, messageId: string | null, unsure = false): Promise<"hours" | "photo" | null> {
   const info = async (body: string, containsApiContent = false) => {
     await sendToOwner(ctx, account, { kind: "info", body, containsApiContent });
     return "hours" as const;
@@ -71,7 +73,7 @@ export async function handleHoursText(ctx: AppContext, account: Account, text: s
   if (parsed?.ok) return startRequest(ctx, account, parsed.change);
   if (parsed?.problem) return info(parsed.problem);
   // Half-readable, like "closed early Friday". With a draft waiting it may be their own reply, which is read back anyway.
-  if (parsed && !draft) return info(`I couldn't tell which day or times you mean. ${HOURS_HOWTO}`);
+  if (parsed && !draft) return explainHours(ctx, account, "I couldn't tell which day or times you mean.");
 
   // Words that are only ever about reviews, whatever else is waiting.
   if (catchUpWord(text) || (isSkipAll(text) && (await reviewsInLine(ctx, account.id)))) return null;
@@ -91,6 +93,10 @@ export async function handleHoursText(ctx: AppContext, account: Account, text: s
     return null;
   }
 
+  if (unsure) {
+    await askAgain(ctx, account, req);
+    return "hours";
+  }
   const answer = req.source === "holiday" ? holidayAnswer(words) : null;
   if (yes || answer === "closed") {
     // A YES seconds after a holiday question, with a draft waiting, was most likely typed for the draft.
@@ -110,6 +116,12 @@ export async function handleHoursText(ctx: AppContext, account: Account, text: s
     return null;
   }
   return info(`Reply YES to post this to Google: ${changeText(req.change, today)}. Reply NO to leave your hours alone, or text different days.`);
+}
+
+/** Nothing was changed, and how to ask. A few times a day at most: a phone's automatic "we're closed today" must not talk to us for ever. */
+export async function explainHours(ctx: AppContext, account: Account, lead: string): Promise<"hours"> {
+  if (!(await hitRateLimit(ctx, `hours_howto:${account.id}`, 5, DAY))) await sendToOwner(ctx, account, { kind: "info", body: `${lead} ${HOURS_HOWTO}` });
+  return "hours";
 }
 
 /** "Are you closed?" gets answered in words as often as with YES. */
@@ -169,11 +181,18 @@ async function reviewer(ctx: AppContext, accountId: string, reviewName: string):
   return reviewerShortName(r.rows[0]?.name ?? "");
 }
 
-/** After an hours answer, YES goes back to meaning the review draft: say so in the same text. */
-async function draftReminder(ctx: AppContext, accountId: string): Promise<string> {
+/** After an hours answer, YES goes back to meaning the review draft: say so in the same text. Not when they have asked for another change since. */
+async function draftReminder(ctx: AppContext, accountId: string, requestId: string): Promise<string> {
   const draft = await waitingDraft(ctx, accountId);
   if (!draft) return "";
+  if ((await ctx.db.query(`SELECT 1 FROM hours_requests WHERE account_id = $1 AND id <> $2 AND status IN ('checking', 'awaiting') LIMIT 1`, [accountId, requestId])).rowCount) return "";
   return `\n\nThe reply to ${await reviewer(ctx, accountId, draft.review_name)}'s review is still waiting. Reply YES to post that one, or SKIP.`;
+}
+
+/** Whether the owner was asked about hours after the draft that is waiting: this change, or one it replaced. */
+async function hoursAskedSinceDraft(ctx: AppContext, accountId: string): Promise<boolean> {
+  const r = await ctx.db.query(`SELECT 1 FROM review_drafts d JOIN hours_requests h ON h.account_id = d.account_id AND h.asked_at > d.prompted_at WHERE d.account_id = $1 AND d.status = 'awaiting' LIMIT 1`, [accountId]);
+  return r.rowCount > 0;
 }
 
 async function checkDraftYes(ctx: AppContext, account: Account, draft: WaitingDraft): Promise<"hours"> {
@@ -286,7 +305,7 @@ export async function remindHours(ctx: AppContext, accountId: string, attempt: n
 
 /** Close a request and, when there is something to say, tell the owner. Commits together. */
 async function finish(ctx: AppContext, account: Account, req: HoursRequest, status: "failed" | "expired", body: string | null, error: string): Promise<void> {
-  const reminder = body && status === "failed" && req.asked_at ? await draftReminder(ctx, account.id) : "";
+  const reminder = body && status === "failed" && (await hoursAskedSinceDraft(ctx, account.id)) ? await draftReminder(ctx, account.id, req.id) : "";
   await inTx(ctx, async (tc) => {
     const upd = await tc.db.query(
       `UPDATE hours_requests SET status = $2, error = $3, finished_at = $4 WHERE id = $1 AND status IN ('checking', 'awaiting', 'approved', 'posting')`,
@@ -317,7 +336,7 @@ async function approve(ctx: AppContext, account: Account, req: HoursRequest, mes
 }
 
 async function decline(ctx: AppContext, account: Account, req: HoursRequest): Promise<"hours"> {
-  const reminder = await draftReminder(ctx, account.id);
+  const reminder = await draftReminder(ctx, account.id, req.id);
   const short = req.source === "holiday" ? ` If you're working short hours that day, text them like: open ${commandDates(req.change.dates, localToday(ctx, account))} 8am-12pm.` : "";
   await inTx(ctx, async (tc) => {
     const upd = await tc.db.query(`UPDATE hours_requests SET status = 'declined', decided_at = $2, finished_at = $2 WHERE id = $1 AND status = 'awaiting'`, [req.id, ctx.clock.now()]);
@@ -458,7 +477,7 @@ export async function postHours(ctx: AppContext, requestId: string, job: Job): P
     return finish(ctx, account, req, "failed", refused ?? "Google kept returning an error, so I couldn't change your hours. You can set them in the Google Maps app: Edit profile, then Hours.", (e as Error).message);
   }
 
-  const reminder = await draftReminder(ctx, account.id);
+  const reminder = await draftReminder(ctx, account.id, req.id);
   const now = ctx.clock.now();
   await inTx(ctx, async (tc) => {
     const upd = await tc.db.query(`UPDATE hours_requests SET status = 'posted', finished_at = $2, error = NULL WHERE id = $1 AND status = 'posting'`, [req.id, now]);

@@ -70,8 +70,36 @@ export function stripMetadata(buf: Buffer, type: ImageInfo["type"]): Buffer {
   return type === "image/png" ? stripPng(buf) : stripJpeg(buf);
 }
 
+/**
+ * Collects the stretches of a file to keep, straight into one buffer. A list of pieces would do for a real photo,
+ * but a file made to have millions of them would take hundreds of megabytes and stop the worker.
+ */
+function keeper(buf: Buffer) {
+  const out = Buffer.allocUnsafe(buf.length);
+  let size = 0;
+  let from = 0;
+  let to = 0;
+  const flush = () => {
+    size += buf.copy(out, size, from, to);
+  };
+  return {
+    add(a: number, b: number) {
+      if (a !== to) {
+        flush();
+        from = a;
+      }
+      to = b;
+    },
+    done(): Buffer {
+      flush();
+      return out.subarray(0, size);
+    },
+  };
+}
+
 function stripJpeg(buf: Buffer): Buffer {
-  const out: Buffer[] = [buf.subarray(0, 2)];
+  const kept = keeper(buf);
+  kept.add(0, 2);
   let orientation = 1;
   let off = 2;
   while (off < buf.length) {
@@ -79,23 +107,24 @@ function stripJpeg(buf: Buffer): Buffer {
       // Picture data (or padding): copy through to the next marker.
       const next = buf.indexOf(0xff, off);
       const end = next < 0 ? buf.length : next;
-      out.push(buf.subarray(off, end));
+      kept.add(off, end);
       off = end;
       continue;
     }
     const marker = buf[off + 1];
     if (marker === undefined) break;
     if (marker === 0xff) {
+      kept.add(off, off + 1); // padding before a marker
       off++;
       continue;
     }
     if (marker === 0x00 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
-      out.push(buf.subarray(off, off + 2)); // a literal ff inside picture data, or a restart marker: no length follows
+      kept.add(off, off + 2); // a literal ff inside picture data, or a restart marker: no length follows
       off += 2;
       continue;
     }
     if (marker === 0xd9) {
-      out.push(buf.subarray(off, off + 2));
+      kept.add(off, off + 2);
       break; // end of the picture: anything after it (a motion photo's video, a second image) is dropped
     }
     if (off + 4 > buf.length) break;
@@ -103,11 +132,11 @@ function stripJpeg(buf: Buffer): Buffer {
     if (end < off + 4 || end > buf.length) break;
     const seg = buf.subarray(off, end);
     if (marker === 0xe1) orientation = exifOrientation(seg) ?? orientation;
-    if (keepSegment(marker, seg)) out.push(seg);
+    if (keepSegment(marker, seg)) kept.add(off, end);
     off = end;
   }
-  if (orientation !== 1) out.splice(1, 0, orientationSegment(orientation));
-  return Buffer.concat(out);
+  const out = kept.done();
+  return orientation === 1 ? out : Buffer.concat([out.subarray(0, 2), orientationSegment(orientation), out.subarray(2)]);
 }
 
 /** Everything that isn't an application or comment segment draws the picture. Of those, only three affect how it looks. */
@@ -146,18 +175,17 @@ function orientationSegment(o: number): Buffer {
 const PNG_DROP = new Set(["eXIf", "tEXt", "zTXt", "iTXt", "tIME"]);
 
 function stripPng(buf: Buffer): Buffer {
-  const out: Buffer[] = [buf.subarray(0, 8)];
+  const kept = keeper(buf);
+  kept.add(0, 8);
   let off = 8;
   while (off + 12 <= buf.length) {
     const type = buf.toString("latin1", off + 4, off + 8);
     const end = off + 12 + buf.readUInt32BE(off);
-    if (!/^[A-Za-z]{4}$/.test(type) || end > buf.length) {
-      out.push(buf.subarray(off)); // not a readable PNG from here on; Google will refuse it anyway
-      break;
-    }
-    if (!PNG_DROP.has(type)) out.push(buf.subarray(off, end));
+    // Not a readable PNG from here on. What follows can't be checked for hidden data, so it isn't kept.
+    if (!/^[A-Za-z]{4}$/.test(type) || end > buf.length) break;
+    if (!PNG_DROP.has(type)) kept.add(off, end);
     off = end;
     if (type === "IEND") break;
   }
-  return Buffer.concat(out);
+  return kept.done();
 }
