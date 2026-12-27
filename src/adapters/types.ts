@@ -12,7 +12,7 @@ export type GoogleTokens = {
   accessToken: string;
   refreshToken?: string;
   expiresAt: Date;
-  idToken?: { sub: string; email?: string };
+  idToken?: { sub: string; email?: string; emailVerified?: boolean };
   /** Space-separated scopes Google actually granted (the owner can untick one). */
   scope?: string;
 };
@@ -286,6 +286,8 @@ export interface BillingAdapter {
   createCheckout(input: { accountId: string; email: string; customerId?: string; plan: Plan; interval: BillingInterval; successUrl: string; cancelUrl: string; trialDays: number }): Promise<{ url: string }>;
   createPortal(input: { customerId: string; returnUrl: string }): Promise<{ url: string }>;
   cancelSubscription(subscriptionId: string): Promise<void>;
+  /** Move the end of a running trial. Fails if the subscription isn't in its trial any more. */
+  extendTrial(subscriptionId: string, trialEnd: Date): Promise<void>;
   /** The Stripe customer a charge belongs to (a dispute event only names the charge). Null if the charge has none. */
   customerForCharge(chargeId: string): Promise<string | null>;
   /** What a finished Checkout did, read straight from Stripe, for an owner who is back before the webhook. Null while it isn't complete. */

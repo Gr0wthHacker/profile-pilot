@@ -59,6 +59,14 @@ export class StripeBilling implements BillingAdapter {
     }
   }
 
+  async extendTrial(subscriptionId: string, trialEnd: Date) {
+    // Setting trial_end on a paying subscription would put it back in a trial, so look first.
+    const s = await this.stripe.subscriptions.retrieve(subscriptionId);
+    if (s.status !== "trialing") throw new Error(`the subscription is ${s.status} in Stripe, not in its trial`);
+    const at = Math.floor(trialEnd.getTime() / 1000);
+    await this.stripe.subscriptions.update(subscriptionId, { trial_end: at, proration_behavior: "none" }, { idempotencyKey: `extend_trial:${subscriptionId}:${at}` });
+  }
+
   async customerForCharge(chargeId: string): Promise<string | null> {
     const charge = await this.stripe.charges.retrieve(chargeId);
     const c = charge.customer;

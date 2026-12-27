@@ -54,6 +54,7 @@ export type JobPayloads = {
   "hours.check": { accountId: string; requestId: string; attempt: number };
   "hours.remind": { accountId: string; attempt: number };
   "profile.watch": { accountId: string; recheck?: boolean };
+  "ops.digest": { day: string; to: string };
 };
 
 export type JobType = keyof JobPayloads;

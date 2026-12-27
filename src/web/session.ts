@@ -11,7 +11,7 @@ const secure = (ctx: AppContext) => ctx.config.PUBLIC_BASE_URL.startsWith("https
  * Cookie names. On https they carry the __Host- prefix: the browser then refuses the cookie unless it is Secure,
  * for this exact host and for the whole site, so nothing on a sibling subdomain can plant one of ours.
  */
-export function cookieName(ctx: AppContext, kind: "session" | "form" | "oauth"): string {
+export function cookieName(ctx: AppContext, kind: "session" | "form" | "oauth" | "ops" | "ops_next"): string {
   return `${secure(ctx) ? "__Host-" : ""}pp_${kind}`;
 }
 

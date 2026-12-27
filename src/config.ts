@@ -99,6 +99,7 @@ const schema = z.object({
   WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(50).default(8), // jobs at once per worker; the last slot is kept for missed calls
   SHUTDOWN_GRACE_SECONDS: z.coerce.number().int().min(1).max(290).default(25), // the host kills us at 30 unless told otherwise
   SUPPORT_EMAIL: z.string().default("help@example.com"), // shown in HELP replies and on the terms page
+  OPERATOR_EMAILS: z.string().default(""), // comma separated Google emails allowed into /ops; empty turns the console off
   ALERT_WEBHOOK_URL: z.string().url().optional(), // Slack-style incoming webhook for failures that need a person
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).default(1), // load balancers in front of the app
   CLIENT_IP_HEADER: z.string().optional(), // a header the edge always sets itself, e.g. cf-connecting-ip on Render; wins over TRUST_PROXY_HOPS
@@ -124,6 +125,8 @@ export interface Config extends Omit<z.infer<typeof schema>, "GOOGLE_MODE" | "SM
   fromNumbers: string[];
   oldTokenKeys: string[];
   oldSessionSecrets: string[];
+  /** Lowercase. Empty: no operator console and no morning email. */
+  operatorEmails: string[];
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
@@ -145,6 +148,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     fromNumbers: list(parsed.TELNYX_FROM_NUMBERS),
     oldTokenKeys: list(parsed.TOKEN_ENCRYPTION_KEYS_OLD),
     oldSessionSecrets: list(parsed.SESSION_SECRETS_OLD),
+    operatorEmails: [...new Set(list(parsed.OPERATOR_EMAILS).map((s) => s.toLowerCase()))],
   };
   validateLive(config);
   return config;

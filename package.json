@@ -13,7 +13,8 @@
     "preview:site": "tsx scripts/preview-site.ts",
     "loadtest": "tsx scripts/loadtest.ts",
     "rotate-keys": "tsx scripts/rotate-keys.ts",
-    "eval:drafts": "tsx scripts/eval-drafts.ts"
+    "eval:drafts": "tsx scripts/eval-drafts.ts",
+    "ops": "tsx scripts/ops.ts"
   },
   "license": "UNLICENSED",
   "dependencies": {

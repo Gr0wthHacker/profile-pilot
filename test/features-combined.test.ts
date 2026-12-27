@@ -4,6 +4,7 @@ import { DAY, HOUR } from "../src/lib/time.js";
 import { enqueue } from "../src/queue/queue.js";
 import { completeMobileChange, requestMobileChange } from "../src/services/details.js";
 import { schedulerTick } from "../src/queue/worker.js";
+import { runAction } from "../src/services/operator.js";
 import { exportAccount } from "../src/services/export.js";
 import { queueProfileWatch } from "../src/services/profile-watch.js";
 import { requireAccount } from "../src/services/accounts.js";
@@ -218,5 +219,28 @@ describe("download my data", () => {
     expect(out.hoursChanges).toEqual([expect.objectContaining({ source: "owner", status: "posted", question: expect.stringContaining("Closed Thursday, Dec 24.") })]);
     expect(out.profileFromGoogle).toHaveLength(1);
     expect(out.reviewsFromGoogle).toHaveLength(0);
+  });
+});
+
+describe("an account the operator put on hold", () => {
+  it("gets no hours change, no review link, no profile check and no profile notice until it is off hold", async () => {
+    const { t, a } = await setup();
+    await ownerTexts(t, "closed Dec 24"); // asked before the hold
+    await runAction(t.ctx, a.id, "hold", { operator: "founder@example.com", reason: "testing" });
+    const before = textsTo(t).length;
+    const reads = t.mocks.google.profile.title;
+    t.mocks.google.profile.title = "Somebody Else";
+    for (const text of ["YES", "LINK", "closed Dec 26"]) expect(await ownerTexts(t, text)).toBe("not_active");
+    await pass(t, 2 * DAY, 2 * HOUR);
+    expect(did(t)).toEqual({ hours: 0, replies: 0, posts: 0 });
+    const told = textsTo(t).slice(before);
+    expect(told.length).toBeGreaterThan(0);
+    expect(told.every((m) => /isn't active right now|on hold/.test(m))).toBe(true);
+    expect((await t.ctx.db.query(`SELECT 1 FROM jobs WHERE type = 'profile.watch'`)).rowCount).toBe(0);
+    t.mocks.google.profile.title = reads;
+
+    await runAction(t.ctx, a.id, "unhold", { operator: "founder@example.com", reason: "testing" });
+    await ownerTexts(t, "LINK");
+    expect(textsTo(t).some((m) => m.startsWith("Your Google review link"))).toBe(true);
   });
 });

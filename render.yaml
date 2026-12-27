@@ -59,6 +59,7 @@ services:
       - { key: PUBLIC_BASE_URL, sync: false }
       - { key: SUPPORT_EMAIL, sync: false }
       - { key: ALERT_WEBHOOK_URL, sync: false }
+      - { key: OPERATOR_EMAILS, sync: false }
       - { key: GOOGLE_CLIENT_ID, sync: false }
       - { key: GOOGLE_CLIENT_SECRET, sync: false }
       - { key: GOOGLE_PUBSUB_TOPIC, sync: false }
@@ -103,6 +104,7 @@ services:
       - { key: PUBLIC_BASE_URL, fromService: { type: web, name: profile-pilot-web, envVarKey: PUBLIC_BASE_URL } }
       - { key: SUPPORT_EMAIL, fromService: { type: web, name: profile-pilot-web, envVarKey: SUPPORT_EMAIL } }
       - { key: ALERT_WEBHOOK_URL, fromService: { type: web, name: profile-pilot-web, envVarKey: ALERT_WEBHOOK_URL } }
+      - { key: OPERATOR_EMAILS, fromService: { type: web, name: profile-pilot-web, envVarKey: OPERATOR_EMAILS } }
       - { key: GOOGLE_CLIENT_ID, fromService: { type: web, name: profile-pilot-web, envVarKey: GOOGLE_CLIENT_ID } }
       - { key: GOOGLE_CLIENT_SECRET, fromService: { type: web, name: profile-pilot-web, envVarKey: GOOGLE_CLIENT_SECRET } }
       - { key: GOOGLE_PUBSUB_TOPIC, fromService: { type: web, name: profile-pilot-web, envVarKey: GOOGLE_PUBSUB_TOPIC } }

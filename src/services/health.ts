@@ -8,6 +8,7 @@ export const MAX_URGENT_LAG_S = 2 * 60;
 /** Workers check in every 30 seconds. */
 export const MAX_WORKER_SILENCE_S = 3 * 60;
 export const WORKER_CHECK_IN_MS = 30_000;
+export const WORKER_SILENT = "worker silent";
 
 export type WorkerHealth = { ok: boolean; queueLagSeconds: number; urgentLagSeconds: number; workerSeenSecondsAgo: number | null; waiting: number; problems: string[] };
 
@@ -31,7 +32,7 @@ export async function workerHealth(ctx: AppContext): Promise<WorkerHealth> {
   const seen = w.rows[0]?.seen;
   const workerSeenSecondsAgo = seen ? Math.max(0, Math.round((now.getTime() - new Date(seen).getTime()) / 1000)) : null;
   const problems: string[] = [];
-  if (workerSeenSecondsAgo === null || workerSeenSecondsAgo > MAX_WORKER_SILENCE_S) problems.push("worker silent");
+  if (workerSeenSecondsAgo === null || workerSeenSecondsAgo > MAX_WORKER_SILENCE_S) problems.push(WORKER_SILENT);
   if (queueLagSeconds > MAX_QUEUE_LAG_S) problems.push("queue far behind");
   if (urgentLagSeconds > MAX_URGENT_LAG_S) problems.push("missed-call alerts late");
   return { ok: problems.length === 0, queueLagSeconds, urgentLagSeconds, workerSeenSecondsAgo, waiting: Number(q.rows[0]?.waiting ?? 0), problems };
@@ -54,7 +55,10 @@ export async function watchWorker(ctx: AppContext): Promise<WorkerHealth | null>
     return null;
   }
   const detail = { queueLagSeconds: h.queueLagSeconds, urgentLagSeconds: h.urgentLagSeconds, workerSeenSecondsAgo: h.workerSeenSecondsAgo ?? "never", waiting: h.waiting };
-  for (const p of h.problems) await alertOnce(ctx, `watch:${p}`, 3600_000, { title: p === "worker silent" ? "the worker has stopped: no texts, replies or posts are going out" : p, detail });
+  for (const p of h.problems) {
+    const title = p === WORKER_SILENT ? "the worker has stopped: no texts, replies or posts are going out" : p;
+    await alertOnce(ctx, `watch:${p}`, 3600_000, { title, detail });
+  }
   return h;
 }
 

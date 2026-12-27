@@ -19,6 +19,7 @@ import { HOUR, nextSendableTime } from "../lib/time.js";
 import { queueDueSummaries, sendWeeklySummary } from "../services/summary.js";
 import { sendNewEmailLink } from "../services/details.js";
 import { sendSignupEmail } from "../services/signup.js";
+import { queueOperatorWork, sendDigest } from "../services/ops-digest.js";
 import { RetryAfterError } from "../lib/http.js";
 import { type Account, GoogleDisconnectedError, isServiceable } from "../services/accounts.js";
 import { claim, complete, enqueue, enqueueForAccounts, fail, HEARTBEAT_MS, heartbeat, type Job, type JobPayloads, type JobType, PermanentJobError, PRIORITY, release } from "./queue.js";
@@ -85,6 +86,7 @@ const handlers: { [T in JobType]: Handler<T> } = {
   "account.closed_email": (ctx, p) => sendClosedEmail(ctx, p.accountId),
   "billing.ended_notice": (ctx, p) => sendBillingEndedNotice(ctx, p),
   "billing.sync_customer": (ctx, p) => syncStripeCustomer(ctx, p.accountId),
+  "ops.digest": (ctx, p) => sendDigest(ctx, p.to, p.day),
 };
 
 /** Recurring work, run every few minutes: Monday summaries, expired drafts, daily per-account checks, the daily purge. */
@@ -99,6 +101,7 @@ export async function schedulerTick(ctx: AppContext): Promise<void> {
     ["daily checks", () => queueDailyAccountChecks(ctx, day)],
     ["profile checks", () => queueProfileWatch(ctx)],
     ["call forwarding checks", () => queueForwardingChecks(ctx)],
+    ["operator email", () => queueOperatorWork(ctx)],
   ];
   for (const [name, run] of steps) {
     try {

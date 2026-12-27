@@ -1,0 +1,499 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { GoogleTokens } from "../adapters/types.js";
+import { type AppContext, signedByUs } from "../context.js";
+import { hmac, randomToken } from "../lib/crypto.js";
+import { formatUsPhone } from "../lib/phone.js";
+import { localTime } from "../lib/time.js";
+import { type Account, businessName, getAccount } from "../services/accounts.js";
+import {
+  ACTION_NAMES,
+  ACTIONS,
+  type Action,
+  audit,
+  blockers,
+  failedJobs,
+  FIND_LIMIT,
+  findCustomers,
+  getJob,
+  headline,
+  isAction,
+  isState,
+  isUuid,
+  jobAccount,
+  jobLabel,
+  MAX_REASON,
+  MAX_TRIAL_EXTENSION_DAYS,
+  MIN_REASON,
+  needsYou,
+  type Outcome,
+  overview,
+  recentAudit,
+  retryJob,
+  retryProblem,
+  runAction,
+  scrub,
+  scrubError,
+  shortList,
+  type State,
+  STATES,
+  stateOf,
+  timeline,
+  unavailable,
+  when,
+} from "../services/operator.js";
+import { WORKER_SILENT, workerHealth } from "../services/health.js";
+import { pendingMobileLabel } from "../services/details.js";
+import { emailIsDead } from "../services/delivery.js";
+import { hitRateLimit } from "../services/ratelimit.js";
+import { cookieName, fields, startOAuthBinding } from "./session.js";
+import { esc, type Html, html } from "./views.js";
+
+/**
+ * The private console at /ops, for the person running Profile Pilot. Sign-in is Google, limited to
+ * OPERATOR_EMAILS; with that unset none of these routes exist. Its session has nothing to do with a
+ * customer's: another cookie, another signing purpose, 12 hours, and never sent from another site.
+ */
+
+export const OPS_SESSION_MS = 12 * 3600_000;
+/** The scheduler ticks every 5 minutes. Quiet for this long means it is stuck behind other work. */
+const TICK_LATE_MS = 15 * 60_000;
+
+type Body = ReturnType<typeof fields>;
+type Operator = { email: string; issued: number };
+
+// ---------- Session ----------
+
+const secure = (ctx: AppContext) => ctx.config.PUBLIC_BASE_URL.startsWith("https://");
+const cookieOptions = (ctx: AppContext, sameSite: "strict" | "lax" = "strict") => ({ path: "/", httpOnly: true, sameSite, secure: secure(ctx) }) as const; // the __Host- prefix needs exactly this path
+
+/** email.issued.signature. The email is checked against OPERATOR_EMAILS on every request, so taking someone off the list signs them out. */
+function setOperatorSession(ctx: AppContext, reply: FastifyReply, email: string): void {
+  const value = `${Buffer.from(email).toString("base64url")}.${ctx.clock.now().getTime()}`;
+  reply.setCookie(cookieName(ctx, "ops"), `${value}.${hmac(ctx.sessionSecret, `ops_session:${value}`)}`, { ...cookieOptions(ctx), maxAge: OPS_SESSION_MS / 1000 });
+}
+
+async function readOperator(ctx: AppContext, req: FastifyRequest): Promise<Operator | null> {
+  const [who, at, sig, extra] = (req.cookies[cookieName(ctx, "ops")] ?? "").split(".");
+  if (!who || !at || !sig || extra !== undefined || !/^\d+$/.test(at)) return null;
+  if (!signedByUs(ctx, `ops_session:${who}.${at}`, sig)) return null;
+  const email = Buffer.from(who, "base64url").toString("utf8");
+  const issued = Number(at);
+  const now = ctx.clock.now().getTime();
+  if (issued > now || now - issued >= OPS_SESSION_MS || !ctx.config.operatorEmails.includes(email)) return null;
+  // Signing out ends every session made before it, on every device.
+  const out = await ctx.db.query(`SELECT 1 FROM operator_audit WHERE action = 'signed_out' AND operator = $1 AND at >= $2 LIMIT 1`, [email, new Date(issued)]);
+  return out.rowCount ? null : { email, issued };
+}
+
+const csrfText = (op: Operator): string => `ops_csrf:${op.email}:${op.issued}`;
+const csrfFor = (ctx: AppContext, op: Operator): string => hmac(ctx.sessionSecret, csrfText(op));
+
+/** Pages a sign-in may return to. Anything else goes to the overview, so the cookie can't send anyone off the site. */
+const NEXT = /^\/ops\/(?:jobs|audit|customers(?:\/[0-9a-f-]{36})?)$/;
+
+/**
+ * The end of an operator's Google sign-in, called by the shared /auth/google/callback once the state and the
+ * browser have been checked. The tokens are dropped: only who signed in matters.
+ */
+export async function finishOperatorSignIn(ctx: AppContext, req: FastifyRequest, reply: FastifyReply, id: GoogleTokens["idToken"]): Promise<FastifyReply> {
+  privateHeaders(reply);
+  const email = id?.email?.toLowerCase();
+  if (!email || id?.emailVerified !== true || !ctx.config.operatorEmails.includes(email)) {
+    ctx.log.warn("operator sign-in refused", { verified: id?.emailVerified === true });
+    return send(reply, opsPage("Not allowed", html`<h1>Not allowed</h1><div class="card"><p class="error" role="alert">That Google account can't open this page.</p></div>`), 403);
+  }
+  const next = req.cookies[cookieName(ctx, "ops_next")] ?? "";
+  reply.clearCookie(cookieName(ctx, "ops_next"), cookieOptions(ctx, "lax"));
+  setOperatorSession(ctx, reply, email);
+  await audit(ctx, { operator: email, action: "signed_in" });
+  // Not a redirect: this request came from Google's site, and a browser leaves a SameSite=Strict cookie out of
+  // every redirect that follows from one. A page that moves on by itself starts a request of our own.
+  return send(reply, onwardPage(NEXT.test(next) ? next : "/ops"));
+}
+
+function onwardPage(to: string): string {
+  return opsPage("Opening", html`<p>Opening the console. <a href="${to}">Continue</a></p>`, { refresh: to });
+}
+
+// ---------- Page shell ----------
+
+const CSS = `
+:root{--bg:#f6f7f8;--card:#fff;--text:#1a1c1e;--muted:#62676d;--line:#dfe3e6;--accent:#1d5fa8;--accent-text:#fff;--warn:#a3380f}
+@media (prefers-color-scheme:dark){:root{--bg:#131415;--card:#1d1f21;--text:#eceded;--muted:#a2a8ad;--line:#34383b;--accent:#7db3ec;--accent-text:#0c1a29;--warn:#f2a27c}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;overflow-wrap:anywhere}
+main,nav{max-width:860px;margin:0 auto;padding:0 16px}main{padding-bottom:48px}nav{display:flex;flex-wrap:wrap;gap:4px 18px;padding-top:14px;align-items:center}nav form{margin-left:auto}
+h1{font-size:1.5rem;margin:.7em 0 .3em}h2{font-size:1.1rem;margin:1.5em 0 .4em}p{margin:.5em 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:12px 0}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}.tiles .card{margin:0}.big{font-size:1.45rem;font-weight:650;line-height:1.2}
+.muted{color:var(--muted);font-size:.92rem}.error,.warn{color:var(--warn);font-weight:600}
+ul{list-style:none;padding:0;margin:0}li{border-top:1px solid var(--line);padding:9px 0}li:first-child{border-top:0}li.row{display:flex;justify-content:space-between;gap:12px}
+.body{white-space:pre-wrap;margin:2px 0}
+label{display:block;font-weight:600;margin:12px 0 4px}input{width:100%;padding:11px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font-size:16px}
+button,.btn{display:inline-block;background:var(--accent);color:var(--accent-text);border:0;border-radius:8px;padding:10px 16px;font-size:16px;font-weight:600;text-decoration:none;cursor:pointer;margin-top:12px}
+.quiet{background:transparent;color:var(--text);border:1px solid var(--line)}nav button{margin:0;padding:5px 10px;font-size:.9rem}a{color:var(--accent)}a.btn{color:var(--accent-text)}a.quiet{color:var(--text)}
+.actions{display:flex;flex-wrap:wrap;gap:0 10px}.banner{border-left:4px solid var(--warn)}:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+`;
+
+function opsPage(title: string, body: Html, opts: { nav?: Html; refresh?: string } = {}): string {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow">${
+    opts.refresh ? `<meta http-equiv="refresh" content="0;url=${esc(opts.refresh)}">` : ""
+  }<title>${esc(title)} · Operator</title><style>${CSS}</style></head><body>${opts.nav?.value ?? ""}<main>${body.value}</main></body></html>`;
+}
+
+function privateHeaders(reply: FastifyReply): void {
+  reply.header("x-robots-tag", "noindex, nofollow, noarchive");
+  reply.header("cache-control", "no-store");
+}
+
+const send = (reply: FastifyReply, body: string, code = 200) => reply.code(code).type("text/html; charset=utf-8").send(body);
+
+const usd = (n: number): string => `$${n.toFixed(2)}`;
+const s = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
+
+function howLong(seconds: number): string {
+  if (seconds < 90) return s(Math.max(0, Math.round(seconds)), "second");
+  if (seconds < 5400) return s(Math.round(seconds / 60), "minute");
+  if (seconds < 2 * 86400) return s(Math.round(seconds / 3600), "hour");
+  return s(Math.round(seconds / 86400), "day");
+}
+
+function minutes(m: { average: number | null; typical: number | null; n: number }): string {
+  if (!m.n || m.average === null) return "no data";
+  const f = (v: number) => (v < 10 ? v.toFixed(1) : String(Math.round(v)));
+  return `${f(m.average)} min average, ${f(m.typical ?? m.average)} typical`;
+}
+
+// ---------- Routes ----------
+
+/** What each action does and doesn't do, shown before it is confirmed. */
+function consequences(ctx: AppContext, a: Account, action: Action): Html {
+  switch (action) {
+    case "resend-setup":
+      return html`<p>Texts them the same "Reply YES" message they got at setup. It counts toward their three a day.</p>`;
+    case "sign-in-email":
+      return html`<p>Emails ${a.email} a link that signs them in. It works once, for one hour.</p>`;
+    case "clear-dispute":
+      return html`<p>Drafts and posts start again. The dispute itself isn't touched: check in Stripe that it is over first. They aren't texted about this.</p>`;
+    case "extend-trial":
+      return html`<p>The trial ends ${when(a.trial_ends_at)} now. Stripe charges the card on the new date instead. The usual trial ending text goes two days before it.</p>`;
+    case "hold":
+      return html`<p>Nothing more is drafted or posted, and missed calls aren't taken. Stripe keeps charging them. They aren't texted about this, but a text they send gets a reply that the account is on hold.</p>`;
+    case "unhold":
+      return html`<p>Drafts and posts start again, and reviews from the last two weeks are picked up.</p>`;
+    case "close":
+      return html`<p class="error">This can't be undone.</p><p>It cancels their Stripe subscription, removes our access to their Google profile and deletes their photos, texts and drafts, all within minutes. What is already on Google stays. Refunds are made in Stripe, before or after.</p>`;
+  }
+}
+
+export function registerOperator(app: FastifyInstance, ctx: AppContext): void {
+  if (!ctx.config.operatorEmails.length) return; // no such pages
+
+  // Its own scope, so these headers apply to the console and nothing else.
+  void app.register(async (ops) => {
+    ops.addHook("onSend", async (_req, reply) => {
+      privateHeaders(reply);
+      // Stricter than the rest of the site: the console has no scripts at all, so nothing a customer typed can run.
+      reply.header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+    });
+
+    /** The signed-in operator, or null after answering the request. */
+    async function operator(req: FastifyRequest, reply: FastifyReply): Promise<Operator | null> {
+      const op = await readOperator(ctx, req);
+      if (op) return op;
+      const path = req.url.split("?")[0]!;
+      // Opened from an email or a chat: the browser held the Strict cookie back. Ask again from our own page, once.
+      if (req.method === "GET" && req.headers["sec-fetch-site"] === "cross-site") {
+        void send(reply, onwardPage(NEXT.test(path) ? path : "/ops"));
+        return null;
+      }
+      const next = req.method === "GET" && NEXT.test(path) ? `?next=${encodeURIComponent(path)}` : "";
+      void send(reply, opsPage("Sign in", html`<h1>Operator console</h1><div class="card"><p>Sign in with the Google account you run Profile Pilot from.</p><a class="btn" href="/ops/login${next}">Sign in with Google</a></div>`), 401);
+      return null;
+    }
+
+    /** For a POST: the operator, with a token from a page of this very session. */
+    async function operatorPost(req: FastifyRequest, reply: FastifyReply): Promise<Operator | null> {
+      const op = await operator(req, reply);
+      if (!op) return null;
+      const token = fields(req.body).csrf;
+      if (token !== undefined && signedByUs(ctx, csrfText(op), token)) return op;
+      void send(reply, show(op, "Try again", html`<h1>Try again</h1><div class="card"><p class="error" role="alert">That page had expired, so nothing was done. Open it again.</p></div>`), 403);
+      return null;
+    }
+
+    const show = (op: Operator, title: string, body: Html): string =>
+      opsPage(title, body, {
+        nav: html`<nav><a href="/ops">Overview</a><a href="/ops/customers">Customers</a><a href="/ops/jobs">Failed jobs</a><a href="/ops/audit">Log</a><form method="post" action="/ops/logout"><input type="hidden" name="csrf" value="${csrfFor(ctx, op)}"><button class="quiet" type="submit">Sign out</button></form></nav>`,
+      });
+    const missing = (op: Operator, reply: FastifyReply, what: string) => send(reply, show(op, "Not found", html`<h1>Not found</h1><div class="card"><p>${what}</p></div>`), 404);
+
+    ops.get("/ops/login", async (req, reply) => {
+      if (await hitRateLimit(ctx, `ops_login:ip:${req.ip}`, 20, 3600_000)) return send(reply, opsPage("Try later", html`<h1>Too many sign-in attempts</h1><p>Try again in an hour.</p>`), 429);
+      const next = fields(req.query).next ?? "";
+      if (NEXT.test(next)) reply.setCookie(cookieName(ctx, "ops_next"), next, { ...cookieOptions(ctx, "lax"), maxAge: 600 });
+      const state = randomToken();
+      const browserHash = startOAuthBinding(ctx, reply);
+      await ctx.db.query(`INSERT INTO oauth_states (state, purpose, created_at, browser_hash) VALUES ($1, 'operator', $2, $3)`, [state, ctx.clock.now(), browserHash]);
+      return reply.redirect(ctx.adapters.google.authUrl({ state, redirectUri: `${ctx.config.PUBLIC_BASE_URL}/auth/google/callback`, purpose: "login" }));
+    });
+
+    ops.post("/ops/logout", async (req, reply) => {
+      const op = await operatorPost(req, reply);
+      if (!op) return reply;
+      await audit(ctx, { operator: op.email, action: "signed_out" });
+      reply.clearCookie(cookieName(ctx, "ops"), cookieOptions(ctx));
+      return send(reply, opsPage("Signed out", html`<h1>Signed out</h1><div class="card"><p>You're signed out on every device.</p><a class="btn" href="/ops/login">Sign in again</a></div>`));
+    });
+
+    ops.get("/ops", async (req, reply) => {
+      const op = await operator(req, reply);
+      if (!op) return reply;
+      const o = await overview(ctx);
+      const todo = shortList(await needsYou(ctx));
+      const health = await workerHealth(ctx);
+      const down = health.problems.includes(WORKER_SILENT);
+      const late = !o.lastTick || o.at.getTime() - o.lastTick.getTime() > TICK_LATE_MS;
+      const failed = o.failedJobs7d.reduce((t, j) => t + j.n, 0);
+      const count = (state: State) => o.states.find((x) => x.state === state)?.n ?? 0;
+      return send(
+        reply,
+        show(
+          op,
+          "Overview",
+          html`<h1>Overview</h1><p class="muted">${when(o.at)} Eastern</p>
+${down ? html`<div class="card banner"><p class="error">The worker looks down.</p><p>It last checked in ${health.workerSeenSecondsAgo === null ? "never" : `${howLong(health.workerSeenSecondsAgo)} ago`}. Until it runs again, nothing is texted or posted. Check the worker service at the host.</p></div>` : ""}
+${!down && (late || health.problems.length) ? html`<div class="card banner"><p class="error">The worker is running but behind.</p><p>${health.problems.includes("missed-call alerts late") ? "Missed-call texts are going out late. " : ""}The scheduler last finished ${when(o.lastTick)}. See the jobs waiting below.</p></div>` : ""}
+<h2>Needs you</h2><div class="card">${
+            todo.length ? html`<ul>${todo.map((t) => html`<li>${t.accountId ? html`<a href="/ops/customers/${t.accountId}">${scrub(t.text)}</a>` : t.kind === "job" ? html`<a href="/ops/jobs">${scrub(t.text)}</a>` : scrub(t.text)}</li>`)}</ul>` : html`<p>Nothing. All clear.</p>`
+          }</div>
+<h2>Money</h2><div class="tiles">
+<div class="card"><div class="big">${usd(o.mrr)}</div><div class="muted">a month, from ${s(count("active"), "paying customer")}</div></div>
+<div class="card"><div class="big">${usd(o.mrrOverdue)}</div><div class="muted">a month overdue</div></div>
+<div class="card"><div class="big">${usd(o.mrrInTrial)}</div><div class="muted">a month more if every trial pays</div></div>
+<div class="card"><div class="big">${o.trials90d.ended ? `${Math.round((100 * o.trials90d.paid) / o.trials90d.ended)}%` : "none yet"}</div><div class="muted">trials that paid (${o.trials90d.paid} of ${o.trials90d.ended} ended in 90 days)</div></div>
+<div class="card"><div class="big">${o.newCustomers30d} / ${o.lostCustomers30d}</div><div class="muted">new / lost in 30 days</div></div>
+<div class="card"><div class="big">${usd(o.spend30d.perCustomer)}</div><div class="muted">estimated cost per customer in 30 days (${usd(o.spend30d.total)} in all, before card fees and hosting)</div></div>
+</div>
+<h2>Customers</h2><div class="card"><ul>${o.states
+            .filter((x) => x.n || (x.state !== "other" && x.state !== "closed"))
+            .map((x) => html`<li class="row"><a href="/ops/customers?state=${x.state}">${STATES[x.state]}</a><span>${x.n}${x.state.startsWith("setup") && x.overADay ? html` <span class="warn">(${x.overADay} for over a day)</span>` : ""}</span></li>`)}
+<li class="row"><span>Closed this month</span><span>${o.closedThisMonth}</span></li>
+<li class="row"><span>Google disconnected</span><span>${o.googleDisconnected}</span></li></ul></div>
+<h2>Trials ending in 7 days</h2><div class="card">${
+            o.trialsEnding.length ? html`<ul>${o.trialsEnding.map((t) => html`<li class="row"><a href="/ops/customers/${t.id}">${t.name}</a><span>${when(t.trialEndsAt)}${t.setupDone ? "" : html` <span class="warn">setup not finished</span>`}</span></li>`)}</ul>` : html`<p>None.</p>`
+          }</div>
+<h2>Running</h2><div class="card"><ul>
+<li class="row"><span>Texts today</span><span>${o.textsToday.sent} sent, ${o.textsToday.failed} not delivered</span></li>
+<li class="row"><span>Jobs waiting</span><span>${o.queue.due} due${o.queue.due ? `, the oldest for ${howLong(o.queue.oldestDueSeconds)}` : ""}, ${o.queue.later} for later</span></li>
+<li class="row"><a href="/ops/jobs">Failed jobs in 7 days</a><span>${failed}</span></li>
+<li class="row"><span>Worker last checked in</span><span>${health.workerSeenSecondsAgo === null ? "never" : `${howLong(health.workerSeenSecondsAgo)} ago`}</span></li>
+<li class="row"><span>Scheduler last ran</span><span>${when(o.lastTick)}</span></li>
+<li class="row"><span>Review drafts waiting</span><span>${o.drafts.waitingOnOwner} on owners, ${o.drafts.inLine} in line</span></li>
+<li class="row"><span>Review heard of to draft texted</span><span>${minutes(o.minutesToText)}</span></li>
+<li class="row"><span>Review heard of to reply posted</span><span>${minutes(o.minutesToPost)}</span></li></ul>
+<p class="muted">Times are for the last 30 days and include nights, when drafts wait until 8 AM the owner's time.</p></div>
+${o.spend30d.highest.length ? html`<h2>Costing the most in 30 days</h2><div class="card"><ul>${o.spend30d.highest.map((h) => html`<li class="row"><a href="/ops/customers/${h.id}">${h.name}</a><span>${usd(h.dollars)}</span></li>`)}</ul></div>` : ""}`,
+        ),
+      );
+    });
+
+    ops.get("/ops/customers", async (req, reply) => {
+      const op = await operator(req, reply);
+      if (!op) return reply;
+      const query = fields(req.query);
+      const q = (query.q ?? "").trim();
+      const state = isState(query.state ?? "") ? (query.state as State) : undefined;
+      const found = await findCustomers(ctx, q, state);
+      // The list shows names and numbers too. What was typed is itself about a person, so only the count is kept.
+      await audit(ctx, { operator: op.email, action: "searched", detail: `${s(found.length, "result")}${state ? `, ${STATES[state]}` : ""}` });
+      return send(
+        reply,
+        show(
+          op,
+          "Customers",
+          html`<h1>${state ? STATES[state] : "Customers"}</h1>
+<form class="card" method="get" action="/ops/customers"><label for="q">Name, business, mobile or email</label><input id="q" name="q" type="search" value="${q}" maxlength="100" autocomplete="off"><button type="submit">Find</button></form>
+<div class="card">${
+            found.length
+              ? html`<ul>${found.map((f) => html`<li><a href="/ops/customers/${f.id}"><strong>${f.name}</strong></a> <span class="muted">${STATES[f.state]}</span><br><span class="muted">${f.owner_name}, ${formatUsPhone(f.mobile)}, ${f.email}</span></li>`)}</ul>${found.length === FIND_LIMIT ? html`<p class="muted">The newest ${FIND_LIMIT}. Search to narrow it down.</p>` : ""}`
+              : html`<p>No one found.</p>`
+          }</div>`,
+        ),
+      );
+    });
+
+    ops.get("/ops/customers/:id", async (req, reply) => {
+      const op = await operator(req, reply);
+      if (!op) return reply;
+      const id = (req.params as { id: string }).id;
+      const a = isUuid(id) ? await getAccount(ctx, id) : null;
+      if (!a) return missing(op, reply, "There is no customer with that id. Sign-ups without a card are deleted after a week.");
+      await audit(ctx, { operator: op.email, action: "viewed", accountId: a.id });
+      return send(reply, show(op, businessName(a), await customerPage(ctx, a, fields(req.query).before ?? "")));
+    });
+
+    // ---------- Actions: a page that says what will happen and asks why, then the action ----------
+
+    const reasonField = (value = "") => html`<label for="reason">Why (kept in the log)</label><input id="reason" name="reason" type="text" required minlength="${MIN_REASON}" maxlength="${MAX_REASON}" value="${value}" autocomplete="off">`;
+
+    function confirmPage(op: Operator, a: Account, action: Action, error?: string, values: Body = {}): string {
+      const why = unavailable(ctx, a, action);
+      const name = ACTION_NAMES[action]!;
+      const back = `/ops/customers/${a.id}`;
+      if (why) return show(op, name, html`<h1>${name}</h1><div class="card"><p>${businessName(a)}</p><p class="error" role="alert">${error ?? why}</p>${error && error !== why ? html`<p>${why}</p>` : ""}<a class="btn quiet" href="${back}">Back</a></div>`);
+      return show(
+        op,
+        name,
+        html`<h1>${name}</h1><form class="card" method="post" action="${back}/${action}"><input type="hidden" name="csrf" value="${csrfFor(ctx, op)}">
+<p><strong>${businessName(a)}</strong></p>${consequences(ctx, a, action)}
+${error ? html`<p class="error" role="alert">${error}</p>` : ""}
+${action === "extend-trial" ? html`<input type="hidden" name="from" value="${a.trial_ends_at!.toISOString()}"><label for="days">Days to add (1 to ${MAX_TRIAL_EXTENSION_DAYS})</label><input id="days" name="days" type="number" inputmode="numeric" min="1" max="${MAX_TRIAL_EXTENSION_DAYS}" required value="${values.days ?? "7"}">` : ""}
+${reasonField(values.reason)}
+${action === "close" ? html`<label for="word">Type CLOSE to confirm</label><input id="word" name="word" type="text" required autocomplete="off" autocapitalize="characters">` : ""}
+<div class="actions"><button type="submit">${name}</button><a class="btn quiet" href="${back}">Don't</a></div></form>`,
+      );
+    }
+
+    async function target(req: FastifyRequest): Promise<{ a: Account; action: Action } | null> {
+      const { id, action } = req.params as { id: string; action: string };
+      const a = isUuid(id) && isAction(action) ? await getAccount(ctx, id) : null;
+      return a ? { a, action: action as Action } : null;
+    }
+
+    const resultPage = (op: Operator, title: string, r: Outcome, back: string) =>
+      show(op, title, html`<h1>${title}</h1><div class="card"><p ${r.ok ? html`role="status"` : html`class="error" role="alert"`}>${r.message}</p><a class="btn" href="${back}">Back</a></div>`);
+
+    ops.get("/ops/customers/:id/:action", async (req, reply) => {
+      const op = await operator(req, reply);
+      if (!op) return reply;
+      const t = await target(req);
+      return t ? send(reply, confirmPage(op, t.a, t.action)) : missing(op, reply, "There is no such customer or action.");
+    });
+
+    ops.post("/ops/customers/:id/:action", async (req, reply) => {
+      const op = await operatorPost(req, reply);
+      if (!op) return reply;
+      const t = await target(req);
+      if (!t) return missing(op, reply, "There is no such customer or action.");
+      const b = fields(req.body);
+      if (t.action === "close" && b.word?.trim().toUpperCase() !== "CLOSE") return send(reply, confirmPage(op, t.a, t.action, "Type CLOSE to confirm.", b), 400);
+      const r = await runAction(ctx, t.a.id, t.action, { operator: op.email, reason: b.reason ?? "", days: /^\d{1,3}$/.test(b.days ?? "") ? Number(b.days) : undefined, from: b.from });
+      if (r.ok) return send(reply, resultPage(op, ACTION_NAMES[t.action]!, r, `/ops/customers/${t.a.id}`));
+      return send(reply, confirmPage(op, (await getAccount(ctx, t.a.id)) ?? t.a, t.action, r.message, b), 400);
+    });
+
+    // ---------- Failed jobs ----------
+
+    ops.get("/ops/jobs", async (req, reply) => {
+      const op = await operator(req, reply);
+      if (!op) return reply;
+      const rows = [];
+      for (const job of await failedJobs(ctx)) {
+        const a = await jobAccount(ctx, job);
+        rows.push({ job, a, problem: await retryProblem(ctx, job, a) });
+      }
+      return send(
+        reply,
+        show(
+          op,
+          "Failed jobs",
+          html`<h1>Failed jobs</h1><p class="muted">The last 7 days, newest first. Each one was tried several times before it gave up.</p><div class="card">${
+            rows.length
+              ? html`<ul>${rows.map(
+                  ({ job, a, problem }) =>
+                    html`<li><strong>${jobLabel(job.type)}</strong>${a ? html` for <a href="/ops/customers/${a.id}">${businessName(a)}</a>` : ""}<br><span class="muted">Gave up ${when(job.finished_at)} after ${s(job.attempts, "try", "tries")}. ${job.id}</span>
+<div class="body">${scrubError(job.last_error)}</div>${problem ? html`<p class="muted">No need to retry. ${problem}</p>` : html`<a class="btn quiet" href="/ops/jobs/${job.id}/retry">Retry</a>`}</li>`,
+                )}</ul>`
+              : html`<p>None. All clear.</p>`
+          }</div>`,
+        ),
+      );
+    });
+
+    async function retryPage(op: Operator, id: string, error?: string, values: Body = {}): Promise<string | null> {
+      const job = await getJob(ctx, id);
+      if (!job) return null;
+      const a = await jobAccount(ctx, job);
+      const problem = await retryProblem(ctx, job, a);
+      return show(
+        op,
+        "Retry",
+        html`<h1>Retry</h1><div class="card"><p><strong>${jobLabel(job.type)}</strong>${a ? html` for ${businessName(a)}` : ""}</p><div class="body muted">${scrubError(job.last_error)}</div>
+${error ? html`<p class="error" role="alert">${error}</p>` : ""}
+${problem ? html`<p>${problem}</p>` : html`<form method="post" action="/ops/jobs/${job.id}/retry"><input type="hidden" name="csrf" value="${csrfFor(ctx, op)}"><p>Runs it again from the start, as many times as it was allowed the first time. If the cause isn't fixed it fails the same way.</p>${reasonField(values.reason)}<button type="submit">Retry</button></form>`}
+<a class="btn quiet" href="/ops/jobs">Back</a></div>`,
+      );
+    }
+
+    ops.get("/ops/jobs/:id/retry", async (req, reply) => {
+      const op = await operator(req, reply);
+      if (!op) return reply;
+      const page = await retryPage(op, (req.params as { id: string }).id);
+      return page ? send(reply, page) : missing(op, reply, "There is no job with that id.");
+    });
+
+    ops.post("/ops/jobs/:id/retry", async (req, reply) => {
+      const op = await operatorPost(req, reply);
+      if (!op) return reply;
+      const id = (req.params as { id: string }).id;
+      const b = fields(req.body);
+      const r = await retryJob(ctx, id, { operator: op.email, reason: b.reason ?? "" });
+      if (r.ok) return send(reply, resultPage(op, "Retry", r, "/ops/jobs"));
+      const page = await retryPage(op, id, r.message, b);
+      return page ? send(reply, page, 400) : missing(op, reply, "There is no job with that id.");
+    });
+
+    ops.get("/ops/audit", async (req, reply) => {
+      const op = await operator(req, reply);
+      if (!op) return reply;
+      const rows = await recentAudit(ctx);
+      return send(
+        reply,
+        show(
+          op,
+          "Log",
+          html`<h1>Log</h1><p class="muted">Who looked at or changed what. The last ${rows.length}.</p><div class="card"><ul>${rows.map(
+            (r) =>
+              html`<li><strong>${ACTION_NAMES[r.action] ?? r.action}</strong>${r.account_id ? html`: ${r.business ? html`<a href="/ops/customers/${r.account_id}">${r.business}</a>` : "a deleted sign-up"}` : ""}<br><span class="muted">${when(r.at)}, ${r.operator}${r.detail ? `, ${scrub(r.detail)}` : ""}${r.result === "done" ? "" : `, ${scrub(r.result)}`}</span>${r.reason ? html`<div class="body">${scrub(r.reason)}</div>` : ""}</li>`,
+          )}</ul></div>`,
+        ),
+      );
+    });
+  });
+}
+
+async function customerPage(ctx: AppContext, a: Account, beforeRaw: string): Promise<Html> {
+  const now = ctx.clock.now();
+  const before = /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(beforeRaw) && !Number.isNaN(Date.parse(beforeRaw)) ? new Date(beforeRaw) : undefined;
+  const state = (await stateOf(ctx, a.id)) ?? "other";
+  const { items, more } = await timeline(ctx, a, before);
+  const problems = blockers(a, now);
+  const usable = ACTIONS.filter((x) => !unavailable(ctx, a, x));
+  const row = (k: string, v: unknown) => html`<li class="row"><span class="muted">${k}</span><span>${v}</span></li>`;
+  const deleted = a.status === "deleted";
+  const pending = pendingMobileLabel(ctx, a);
+  return html`<h1>${businessName(a)}</h1><p class="muted">${STATES[state]}</p>
+<div class="card${problems.length ? " banner" : ""}"><p><strong>${headline(a, state, now)}</strong></p>${problems.map((p) => html`<p>${p}</p>`)}</div>
+${usable.length ? html`<h2>Actions</h2><div class="actions">${usable.map((x) => html`<a class="btn quiet" href="/ops/customers/${a.id}/${x}">${ACTION_NAMES[x]}</a>`)}</div>` : ""}
+${!deleted && unavailable(ctx, a, "resend-setup") && a.status === "pending" ? html`<p class="muted">Setup text: ${unavailable(ctx, a, "resend-setup")}</p>` : ""}
+<h2>Details</h2><div class="card"><ul>
+${row("Owner", a.owner_name)}
+${row("Mobile", `${formatUsPhone(a.mobile)}${pending ? `, moving to ${pending} once that phone answers YES` : ""}`)}
+${row("Email", `${a.email}${emailIsDead(a) ? ". Not working: our emails to it come back" : ""}${a.pending_email ? `, changing to ${a.pending_email} once they open the link` : ""}`)}
+${row("Their time now", `${localTime(now, a.timezone)} (${a.timezone})`)}
+${row("Signed up", when(a.created_at))}
+${row("Plan", `${a.plan === "calls" ? "Pilot + Calls" : "Pilot"}, ${a.billing_interval === "year" ? "yearly" : "monthly"}`)}
+${row("Billing", `${a.billing_status.replace(/_/g, " ")}${a.trial_ends_at && a.trial_ends_at > now && a.billing_status === "trialing" ? `, trial ends ${when(a.trial_ends_at)}` : ""}${a.subscription_ends_at ? `, ends ${when(a.subscription_ends_at)}` : ""}${a.payment_action_url && a.billing_status === "past_due" ? ", waiting for them to confirm the payment with their bank" : ""}`)}
+${a.stripe_customer_id && /^cus_\w+$/.test(a.stripe_customer_id) ? row("Stripe", html`<a href="https://dashboard.stripe.com/customers/${a.stripe_customer_id}" rel="noopener noreferrer">Open in Stripe</a>`) : ""}
+${row("Google", a.google_refresh_token_enc ? `Connected${a.google_email ? ` as ${a.google_email}` : ""}` : "Not connected")}
+${row("Texts", a.sms_opted_out_at ? `Opted out ${when(a.sms_opted_out_at)}` : a.sms_opt_in_at ? `On since ${when(a.sms_opt_in_at)}` : "Hasn't answered YES")}
+${row("Holiday questions", a.holiday_prompts_off_at ? "Off" : "On")}
+${row("Automatic replies", a.auto_reply_at ? "On" : "Off")}
+${a.plan === "calls" ? row("Call line", a.voice_number ? `${formatUsPhone(a.voice_number)}, ${a.forwarding_verified_at ? "forwarding works" : "forwarding not seen working"}` : "None yet") : ""}
+</ul></div>
+<h2>What happened</h2>${before ? html`<p class="muted">Before ${when(before)}. <a href="/ops/customers/${a.id}">Newest</a></p>` : ""}<div class="card">${
+    items.length
+      ? html`<ul>${items.map((i) => html`<li><span class="muted">${when(i.at)}</span> <strong>${i.what}</strong>${i.body ? html`<div class="body">${i.body}</div>` : ""}${i.note ? html`<div class="muted">${i.note}</div>` : ""}${i.link ? html`<a href="${i.link}" rel="noopener noreferrer">View on Google</a>` : ""}</li>`)}</ul>`
+      : html`<p>Nothing.</p>`
+  }${more ? html`<a class="btn quiet" href="/ops/customers/${a.id}?before=${more.toISOString()}">Older</a>` : ""}</div>`;
+}

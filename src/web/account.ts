@@ -36,6 +36,7 @@ export function registerAccountPages(app: FastifyInstance, ctx: AppContext, send
       html`<h1>Account settings</h1>
 <p><a href="/history">Back to your history</a></p>
 ${done && DONE[done] ? html`<div class="banner ok" role="status">${DONE[done]}</div>` : ""}
+${a.operator_hold_at ? html`<div class="banner" role="status"><strong>Your account is on hold.</strong> Review replies and posts are paused for now. Questions: <a href="mailto:${ctx.config.SUPPORT_EMAIL}">${ctx.config.SUPPORT_EMAIL}</a></div>` : ""}
 <h2 id="mobile">Mobile number</h2>
 <form class="card" method="post" action="/account/mobile">${csrf}${err("mobile")}
 <p>We text <strong>${formatUsPhone(a.mobile)}</strong>. Whoever has this phone can approve posts and close the account.</p>

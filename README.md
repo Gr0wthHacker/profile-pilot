@@ -21,7 +21,7 @@ Profile Pilot looks after a local business's Google Business Profile by text. Th
 - **Stripe trial and billing** (14 days, then $24 a month or $240 a year; Checkout and the customer portal). One trial per mobile, email, Google account and profile; someone who has had theirs is told the card is charged today. An abandoned checkout gets one reminder email.
 - **A subscription that lapses** (Stripe gave up on the card, or the trial ended with none) puts work on hold and keeps the account for `BILLING_GRACE_DAYS` (14): one notice at once, one 3 days before the end, and a Restart button on the history page (charged that day, no second trial). Then the account closes. Cancelling on purpose, in Stripe's portal or on our site, still closes it straight away. Either way a closing is confirmed by email.
 - **Quiet hours.** Between 9 p.m. and 8 a.m. the owner's time only missed calls, keyword answers and replies to an owner who texted in the last hour go out. Everything else waits for the morning (`AT_NIGHT` in `src/services/messaging.ts` lists every kind).
-- **Billing holds.** A card dispute (`charge.dispute.created`) stops all drafting and posting for the account, as if it were unpaid, and alerts us; the owner isn't texted (the cardholder may not be them), but the history page and any text they send explain the hold. When every dispute on the account closes as `won` or `warning_closed`, work resumes. A `lost` (or `prevented`) dispute keeps the hold until a person clears `accounts.disputed_at` or cancels the account. A subscription with Stripe's `pause_collection` set is held the same way: the owner gets one text when it pauses and one when it resumes, and reviews that came in meanwhile are picked up on resume.
+- **Billing holds.** A card dispute (`charge.dispute.created`) stops all drafting and posting for the account, as if it were unpaid, and alerts us; the owner isn't texted (the cardholder may not be them), but the history page and any text they send explain the hold. When every dispute on the account closes as `won` or `warning_closed`, work resumes. A `lost` (or `prevented`) dispute keeps the hold until a person clears it or closes the account in the operator console (see "Running it day to day"). A subscription with Stripe's `pause_collection` set is held the same way: the owner gets one text when it pauses and one when it resumes, and reviews that came in meanwhile are picked up on resume.
 - **A public site**: home (with a phone demo you can answer), how it works, missed calls, pricing, questions, a guide to replying to Google reviews, and sign-up. See "Public site" below.
 - **A basic history page** of what was texted and posted.
 - **Google's notices.** Every page's footer says that Google Business Profile is free from Google and that Profile Pilot isn't affiliated with Google; the consent screen repeats it beside the two checkboxes (posting and replying, and the separate auto-reply opt-in).
@@ -57,7 +57,7 @@ src/web        setup and account pages, webhooks, sessions
 src/web/site   the public site: copy and sample data (content.ts), pages, drawn job photos
 public/site    its stylesheet, demo script, font, icons and share picture
 test           vitest suites
-scripts        simulate.ts, loadtest.ts, rotate-keys.ts
+scripts        simulate.ts, ops.ts (command line for the operator), loadtest.ts, rotate-keys.ts
 ```
 
 ## Public site
@@ -103,6 +103,43 @@ Telnyx handles STOP itself and that can't be turned off: it blocks the owner's n
 - No rule for HELP: the app answers it.
 - AI opt-out detection off. "Stop by anytime!" in a review reply isn't an opt-out.
 
+## Running it day to day
+
+One person can run this in about ten minutes a day. Set `OPERATOR_EMAILS` to your Google address (comma separated for more than one) on both the web service and the worker. Use a Gmail or Google Workspace address with two-step sign-in on: it opens every customer's page.
+
+1. **Read the morning email.** It comes at 8 AM Eastern, only when something needs a person, and every Monday with the week's numbers. No email means nothing to do. Each line links to the page that deals with it.
+2. **Open `/ops`.** "Needs you" at the top is the same list, live. Below it: money, customers by where they stand (including who is stuck at which setup step), trials ending this week, texts and jobs, how fast drafts and replies go out, and what each customer costs.
+3. **Deal with what's there.** Find a customer by name, business, mobile or email. Their page says what is blocking them in plain words, shows everything that happened, and offers only the actions that make sense right now:
+
+| Action | When |
+| --- | --- |
+| Send the setup text again | They're stuck on the YES text. Same text and same three a day limit as their own "Text me again" button, 8 AM to 9 PM their time |
+| Email them a sign-in link | They can't get back in, or stopped half way through setup |
+| Clear the dispute hold | A dispute was lost or settled and you want to keep them |
+| Extend the trial | They need more time. Changes it in Stripe, up to 30 days at a go |
+| Put on hold, take off hold | Stop all drafting and posting while you sort something out. Stripe keeps charging |
+| Close the account | They asked, or you decided to. Can't be undone |
+| Retry a failed job | From the failed jobs page, once the cause is fixed. It says when a retry would do nothing |
+
+Every action asks for a reason and is written to `operator_audit` with who, when and how it ended. So is every customer page opened and every search. Nothing in the console can text someone who opted out, and there is no way to write a text to an owner. Refunds, dispute evidence and pausing a subscription are done in Stripe.
+
+[RUNBOOK.md](RUNBOOK.md) has an entry for every alert the app sends.
+
+**Sign-in.** `/ops` uses Google sign-in on the same callback address as customers, but its own cookie: 12 hours, never sent from another site. Taking an address off `OPERATOR_EMAILS` ends its access at once, and signing out ends every session for that address. With `OPERATOR_EMAILS` empty the pages don't exist.
+
+**When the web app is down**, the same reads work from a terminal with only `DATABASE_URL` set. Nothing here can text, post or charge: a retried job runs when the worker picks it up.
+
+```sh
+npm run ops -- status
+npm run ops -- customer "rivera plumbing"
+npm run ops -- failed-jobs
+npm run ops -- retry <job id> "why"
+```
+
+In the production image, use `node dist/scripts/ops.js status`.
+
+**What the numbers mean.** Monthly revenue is worked out from each paying customer's plan (a yearly plan counts a twelfth), not from Stripe's reports. A trial counts as paid once the subscription is still active a day after the trial ended. Speed is measured from when we heard about a review. Costs are estimates from message counts and call minutes with the unit prices in `UNIT_COSTS` (`src/services/operator.ts`): check them against your first real bills.
+
 ## Data rules
 
 - Google refresh and access tokens are encrypted with AES-256-GCM (`TOKEN_ENCRYPTION_KEY`).
@@ -126,7 +163,7 @@ In order. Details for each account are in the next section.
 10. Create the Stripe product with the $24 monthly and $240 yearly prices, turn on the customer portal, add the webhook, and set failed payments to cancel after the last retry.
 11. Set up the host and managed Postgres, generate `TOKEN_ENCRYPTION_KEY` and `SESSION_SECRET`, and deploy with each `*_MODE=live`.
 12. Once Google approves API access: create the Pub/Sub topic and push subscription, and run a full sign-up with your own profile.
-13. Add the alert webhook.
+13. Add the alert webhook and `OPERATOR_EMAILS`, sign in at `/ops`, and read `RUNBOOK.md` once.
 14. Line up 5 to 10 trade owners for a free first month.
 15. For Pilot + Calls: create the Telnyx Call Control application, buy the test-call number, turn on Number Lookup, create the Deepgram key, add the $39 monthly and $390 yearly Stripe prices, and set `CALLS_TIER_ENABLED=true`.
 

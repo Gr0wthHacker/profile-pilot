@@ -165,7 +165,9 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
           ? `Profile Pilot is paused because your subscription is paused. Resume it under Manage billing at ${base}/history`
           : account.disputed_at
             ? `Profile Pilot is on hold while a card payment on your account is looked into. Questions: ${ctx.config.SUPPORT_EMAIL}`
-            : `Your Profile Pilot account isn't active right now. Check billing at ${base}/history.`;
+            : account.operator_hold_at
+              ? `Your Profile Pilot account is on hold right now. Questions: ${ctx.config.SUPPORT_EMAIL}`
+              : `Your Profile Pilot account isn't active right now. Check billing at ${base}/history.`;
       await sendToOwner(ctx, account, { kind: "info", body });
     }
     return "not_active";

@@ -397,7 +397,7 @@ async function disputeClosed(ctx: AppContext, ev: Extract<BillingEvent, { type: 
       [ev.disputeId, a.id, ev.chargeId ?? null, ev.status, ev.reason ?? null, ev.amount ?? null, ev.currency ?? null, now],
     );
     // The hold lifts only when every dispute on the account has ended in our favour.
-    const blocking = await t.query(`SELECT 1 FROM billing_disputes WHERE account_id = $1 AND (closed_at IS NULL OR NOT (status = ANY($2::text[]))) LIMIT 1`, [a.id, [...DISPUTE_CLEARED]]);
+    const blocking = await t.query(`SELECT 1 FROM billing_disputes WHERE account_id = $1 AND cleared_at IS NULL AND (closed_at IS NULL OR NOT (status = ANY($2::text[]))) LIMIT 1`, [a.id, [...DISPUTE_CLEARED]]);
     if (blocking.rowCount) return false;
     const upd = await t.query(`UPDATE accounts SET disputed_at = NULL WHERE id = $1 AND disputed_at IS NOT NULL RETURNING id`, [a.id]);
     if (upd.rowCount && a.sms_opt_in_at) await resumeAfterHold(ctx, a.id, t);
@@ -406,7 +406,7 @@ async function disputeClosed(ctx: AppContext, ev: Extract<BillingEvent, { type: 
   const title = resumed
     ? "card dispute closed in our favour: work resumed"
     : DISPUTE_LOST.has(ev.status)
-      ? "card dispute lost: work stays paused until someone clears accounts.disputed_at or cancels the account"
+      ? "card dispute lost: work stays paused until someone clears the hold or closes the account"
       : "card dispute closed, but the account is still on hold";
   await ctx.adapters.alerts.send({ title, detail: { accountId: a.id, ...detail } });
 }

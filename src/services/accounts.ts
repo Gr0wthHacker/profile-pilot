@@ -58,6 +58,8 @@ export type Account = {
   pending_email: string | null;
   holiday_prompts_off_at: Date | null;
   link_mentioned_at: Date | null;
+  operator_hold_at: Date | null;
+  first_paid_at: Date | null;
 };
 
 export class ValidationError extends Error {}
@@ -195,9 +197,9 @@ export function isServiceable(a: Account): boolean {
   );
 }
 
-/** A card dispute is open, or collection is paused in Stripe: no drafting or posting, as for an unpaid account. */
-export function onBillingHold(a: Pick<Account, "disputed_at" | "billing_paused_at">): boolean {
-  return a.disputed_at !== null || a.billing_paused_at !== null;
+/** A card dispute is open, collection is paused in Stripe, or we put the account on hold: no drafting or posting, as for an unpaid account. */
+export function onBillingHold(a: Pick<Account, "disputed_at" | "billing_paused_at"> & Partial<Pick<Account, "operator_hold_at">>): boolean {
+  return a.disputed_at !== null || a.billing_paused_at !== null || Boolean(a.operator_hold_at);
 }
 
 /** Everything but the Google connection is in order: work should wait for a reconnect, not be dropped. */
