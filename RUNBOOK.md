@@ -53,6 +53,11 @@ A job was tried several times and stopped. The type is in the title. Open `/ops/
 - **Means:** we were too late, and Stripe took the first payment from someone we had promised not to charge. The subscription is cancelled and the owner has an email saying the money is on its way back.
 - **Do:** refund it today, all of it (see "Giving a refund"). Then find out why the cancel was late: the worker or Stripe was down for hours.
 
+### someone paid again while their account was closing: refund them
+
+- **Means:** a lapsed account was being closed, and in those seconds its owner finished an old checkout. The new subscription is cancelled with the account.
+- **Do:** refund the new payment today, all of it (see "Giving a refund"), and write to them: they wanted to stay, so ask them to sign up again.
+
 ### an owner asked for a refund by text
 
 - **Means:** they texted something like "I want my money back". They got one text saying that we'll email them, where the rule is, and that CANCEL ends the plan. Nothing was refunded.

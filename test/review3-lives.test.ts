@@ -17,7 +17,7 @@ import { type Charge, FakeStripe, type Sub } from "./review3-stripe.js";
  * our worker, Stripe or the email service away for hours. Whatever happens:
  * nobody is charged who was told they wouldn't be, every charge was announced with its date and amount, no email
  * contradicts what happens next, and nobody pays without a running account or keeps one with nothing behind it.
- * More of them: LIVES=300 FIRST=1000 npx vitest run test/review3-lives.test.ts
+ * More of them: LIVES=300 FIRST=1000 npx vitest run test/review3-lives.test.ts (STORY=/tmp/story writes each one down)
  */
 const MIN = 60_000;
 const COUNT = Number(process.env.LIVES ?? 10);
