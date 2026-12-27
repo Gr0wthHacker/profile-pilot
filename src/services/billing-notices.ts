@@ -88,16 +88,15 @@ export async function sendBillingNotice(ctx: AppContext, accountId: string, key:
   const n = (await dueNotices(ctx, accountId)).find((x) => x.key === key);
   const a = n && (await getAccount(ctx, accountId));
   if (!n || !a) return;
-  // The row goes in first, so a crash right after sending can't send it twice. A refused email takes it out again.
-  const mine = await ctx.db.query(`INSERT INTO billing_notices (account_id, key, sent_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING key`, [accountId, key, ctx.clock.now()]);
-  if (!mine.rowCount) return;
+  // The row goes in once the email is accepted. A worker stopped in between sends it a second time, which is better
+  // than never: these announce a charge. One account's jobs never run side by side, so nothing else sends it twice.
   try {
     await ctx.adapters.email.send({ to: a.email, ...noticeEmail(ctx, a, n) });
   } catch (e) {
-    await ctx.db.query(`DELETE FROM billing_notices WHERE account_id = $1 AND key = $2`, [accountId, key]);
     if (e instanceof SendRejectedError && e.reason !== "sender") await recordAddressEvent(ctx, { address: a.email, dead: true, reason: "bounce" });
     throw e;
   }
+  await ctx.db.query(`INSERT INTO billing_notices (account_id, key, sent_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [accountId, key, ctx.clock.now()]);
 }
 
 /** The words of each notice. Plain text, the date and the amount first, and a cancel link that works signed out. */

@@ -127,3 +127,26 @@ describe("someone who texted STOP after a lapse, then paid again on the web", ()
     expect(t.mocks.email.sent.filter((m) => m.text.includes("Restart by") && m.subject.includes("ended"))).toEqual([]);
   });
 });
+
+describe("a billing notice and a worker that dies", () => {
+  it("still goes when the worker is killed while the email is on its way out", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    await subscription(t, a.id);
+    await schedulerTick(t.ctx);
+    t.clock.advance(1000);
+    const send = t.mocks.email.send.bind(t.mocks.email);
+    let killed = false;
+    t.mocks.email.send = (m) => {
+      if (killed || !m.subject.includes("has started")) return send(m);
+      killed = true;
+      return new Promise(() => undefined); // this worker never comes back
+    };
+    void drain(t.ctx).catch(() => undefined);
+    while (!killed) await new Promise((r) => setTimeout(r, 10));
+    t.clock.advance(6 * 60_000); // its lock runs out and another worker takes the job
+    await drain(t.ctx);
+    await pass(t, 2);
+    expect(t.mocks.email.sent.filter((m) => m.subject.includes("has started"))).toHaveLength(1);
+  });
+});
