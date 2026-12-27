@@ -81,7 +81,7 @@ export function registerWebhooks(app: FastifyInstance, ctx: AppContext): void {
     // Google documents the notification only in passing. Live messages carry type, location and review (full resource names).
     let n: { type?: string; review?: string; review_name?: string; reviewName?: string; location?: string; location_name?: string; locationName?: string };
     try {
-      n = JSON.parse(Buffer.from(msg.data, "base64").toString("utf8"));
+      n = JSON.parse(Buffer.from(msg.data, "base64").toString("utf8")) ?? {};
     } catch {
       return reply.code(204).send(); // unparseable: acknowledge so Pub/Sub stops redelivering
     }
