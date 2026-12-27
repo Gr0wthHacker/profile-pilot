@@ -63,7 +63,7 @@ function company(i: CheckInput, a: Area): void {
   else a.look("Alerts", "Set. This check never sends one.", `To see one arrive: curl -X POST -H 'content-type: application/json' -d '{"text":"Test"}' and then the address.`);
 
   if (c.SIGNUP_INVITE_CODE) a.ok("Sign-up", "By invitation: only people with the code get in.");
-  else a.look("Sign-up", "Open to everyone (SIGNUP_INVITE_CODE is blank).", "Right if you mean it. Until you open for business, set a code and share the link /start?invite=CODE");
+  else a.look("Sign-up", "Open to everyone (SIGNUP_INVITE_CODE is blank).", "Right if you mean it, and while Google and the carriers review the site, because they want to see the form. To let in only people you pick, set a code and share the link /start?invite=CODE");
 }
 
 /** Every limit on sign-ups and sign-ins counts visitors by address. Get it wrong and all visitors share one limit. */
