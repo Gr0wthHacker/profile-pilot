@@ -66,13 +66,14 @@ export async function sendReviewLink(ctx: AppContext, accountId: string, job: Jo
 
 const MENTION_EVERY_DAYS = 30;
 
-/** A line for the photo text, at most once a month, and not to someone who has used LINK lately. Call it in the transaction that queues the text. */
+/** A line for the photo text, at most once a month, not on the first photo and not to someone who has used LINK lately. Call it in the transaction that queues the text. */
 export async function linkMention(tc: AppContext, account: Account): Promise<string> {
   const now = tc.clock.now();
   const since = new Date(now.getTime() - MENTION_EVERY_DAYS * DAY);
   const r = await tc.db.query(
     `UPDATE accounts SET link_mentioned_at = $2 WHERE id = $1 AND (link_mentioned_at IS NULL OR link_mentioned_at < $3)
-       AND NOT EXISTS (SELECT 1 FROM messages WHERE account_id = $1 AND kind = 'review_link' AND created_at > $3) RETURNING id`,
+       AND NOT EXISTS (SELECT 1 FROM messages WHERE account_id = $1 AND kind = 'review_link' AND created_at > $3)
+       AND (SELECT count(*) FROM photos WHERE account_id = $1 AND status = 'posted') > 1 RETURNING id`,
     [account.id, now, since],
   );
   return r.rowCount ? "\n\nWant a review from this customer? Text LINK for your review link." : "";
