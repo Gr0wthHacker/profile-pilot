@@ -30,7 +30,7 @@ Out of scope for now: multiple profiles, texts to customers asking for a review,
 
 ## Running it locally
 
-Needs Node 22.
+Needs Node 24.
 
 ```sh
 npm install
