@@ -1,7 +1,10 @@
 import type { AppContext } from "../context.js";
 import type { Db } from "../db/db.js";
 import { enqueue } from "../queue/queue.js";
+import { inQuietHours, nextSendableTime } from "../lib/time.js";
+import { formatUsPhone } from "../lib/phone.js";
 import { toSmsText } from "../lib/text.js";
+import { OptedOutError } from "../adapters/types.js";
 import type { Account } from "./accounts.js";
 
 /** Most texts one account may get in 24 hours. A loop that hits this is a bug; the cap stops it costing money or annoying the owner. */
@@ -37,6 +40,8 @@ export type OutboundKind =
   | "payment_failed"
   | "billing_paused"
   | "billing_resumed"
+  | "billing_ended"
+  | "account_changed"
   | "nudge"
   | "checkin"
   | "info"
@@ -47,6 +52,48 @@ export type OutboundKind =
   | "calls_still_forwarding"
   | "calls_check"
   | "missed_call";
+
+/**
+ * What may go between 9 p.m. and 8 a.m. the owner's time.
+ * any: they asked for it this minute (on the web or by a keyword), or it is the point of the product (a missed call).
+ * answer: only if the owner texted us in the last hour, so a YES at 10 p.m. is confirmed but an auto-reply at 3 a.m. waits.
+ * day: always waits for the morning. Stripe retries cards and Google drops connections at any hour.
+ */
+const AT_NIGHT: Record<OutboundKind, "any" | "answer" | "day"> = {
+  opt_in_prompt: "any",
+  help: "any",
+  stop_confirm: "any",
+  start_confirm: "any",
+  account_changed: "any",
+  missed_call: "any",
+  calls_verified: "any",
+  calls_test_failed: "any",
+  welcome: "answer",
+  info: "answer",
+  reply_posted: "answer",
+  reply_failed: "answer",
+  photo_posted: "answer",
+  photo_problem: "answer",
+  calls_setup: "answer",
+  review_prompt: "day",
+  reply_rejected: "day",
+  summary: "day",
+  trial_ending: "day",
+  google_disconnected: "day",
+  payment_failed: "day",
+  billing_paused: "day",
+  billing_resumed: "day",
+  billing_ended: "day",
+  nudge: "day",
+  checkin: "day",
+  calls_released: "day",
+  calls_still_forwarding: "day",
+  calls_check: "day",
+};
+/** How recently the owner must have texted for an "answer" to go at night. */
+const TALKING_WINDOW_MS = 3600_000;
+/** Stored on a text the carrier refused because that phone sent STOP to our line. */
+const CARRIER_OPT_OUT = "blocked by the carrier: this number opted out";
 
 const SUBJECTS: Record<OutboundKind, string> = {
   opt_in_prompt: "Confirm your texting line",
@@ -66,6 +113,8 @@ const SUBJECTS: Record<OutboundKind, string> = {
   payment_failed: "Payment didn't go through",
   billing_paused: "Profile Pilot is paused",
   billing_resumed: "Profile Pilot is back on",
+  billing_ended: "Your subscription ended",
+  account_changed: "Your account details",
   nudge: "Time for a new photo?",
   checkin: "Your first few days",
   info: "Message",
@@ -87,15 +136,15 @@ const SUBJECTS: Record<OutboundKind, string> = {
 export async function sendToOwner(
   ctx: AppContext,
   account: Account,
-  input: { kind: OutboundKind; body: string; containsApiContent?: boolean; emailText?: string; db?: Db; once?: string },
+  input: { kind: OutboundKind; body: string; containsApiContent?: boolean; emailText?: string; db?: Db; once?: string; /** Another number than the account's: a new one being confirmed, or the old one being told. */ to?: string },
 ): Promise<string | null> {
   const db = input.db ?? ctx.db;
   const body = toSmsText(input.body);
   const r = await db.query<{ id: string }>(
-    `INSERT INTO messages (account_id, direction, kind, body, email_text, contains_api_content, status, email_copy_status, created_at, dedupe_key)
-     VALUES ($1, 'out', $2, $3, $4, $5, 'queued', 'queued', $6, $7)
+    `INSERT INTO messages (account_id, direction, kind, body, email_text, contains_api_content, status, email_copy_status, created_at, dedupe_key, to_mobile)
+     VALUES ($1, 'out', $2, $3, $4, $5, 'queued', 'queued', $6, $7, $8)
      ON CONFLICT (account_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING RETURNING id`,
-    [account.id, input.kind, body, input.emailText ?? null, input.containsApiContent ?? false, ctx.clock.now(), input.once ?? null],
+    [account.id, input.kind, body, input.emailText ?? null, input.containsApiContent ?? false, ctx.clock.now(), input.once ?? null, input.to ?? null],
   );
   const id = r.rows[0]?.id;
   if (!id) return null;
@@ -114,12 +163,16 @@ export async function deliverMessage(ctx: AppContext, messageId: string): Promis
     status: string;
     email_copy_status: string | null;
     mobile: string;
+    other_number: boolean;
+    account_id: string;
+    timezone: string;
     email: string;
     texting_line: string;
     sms_opted_out_at: Date | null;
     account_status: string;
   }>(
-    `SELECT m.id, m.kind, m.body, m.email_text, m.status, m.email_copy_status, a.mobile, a.email, a.texting_line, a.sms_opted_out_at, a.status AS account_status
+    `SELECT m.id, m.kind, m.body, m.email_text, m.status, m.email_copy_status, m.account_id, a.timezone, COALESCE(m.to_mobile, a.mobile) AS mobile,
+       (m.to_mobile IS NOT NULL AND m.to_mobile <> a.mobile) AS other_number, a.email, a.texting_line, a.sms_opted_out_at, a.status AS account_status
      FROM messages m JOIN accounts a ON a.id = m.account_id WHERE m.id = $1`,
     [messageId],
   );
@@ -135,8 +188,14 @@ export async function deliverMessage(ctx: AppContext, messageId: string): Promis
       if (m.email_copy_status === "queued") await enqueue(ctx, "message.email_copy", { messageId: m.id }, { dedupeKey: `email:${m.id}`, maxAttempts: 5 });
       return;
     }
-    if (m.sms_opted_out_at && !["stop_confirm", "help"].includes(m.kind)) {
+    // An opt-out belongs to the number that sent it: confirming a new number is still allowed.
+    if (m.sms_opted_out_at && !m.other_number && !["stop_confirm", "help"].includes(m.kind)) {
       await ctx.db.query(`UPDATE messages SET status = 'failed', error = 'owner opted out', email_copy_status = 'skipped' WHERE id = $1`, [m.id]);
+      return;
+    }
+    const waitUntil = await heldUntil(ctx, m);
+    if (waitUntil) {
+      await enqueue(ctx, "message.deliver", { messageId: m.id }, { runAt: waitUntil, maxAttempts: 6 });
       return;
     }
     if (!UNCAPPED.has(m.kind)) {
@@ -152,12 +211,31 @@ export async function deliverMessage(ctx: AppContext, messageId: string): Promis
         return;
       }
     }
-    const sent = await ctx.adapters.sms.send({ from: m.texting_line, to: m.mobile, text: m.body });
-    await ctx.db.query(`UPDATE messages SET status = 'sent', provider_id = $2, sent_at = $3 WHERE id = $1`, [m.id, sent.providerId, ctx.clock.now()]);
+    try {
+      const sent = await ctx.adapters.sms.send({ from: m.texting_line, to: m.mobile, text: m.body });
+      await ctx.db.query(`UPDATE messages SET status = 'sent', provider_id = $2, sent_at = $3 WHERE id = $1`, [m.id, sent.providerId, ctx.clock.now()]);
+    } catch (e) {
+      // Telnyx blocks everything to a phone that sent STOP, our own confirmation included, until it sends START.
+      // Trying again can't help, so the email copy goes now and carries the news.
+      if (!(e instanceof OptedOutError)) throw e;
+      await ctx.db.query(`UPDATE messages SET status = 'failed', error = $2 WHERE id = $1`, [m.id, CARRIER_OPT_OUT]);
+    }
   }
 
   // The email copy is its own job, so an email outage retries the email and never resends the text.
   if (m.email_copy_status === "queued") await enqueue(ctx, "message.email_copy", { messageId: m.id }, { dedupeKey: `email:${m.id}`, maxAttempts: 5, priority: jobPriority(m.kind) });
+}
+
+/** When a text must wait for the morning, the time it may go. Null: send it now. */
+async function heldUntil(ctx: AppContext, m: { kind: OutboundKind; account_id: string; timezone: string }): Promise<Date | null> {
+  const now = ctx.clock.now();
+  const rule = AT_NIGHT[m.kind];
+  if (rule === "any" || !inQuietHours(now, m.timezone)) return null;
+  if (rule === "answer") {
+    const talking = await ctx.db.query(`SELECT 1 FROM messages WHERE account_id = $1 AND direction = 'in' AND created_at > $2 LIMIT 1`, [m.account_id, new Date(now.getTime() - TALKING_WINDOW_MS)]);
+    if (talking.rowCount) return null;
+  }
+  return nextSendableTime(now, m.timezone);
 }
 
 /** A missed-call alert (text and email) is promised within a minute, so it goes ahead of routine work in the queue. */
@@ -166,15 +244,21 @@ function jobPriority(kind: OutboundKind): number {
 }
 
 export async function sendEmailCopy(ctx: AppContext, messageId: string): Promise<void> {
-  const r = await ctx.db.query<{ id: string; kind: OutboundKind; body: string; email_text: string | null; email_copy_status: string | null; mobile: string; email: string; account_status: string }>(
-    `SELECT m.id, m.kind, m.body, m.email_text, m.email_copy_status, a.mobile, a.email, a.status AS account_status
+  const r = await ctx.db.query<{ id: string; kind: OutboundKind; body: string; email_text: string | null; email_copy_status: string | null; mobile: string; error: string | null; texting_line: string; opted_out: boolean; email: string; account_status: string }>(
+    `SELECT m.id, m.kind, m.body, m.email_text, m.email_copy_status, COALESCE(m.to_mobile, a.mobile) AS mobile, m.error, a.texting_line, a.sms_opted_out_at IS NOT NULL AS opted_out, a.email, a.status AS account_status
      FROM messages m JOIN accounts a ON a.id = m.account_id WHERE m.id = $1`,
     [messageId],
   );
   const m = r.rows[0];
   if (!m || m.email_copy_status !== "queued") return;
   if (m.account_status === "deleted" && !AFTER_CLOSE.has(m.kind)) return;
-  const text = m.email_text ?? `${m.body}\n\n--\nThis is a copy of a text Profile Pilot sent to ${maskPhone(m.mobile)}. To answer, reply to the text, not this email.`;
+  const blocked = m.error === CARRIER_OPT_OUT;
+  const footer = !blocked
+    ? `This is a copy of a text Profile Pilot sent to ${maskPhone(m.mobile)}. To answer, reply to the text, not this email.`
+    : m.opted_out
+      ? `We're emailing this because ${maskPhone(m.mobile)} no longer takes texts from us.`
+      : `We couldn't text this to ${maskPhone(m.mobile)}, because that phone is blocking our texts. To turn them back on, text START to ${formatUsPhone(m.texting_line)}.`;
+  const text = m.email_text ?? `${m.body}\n\n--\n${footer}`;
   await ctx.adapters.email.send({ to: m.email, subject: `Profile Pilot: ${SUBJECTS[m.kind]}`, text });
   await ctx.db.query(`UPDATE messages SET email_copy_status = 'sent' WHERE id = $1`, [m.id]);
 }

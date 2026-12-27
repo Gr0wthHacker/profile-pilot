@@ -1,7 +1,7 @@
 import { createPublicKey, verify } from "node:crypto";
 import { readCapped, RetryAfterError, retryAfterMs, withTimeout } from "../lib/http.js";
 import type { InboundSms, SmsAdapter } from "./types.js";
-import { WebhookAuthError } from "./types.js";
+import { OptedOutError, WebhookAuthError } from "./types.js";
 
 /**
  * Telnyx Messaging (v2). One shared texting line (or a few) for all owners;
@@ -33,6 +33,8 @@ export class TelnyxSms implements SmsAdapter {
     });
     const body = await res.text();
     if (res.status === 429) throw new RetryAfterError("Telnyx rate limit", retryAfterMs(res.headers.get("retry-after")));
+    // 40300 "Blocked due to STOP message": Telnyx keeps its own opt-out list and no retry gets past it.
+    if (!res.ok && /"code"\s*:\s*"?40300\b/.test(body)) throw new OptedOutError("Telnyx: this number opted out (40300)");
     if (!res.ok) throw new Error(`Telnyx send failed with ${res.status}: ${body.slice(0, 300)}`);
     const j = JSON.parse(body) as { data?: { id?: string } };
     return { providerId: j.data?.id ?? "" };

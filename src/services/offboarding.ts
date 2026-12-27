@@ -3,7 +3,7 @@ import { displayPhone, HOLD_AFTER_CLOSE_DAYS, holdNumber, purgeRecordings, relea
 import type { AppContext } from "../context.js";
 import { DAY } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
-import { requireAccount } from "./accounts.js";
+import { deleteUnfinishedSignups, firstName, requireAccount } from "./accounts.js";
 import { sendToOwner } from "./messaging.js";
 import { recordTrialUse } from "./trials.js";
 
@@ -41,6 +41,20 @@ export async function scheduleCancellation(ctx: AppContext, accountId: string, r
     at,
   ]);
   await enqueue(ctx, "account.offboard", { accountId, reason }, { dedupeKey: offboardKey(accountId), maxAttempts: 10, runAt: at });
+  // A lapsed subscription may have a later closing on the schedule already: STOP brings it forward.
+  await ctx.db.query(`UPDATE jobs SET run_at = $2 WHERE dedupe_key = $1 AND status = 'queued' AND run_at > $2`, [offboardKey(accountId), at]);
+}
+
+/**
+ * A subscription that lapsed: close the account at `at` unless it is restarted first. Nobody has asked to
+ * leave yet, so the clock for Google's removal deadline starts at the closing. An earlier STOP keeps its date.
+ */
+export async function scheduleLapsedClosing(ctx: AppContext, accountId: string, at: Date): Promise<void> {
+  await ctx.db.query(
+    `UPDATE accounts SET deletion_requested_at = COALESCE(deletion_requested_at, $2), offboard_at = LEAST(COALESCE(offboard_at, $2), $2) WHERE id = $1 AND status IN ('pending', 'active')`,
+    [accountId, at],
+  );
+  await enqueue(ctx, "account.offboard", { accountId, reason: "subscription lapsed" }, { dedupeKey: offboardKey(accountId), maxAttempts: 10, runAt: at });
 }
 
 /** Whether closing this account is queued or under way. */
@@ -54,7 +68,7 @@ export async function undoScheduledCancellation(ctx: AppContext, accountId: stri
   return ctx.db.tx(async (t) => {
     const del = await t.query(`DELETE FROM jobs WHERE dedupe_key = $1 AND status = 'queued'`, [offboardKey(accountId)]);
     if (!del.rowCount) return false;
-    await t.query(`UPDATE accounts SET offboard_at = NULL, deletion_requested_at = NULL WHERE id = $1 AND status = 'active'`, [accountId]);
+    await t.query(`UPDATE accounts SET offboard_at = NULL, deletion_requested_at = NULL WHERE id = $1 AND status IN ('pending', 'active')`, [accountId]);
     return true;
   });
 }
@@ -64,7 +78,18 @@ export async function offboard(ctx: AppContext, accountId: string): Promise<void
   if (a.status === "deleted") return;
   if (!a.offboard_at && a.status !== "cancelled") return; // undone by START
 
-  // Google first: removing our access is the step Google's policy puts a deadline on.
+  // The money first: an outage at Google must not leave someone who cancelled with a live subscription.
+  // And the other way round, so each is tried on every attempt and the first error is raised at the end.
+  let stripeError: unknown;
+  if (a.stripe_subscription_id && !["canceled", "incomplete_expired"].includes(a.billing_status)) {
+    try {
+      await ctx.adapters.billing.cancelSubscription(a.stripe_subscription_id);
+      await ctx.db.query(`UPDATE accounts SET billing_status = 'canceled' WHERE id = $1 AND stripe_subscription_id = $2`, [a.id, a.stripe_subscription_id]);
+    } catch (e) {
+      stripeError = e;
+    }
+  }
+
   if (a.google_refresh_token_enc) {
     const refresh = ctx.cipher.decrypt(a.google_refresh_token_enc, `${a.id}:refresh`);
     // Google's notification setting covers the whole business account; another of our customers may share it.
@@ -83,9 +108,7 @@ export async function offboard(ctx: AppContext, accountId: string): Promise<void
     await ctx.adapters.google.revoke(refresh);
     await ctx.db.query(`UPDATE accounts SET google_refresh_token_enc = NULL, google_access_token_enc = NULL, google_token_expires_at = NULL WHERE id = $1`, [a.id]);
   }
-  if (a.stripe_subscription_id && !["canceled", "incomplete_expired"].includes(a.billing_status)) {
-    await ctx.adapters.billing.cancelSubscription(a.stripe_subscription_id);
-  }
+  if (stripeError) throw stripeError;
 
   // Calls tier: their phone may still forward missed calls to our number. Hold it for a while (callers hear
   // a short notice, and nobody else can be given it), tell the owner how to turn forwarding off, and let the
@@ -135,12 +158,31 @@ export async function offboard(ctx: AppContext, accountId: string): Promise<void
     await t.query(
       `UPDATE accounts SET status = 'deleted', deleted_at = $2, billing_status = CASE WHEN stripe_subscription_id IS NULL THEN billing_status ELSE 'canceled' END,
          google_refresh_token_enc = NULL, google_access_token_enc = NULL, google_token_expires_at = NULL,
-         google_account_name = NULL, google_location_id = NULL, google_location_title = NULL, google_sub = NULL, google_email = NULL
+         google_account_name = NULL, google_location_id = NULL, google_location_title = NULL, google_sub = NULL, google_email = NULL,
+         pending_mobile = NULL, pending_mobile_at = NULL, payment_action_url = NULL
        WHERE id = $1`,
       [accountId, now],
     );
+    // In writing, however they left: it is done, and nothing more will be charged.
+    await enqueue({ ...ctx, db: t }, "account.closed_email", { accountId }, { dedupeKey: `closed_email:${accountId}` });
   });
-  // Kept: the account row (owner's own name, mobile, email) and consent records, which prove opt-in/opt-out history.
+  // Kept for CONSENT_RETENTION_YEARS: the account row (owner's own name, mobile, email) and consent records, which prove opt-in/opt-out history.
+}
+
+/** Written confirmation that the account is closed. */
+export async function sendClosedEmail(ctx: AppContext, accountId: string): Promise<void> {
+  const a = await requireAccount(ctx, accountId);
+  if (a.status !== "deleted" || !a.email) return;
+  const paid = a.billing_status !== "none";
+  await ctx.adapters.email.send({
+    to: a.email,
+    subject: "Profile Pilot: your account is closed",
+    text:
+      `Hi ${firstName(a.owner_name)},\n\nYour Profile Pilot account is closed. ${paid ? "Your subscription is cancelled, so you won't be charged again. " : ""}` +
+      `We've removed our access to your Google profile and deleted the photos, review text and drafts we stored. Replies and photos already on Google stay there.\n\n` +
+      `We keep your name, mobile number, email and the record of what you agreed to for ${ctx.config.CONSENT_RETENTION_YEARS} years, as proof that we had your permission to text you. Then we delete those too.\n\n` +
+      `If you change your mind, you can sign up again any time at ${ctx.config.PUBLIC_BASE_URL}. Questions: ${ctx.config.SUPPORT_EMAIL}\n\nProfile Pilot`,
+  });
 }
 
 /** Google's limit for removing our access and the stored data after the owner asks to leave. */
@@ -219,14 +261,8 @@ export async function purgeExpired(ctx: AppContext): Promise<{ apiContent: numbe
   // Job payloads hold only our ids, but last_error can quote a provider's response: keep failures 90 days for debugging.
   await ctx.db.query(`DELETE FROM jobs WHERE status = 'done' AND finished_at < $1`, [cutoff]);
   await ctx.db.query(`DELETE FROM jobs WHERE status = 'failed' AND finished_at < $1`, [new Date(now.getTime() - 90 * DAY)]);
-  // Sign-ups that never started a trial: nothing was sent or connected, so remove them after a week (frees the mobile number).
-  await ctx.db.query(
-    `DELETE FROM accounts a WHERE a.status = 'pending' AND a.billing_status = 'none' AND a.google_refresh_token_enc IS NULL AND a.created_at < $1
-       AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.account_id = a.id)
-       AND NOT EXISTS (SELECT 1 FROM consent_records c WHERE c.account_id = a.id)
-       AND NOT EXISTS (SELECT 1 FROM oauth_states o WHERE o.account_id = a.id)`,
-    [new Date(now.getTime() - 7 * DAY)],
-  );
+  await purgeUnfinishedSignups(ctx, new Date(now.getTime() - 7 * DAY));
+  await purgeOldIdentities(ctx);
   let photos = 0;
   for (const p of old.rows) {
     try {
@@ -238,4 +274,42 @@ export async function purgeExpired(ctx: AppContext): Promise<{ apiContent: numbe
     }
   }
   return { apiContent: api.rowCount, messages: msgs.rowCount, photos };
+}
+
+/**
+ * Sign-ups that never started a trial: nothing was connected, so remove them after a week (frees the mobile
+ * number). A first payment that never went through (incomplete_expired) counts as never started.
+ */
+async function purgeUnfinishedSignups(ctx: AppContext, before: Date): Promise<void> {
+  await ctx.db.tx(async (t) => {
+    const r = await t.query<{ id: string }>(
+      `SELECT id FROM accounts WHERE status = 'pending' AND billing_status IN ('none', 'incomplete_expired') AND google_refresh_token_enc IS NULL AND offboard_at IS NULL AND created_at < $1 FOR UPDATE`,
+      [before],
+    );
+    await deleteUnfinishedSignups(t, r.rows.map((x) => x.id));
+  });
+}
+
+/**
+ * The name, number and email of a closed account, and the numbers on its consent records, are kept only as
+ * proof of consent. Once CONSENT_RETENTION_YEARS have passed since the closing no claim can need them.
+ */
+async function purgeOldIdentities(ctx: AppContext): Promise<void> {
+  const now = ctx.clock.now();
+  const before = new Date(now);
+  before.setUTCMonth(before.getUTCMonth() - Math.round(ctx.config.CONSENT_RETENTION_YEARS * 12));
+  await ctx.db.tx(async (t) => {
+    const r = await t.query<{ id: string }>(
+      `UPDATE accounts SET owner_name = '[removed]', business_name = NULL, mobile = '', email = '', stripe_customer_id = NULL, stripe_subscription_id = NULL, carrier = NULL, resume_nonce = NULL, identity_purged_at = $2
+       WHERE status = 'deleted' AND identity_purged_at IS NULL AND deleted_at < $1 RETURNING id`,
+      [before, now],
+    );
+    const ids = r.rows.map((x) => x.id);
+    if (ids.length) {
+      await t.query(`UPDATE consent_records SET phone = NULL, source = NULL WHERE account_id = ANY($1::uuid[])`, [ids]);
+      await t.query(`UPDATE messages SET to_mobile = NULL WHERE account_id = ANY($1::uuid[]) AND to_mobile IS NOT NULL`, [ids]);
+    }
+    // The one-trial-each hashes are made from the same details: they go after the same time.
+    await t.query(`DELETE FROM trials_used u WHERE u.used_at < $1 AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = u.account_id AND a.status <> 'deleted')`, [before]);
+  });
 }

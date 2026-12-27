@@ -5,6 +5,7 @@ import { createPgDb, createPgliteDb } from "./db/db.js";
 import { migrate } from "./db/migrate.js";
 import { systemClock } from "./lib/time.js";
 import { startWorker } from "./queue/worker.js";
+import { verifyPrices } from "./services/billing.js";
 import { buildServer } from "./web/server.js";
 
 const config = loadConfig();
@@ -26,6 +27,9 @@ if (app) {
 
 const worker = workerOnly || config.RUN_WORKER ? startWorker(ctx) : null;
 if (worker) ctx.log.info("worker started");
+
+// A wrong price id would charge people an amount our pages never mentioned: check once, and tell a person.
+void verifyPrices(ctx).catch((e) => ctx.log.error("price check failed", { error: (e as Error).message }));
 
 process.on("unhandledRejection", (e) => {
   ctx.log.error("unhandled rejection", { error: e instanceof Error ? e.message : String(e) });

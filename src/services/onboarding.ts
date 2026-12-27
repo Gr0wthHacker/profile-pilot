@@ -2,7 +2,7 @@ import type { GoogleLocation, GoogleTokens } from "../adapters/types.js";
 import { type AppContext, inTx } from "../context.js";
 import { DAY, HOUR, isoDate, localParts, nextSendableTime } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
-import { type Account, billingLive, firstName, googleAccessToken, isServiceable, recordConsent, requireAccount } from "./accounts.js";
+import { type Account, billingLive, firstName, googleAccessToken, isServiceable, needsCheckout, recordConsent, requireAccount } from "./accounts.js";
 import { sendToOwner } from "./messaging.js";
 import { reviewerShortName } from "../lib/text.js";
 import { photoJobKey } from "./photos.js";
@@ -26,7 +26,7 @@ export const AUTO_REPLY_TEXT =
 export const FREE_NOTICE = "Google Business Profile is a free service from Google. Profile Pilot is an independent service and is not affiliated with or endorsed by Google.";
 
 export const OPT_IN_TEXT =
-  "Profile Pilot: Reply YES to get review drafts, photo confirmations and your Monday report here. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to cancel.";
+  "Profile Pilot: Reply YES to get review drafts, photo confirmations, account alerts and your Monday report here. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to cancel.";
 
 /** An error whose message is written for the owner and safe to show on a page. */
 export class UserFacingError extends Error {}
@@ -36,7 +36,8 @@ const SCOPE_MANAGE = "https://www.googleapis.com/auth/business.manage";
 export type OnboardingStep = "billing" | "google" | "location" | "consent" | "texting" | "done";
 
 export function onboardingStep(a: Account, billingRequired: boolean): OnboardingStep {
-  if (billingRequired && a.billing_status === "none") return "billing";
+  // An owner who finished setup and whose subscription lapsed keeps their pages: those say how to restart it.
+  if (billingRequired && needsCheckout(a) && a.status !== "active") return "billing";
   if (!a.google_refresh_token_enc) return "google";
   if (!a.google_location_id) return "location";
   if (!a.consent_at) return "consent";
@@ -78,18 +79,26 @@ export async function connectGoogle(ctx: AppContext, accountId: string, tokens: 
     if (before.consent_at) await enqueue(ctx, "google.enable_notifications", { accountId });
   } else {
     // Their old profile isn't managed by this Google account: don't keep pointing at it. They pick again.
-    if (before.google_location_id) await ctx.db.query(`UPDATE accounts SET google_account_name = NULL, google_location_id = NULL, google_location_title = NULL WHERE id = $1`, [accountId]);
+    if (before.google_location_id) await leaveProfile(ctx, accountId);
     if (locations.length === 1) await selectLocation(ctx, accountId, locations[0]!);
   }
   // Drafts that queued while Google was disconnected go out again.
   if (before.sms_opt_in_at) await enqueue(ctx, "review.prompt_next", { accountId });
   if (keep) await resumeWorkHeldForGoogle(ctx, accountId);
-  else if (before.google_location_id) {
-    // Approved replies were for the old profile's reviews, which this Google account can't reach.
-    await ctx.db.query(`UPDATE review_drafts SET status = 'failed', error = 'profile changed' WHERE account_id = $1 AND status IN ('approved', 'posting')`, [accountId]);
-    await ctx.db.query(`UPDATE photos SET status = 'failed', error = 'profile changed' WHERE account_id = $1 AND status = 'received'`, [accountId]);
-  }
   return locations;
+}
+
+/**
+ * The account moves to another profile (business sold, wrong one picked, a different Google login). Permission to
+ * post was given for the old one, so it is asked for again, auto-replies included, and nothing written for the
+ * old profile's reviews may go out on the new one.
+ */
+async function leaveProfile(ctx: AppContext, accountId: string): Promise<void> {
+  await ctx.db.tx(async (t) => {
+    await t.query(`UPDATE accounts SET google_account_name = NULL, google_location_id = NULL, google_location_title = NULL, consent_at = NULL, auto_reply_at = NULL WHERE id = $1`, [accountId]);
+    await t.query(`UPDATE review_drafts SET status = 'failed', error = 'profile changed', pending_edit = NULL WHERE account_id = $1 AND status IN ('queued', 'awaiting', 'approved', 'posting')`, [accountId]);
+    await t.query(`UPDATE photos SET status = 'failed', error = 'profile changed' WHERE account_id = $1 AND status = 'received'`, [accountId]);
+  });
 }
 
 /** Replies the owner approved and photos they sent while Google was disconnected: post them now. */
@@ -109,6 +118,8 @@ export async function selectLocation(ctx: AppContext, accountId: string, loc: Go
   const taken = await ctx.db.query(`SELECT 1 FROM accounts WHERE google_location_id = $1 AND id <> $2 AND status <> 'deleted'`, [loc.locationId, accountId]);
   const takenMsg = "That business profile is already connected to another Profile Pilot account. Sign in to that account, or contact support if it isn't yours.";
   if (taken.rowCount) throw new UserFacingError(takenMsg);
+  const before = await requireAccount(ctx, accountId);
+  if (before.google_location_id && before.google_location_id !== loc.locationId) await leaveProfile(ctx, accountId);
   let r;
   try {
     r = await ctx.db.query<{ consent_at: Date | null }>(
@@ -147,6 +158,7 @@ export async function giveConsent(ctx: AppContext, accountId: string, source: st
 
 export async function sendOptInPrompt(ctx: AppContext, account: Account): Promise<void> {
   if (!billingLive(account)) return;
+  if (account.sms_opt_in_at) return; // already said YES (they are giving permission again for a new profile)
   const now = ctx.clock.now();
   // At most one opt-in prompt a day, so a confused owner isn't spammed.
   if (account.opt_in_prompted_at && now.getTime() - account.opt_in_prompted_at.getTime() < 24 * HOUR) return;

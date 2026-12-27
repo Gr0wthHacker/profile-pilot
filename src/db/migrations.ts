@@ -328,4 +328,26 @@ CREATE INDEX jobs_runnable_priority ON jobs (status, priority DESC, run_at, seq)
 ALTER TABLE accounts ADD COLUMN carrier_chosen_at timestamptz;
 `,
   },
+  {
+    id: "008_accounts",
+    sql: `
+-- A subscription that lapsed (failed payments, not a request to leave) keeps the account until offboard_at, so the owner can restart it.
+ALTER TABLE accounts ADD COLUMN billing_ended_at timestamptz;
+ALTER TABLE accounts ADD COLUMN subscription_ends_at timestamptz;   -- cancelled in Stripe's portal, still running until this date
+ALTER TABLE accounts ADD COLUMN payment_action_url text;            -- Stripe's page where the owner confirms a payment with their bank
+-- A new mobile number waits here until a YES arrives from it.
+ALTER TABLE accounts ADD COLUMN pending_mobile text;
+ALTER TABLE accounts ADD COLUMN pending_mobile_at timestamptz;
+ALTER TABLE accounts ADD COLUMN pending_email text;                 -- a new email address waits here until its link is used
+CREATE INDEX accounts_pending_mobile ON accounts (pending_mobile) WHERE pending_mobile IS NOT NULL;
+CREATE INDEX accounts_email_live ON accounts (email) WHERE status <> 'deleted';
+-- Name, number and email of a closed account are cleared once its consent records are too old to matter.
+ALTER TABLE accounts ADD COLUMN identity_purged_at timestamptz;
+-- The number a texting consent was given for: the account's number can change later.
+ALTER TABLE consent_records ADD COLUMN phone text;
+UPDATE consent_records c SET phone = a.mobile FROM accounts a WHERE a.id = c.account_id;
+-- A text that goes to a number other than the account's current one (confirming a new number, or telling the old one).
+ALTER TABLE messages ADD COLUMN to_mobile text;
+`,
+  },
 ];

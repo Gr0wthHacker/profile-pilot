@@ -1,13 +1,14 @@
 import { checkForwarding, forwardingTestTimeout, processCall, provisionNumber, queueForwardingChecks, releaseNumber, sweepCall } from "../calls/service.js";
 import type { AppContext } from "../context.js";
-import { offboard, purgeExpired, sweepOffboarding } from "../services/offboarding.js";
-import { sendCheckoutReminder, sendTrialEndingText } from "../services/billing.js";
+import { offboard, purgeExpired, sendClosedEmail, sweepOffboarding } from "../services/offboarding.js";
+import { sendBillingEndedNotice, sendCheckoutReminder, sendTrialEndingText, syncStripeCustomer } from "../services/billing.js";
 import { afterOptIn, dayThreeCheckIn, dueForNoPostNudge, enableReviewNotifications, sendNoPostNudge } from "../services/onboarding.js";
 import { deliverMessage, sendEmailCopy } from "../services/messaging.js";
 import { processPhoto } from "../services/photos.js";
 import { checkReplyState, expireDraft, expireOverdue, handleReviewNotification, postReply, promptNext, reconcileReviews, sendRejectedNotice } from "../services/reviews.js";
 import { nextSendableTime } from "../lib/time.js";
 import { queueDueSummaries, sendWeeklySummary } from "../services/summary.js";
+import { sendNewEmailLink } from "../services/details.js";
 import { sendSignupEmail } from "../services/signup.js";
 import { RetryAfterError } from "../lib/http.js";
 import { type Account, GoogleDisconnectedError, isServiceable } from "../services/accounts.js";
@@ -54,6 +55,10 @@ const handlers: { [T in JobType]: Handler<T> } = {
   },
   "google.enable_notifications": (ctx, p) => enableReviewNotifications(ctx, p.accountId),
   "account.signup_email": (ctx, p) => sendSignupEmail(ctx, p.accountId, p.kind),
+  "account.confirm_new_email": (ctx, p) => sendNewEmailLink(ctx, p.accountId),
+  "account.closed_email": (ctx, p) => sendClosedEmail(ctx, p.accountId),
+  "billing.ended_notice": (ctx, p) => sendBillingEndedNotice(ctx, p),
+  "billing.sync_customer": (ctx, p) => syncStripeCustomer(ctx, p.accountId),
 };
 
 /** Recurring work, run every few minutes: Monday summaries, expired drafts, daily per-account checks, the daily purge. */

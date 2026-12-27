@@ -275,7 +275,7 @@ describe("setup page", () => {
     const app = await buildServer(t.ctx);
     const exp = Math.floor(t.clock.now().getTime() / 1000) + 3600;
     const value = `${accountId}.0.${exp}`;
-    const cookie = `pp_session=${value}.${hmac(t.ctx.sessionSecret, `session:${value}`)}`;
+    const cookie = `__Host-pp_session=${value}.${hmac(t.ctx.sessionSecret, `session:${value}`)}`;
     const get = (url: string) => app.inject({ method: "GET", url, headers: { cookie } });
     const post = (url: string, form: Record<string, string>) =>
       app.inject({ method: "POST", url, headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, payload: new URLSearchParams(form).toString() });
