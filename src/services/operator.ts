@@ -398,7 +398,8 @@ export async function needsYou(ctx: AppContext): Promise<NeedsYou[]> {
     `SELECT type, count(*)::int AS n, count(*) FILTER (WHERE finished_at >= $2)::int AS recent FROM jobs WHERE status = 'failed' AND finished_at >= $1 AND ${JOB_NOISE} GROUP BY 1 ORDER BY 2 DESC, 1`,
     [ago(7), ago(1)],
   );
-  for (const j of jobs.rows) out.push({ kind: "job", daily: num(j.recent) > 0, text: `${jobLabel(j.type)}: failed ${times(num(j.n))} in 7 days${num(j.recent) ? `, ${num(j.recent)} since yesterday` : ""}.` });
+  // One failed run of something that comes round again tomorrow isn't worth an email. Several at once is.
+  for (const j of jobs.rows) out.push({ kind: "job", daily: num(j.recent) >= (COMES_ROUND.has(j.type) ? 3 : 1), text: `${jobLabel(j.type)}: failed ${times(num(j.n))} in 7 days${num(j.recent) ? `, ${num(j.recent)} since yesterday` : ""}.` });
 
   const texts = await ctx.db.query<{ id: string; name: string; n: number; error: string | null }>(
     `SELECT a.id, ${NAME_SQL} AS name, count(*)::int AS n, max(m.error) AS error FROM messages m JOIN accounts a ON a.id = m.account_id
@@ -433,7 +434,7 @@ export async function needsYou(ctx: AppContext): Promise<NeedsYou[]> {
     // Every day from three days before the first charge until the day after it. Later than that, Mondays only.
     const left = s.trial_ends_at ? s.trial_ends_at.getTime() - now.getTime() : null;
     const chargeSoon = left !== null && left < 3 * DAY && left > -DAY;
-    const charge = !s.trial_ends_at ? "" : left! > 0 ? `, and the first charge is ${shortDate(localParts(s.trial_ends_at, OPERATOR_TZ))}` : ", and the trial is over, so they are paying for nothing";
+    const charge = !s.trial_ends_at ? "" : left! > 0 ? `, and the first charge is ${shortDate(localParts(s.trial_ends_at, OPERATOR_TZ))}` : ", and the trial is over, so they may be paying for nothing";
     out.push({ kind: "setup", accountId: s.id, daily: chargeSoon || s.created_at >= ago(2), text: `${s.name}: ${STATES[s.state].replace("Setup: ", "setup stopped, ")}. Signed up ${shortDate(localParts(s.created_at, OPERATOR_TZ))}${charge}.` });
   }
 

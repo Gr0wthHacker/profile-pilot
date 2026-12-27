@@ -482,6 +482,8 @@ describe("the morning email", () => {
     await giveUp(t, (await enqueue(t.ctx, "account.offboard", { accountId: closing.id, reason: "x" }))!);
     await giveUp(t, (await enqueue(t.ctx, "review.reconcile", { accountId: owes.id }))!, "Google is not connected for this account"); // not ours to fix
 
+    await giveUp(t, (await enqueue(t.ctx, "review.reconcile", { accountId: owes.id }))!, "socket hang up"); // runs again tomorrow by itself
+
     const items = await needsYou(t.ctx);
     const daily = (kind: string) => items.filter((i) => i.kind === kind && i.daily).map((i) => i.accountId ?? i.text);
     expect(daily("setup").sort()).toEqual([fresh, charged].sort());
