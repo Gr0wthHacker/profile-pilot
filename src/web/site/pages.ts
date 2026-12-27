@@ -485,14 +485,14 @@ export function startPage(f: SiteFacts, token: string, error?: string, values: F
   const body = html`
 <section class="band canary page-top fill"><div class="wrap start-grid">
 <div class="start-intro"><h1>Start your free trial</h1>
-<p class="lead">Tell us where to reach you, and finish the rest from the link we email you.</p></div>
+${f.invited ? html`<p class="lead">${f.invited.name ? `${f.invited.name}, your` : "Your"} first ${f.trialDays} days are free.</p>` : ""}<p class="lead">Tell us where to reach you, and finish the rest from the link we email you.</p></div>
 <div class="start-form">${signupForm(f, token, error, values)}</div>
 <div class="start-next"><h2 class="small">What happens next</h2>
 <ol class="next">${setupSteps(f).slice(1).map(([h, p]) => html`<li><span><strong>${h}.</strong> ${p}</span></li>`)}</ol>
 <p>${f.calls ? `Pilot is $${PRICE.pilot} a month and Pilot + Calls is $${PRICE.calls}` : `It's $${PRICE.pilot} a month`} after ${f.trialDays} days.</p>
 <p>Stopped part way? Fill in the form again with the same mobile and we'll send you a new link. All set up? <a href="/login">Sign in</a></p></div>
 </div></section>`;
-  return sitePage(f, { path: "/start", title: `${error ? "Error: " : ""}Start your free trial | Profile Pilot`, description: `Try Profile Pilot free for ${f.trialDays} days. Review replies, job photos and your Google numbers, all by text.`, top: "canary", noindex: Boolean(error) }, body);
+  return sitePage(f, { path: "/start", title: `${error ? "Error: " : ""}Start your free trial | Profile Pilot`, description: `Try Profile Pilot free for ${f.trialDays} days. Review replies, job photos and your Google numbers, all by text.`, top: "canary", noindex: Boolean(error || f.invited) }, body);
 }
 
 /** Public pages that aren't about selling: terms, privacy, "check your email", errors. */
@@ -501,14 +501,14 @@ export function plainPage(f: SiteFacts, path: string, title: string, description
 }
 
 /** The answer to every sign-up, whether or not the number already has an account. */
-export function checkEmailPage(f: SiteFacts): string {
+export function checkEmailPage(f: SiteFacts, form = "/start"): string {
   return plainPage(
     f,
     "/signup",
     "Check your email",
     "Your setup link is on its way.",
     html`<h1>Check your email</h1><p class="lead">We've emailed you a link to continue setting up Profile Pilot. It works once and expires after an hour.</p>
-<p>If that mobile number already has a Profile Pilot account, the link goes to the email address on that account instead. Nothing arrived after a few minutes? Check your spam folder, or <a href="/start">sign up again</a>.</p>`,
+<p>If that mobile number already has a Profile Pilot account, the link goes to the email address on that account instead. Nothing arrived after a few minutes? Check your spam folder, or <a href="${form}">sign up again</a>.</p>`,
     true,
   );
 }

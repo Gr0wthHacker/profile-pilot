@@ -5,6 +5,7 @@
  *   npm run ops -- customer <name, business, mobile, email or id>
  *   npm run ops -- failed-jobs
  *   npm run ops -- retry <job id> [why]
+ *   npm run ops -- invites, and "invite" to make, show and withdraw one
  *   npm run ops -- notices, and "notice" to write, test and send one (README, "Telling customers about a change")
  * In the production image (no tsx there): node dist/scripts/ops.js status
  */
@@ -45,6 +46,7 @@ import {
   when,
   writeNotice,
 } from "../src/services/operator.js";
+import { cancelInvite, createInvite, inviteMessage, inviteWarnings, listInvites } from "../src/services/invite-console.js";
 import { cancelsUnfinished } from "../src/services/unfinished.js";
 
 const USAGE = [
@@ -53,6 +55,10 @@ const USAGE = [
   "  customer <query>      find by name, business, mobile, email or id; one match shows its history",
   "  failed-jobs           jobs that gave up in the last 7 days",
   "  retry <job id> [why]  run a failed job again",
+  "  invites               personal invites and how each is going",
+  '  invite new "<first name>" "<business>" [--mobile <number>] [--email <address>] [--days <free days>] [--note "<private note>"]',
+  "  invite show <id>      the message to send, again",
+  "  invite withdraw <id>",
   "  notices               notices to customers about a price or terms change",
   '  notice new <all|pilot|calls> <YYYY-MM-DD> "<subject>" <file with the message>',
   "  notice show <id>      the email, how many get it, and how it went",
@@ -72,10 +78,63 @@ export async function runOps(ctx: AppContext, argv: string[], print: (line: stri
     print(r.message);
     return r.ok ? 0 : 1;
   }
+  if (command === "invites") return invites(ctx, print);
+  if (command === "invite") return invite(ctx, rest, print, who);
   if (command === "notices") return notices(ctx, print);
   if (command === "notice") return notice(ctx, rest, print, who);
   print(USAGE);
   return 2;
+}
+
+async function invites(ctx: AppContext, print: (line: string) => void): Promise<number> {
+  const all = await listInvites(ctx);
+  if (!all.length) print("None.");
+  for (const i of all) print(`${i.id}  ${i.account_name ?? i.business_name ?? "(details deleted)"}${i.first_name ? `, ${i.first_name}` : ""}: ${i.status}. ${i.free_days} free days${i.note ? `. ${scrub(i.note)}` : ""}`);
+  return 0;
+}
+
+async function invite(ctx: AppContext, args: string[], print: (line: string) => void, who: string): Promise<number> {
+  const [step, ...more] = args;
+  if (step === "new") {
+    const words: string[] = [];
+    const flags: Record<string, string> = {};
+    for (let i = 0; i < more.length; i++) {
+      const flag = /^--(mobile|email|days|note)$/.exec(more[i]!)?.[1];
+      if (flag && more[i + 1] !== undefined) flags[flag] = more[++i]!;
+      else words.push(more[i]!);
+    }
+    if (words.length !== 2) {
+      print('Give the first name and the business name, each in quotes: invite new "Maria" "Rivera Plumbing"');
+      return 2;
+    }
+    const r = await createInvite(ctx, who, { firstName: words[0]!, businessName: words[1]!, ...flags });
+    print(r.message);
+    return r.id ? showInvite(ctx, r.id, print) : 1;
+  }
+  const id = more[0] ?? "";
+  if (!isUuid(id) || !["show", "withdraw"].includes(step ?? "")) {
+    print(USAGE);
+    return 2;
+  }
+  if (step === "show") return showInvite(ctx, id, print);
+  const r = await cancelInvite(ctx, who, id);
+  print(r.message);
+  return r.ok ? 0 : 1;
+}
+
+async function showInvite(ctx: AppContext, id: string, print: (line: string) => void): Promise<number> {
+  const i = (await listInvites(ctx, id))[0];
+  if (!i) {
+    print("There is no such invite.");
+    return 1;
+  }
+  print(`${i.id}: ${i.status}`);
+  if (i.phase !== "not_opened" && i.phase !== "opened") return 0;
+  for (const w of await inviteWarnings(ctx, i)) print(`Note: ${w}`);
+  if (ctx.config.PUBLIC_BASE_URL.startsWith("http://localhost")) print("Note: set PUBLIC_BASE_URL to your site's address first, or the link below won't work.");
+  print("");
+  print(inviteMessage(ctx, i));
+  return 0;
 }
 
 async function notices(ctx: AppContext, print: (line: string) => void): Promise<number> {
@@ -198,7 +257,7 @@ async function main(): Promise<number> {
   }
   // The commands only read and write the database. Every outside service stays a mock, so running this from a
   // laptop needs no other key and can't text, post or charge anything. The rest only decides what is shown.
-  const shown = ["DATABASE_SSL", "BACKUP_PUBLIC_KEY", "API_CONTENT_RETENTION_DAYS", "UNFINISHED_SETUP", "OPERATOR_EMAILS", "PUBLIC_BASE_URL", "SUPPORT_EMAIL", "SUPPORT_HOURS_TEXT", "COMPANY_NAME", "COMPANY_POSTAL_ADDRESS"];
+  const shown = ["DATABASE_SSL", "BACKUP_PUBLIC_KEY", "API_CONTENT_RETENTION_DAYS", "UNFINISHED_SETUP", "TRIAL_DAYS", "OPERATOR_EMAILS", "PUBLIC_BASE_URL", "SUPPORT_EMAIL", "SUPPORT_HOURS_TEXT", "COMPANY_NAME", "COMPANY_POSTAL_ADDRESS"];
   const config = loadConfig({ DATABASE_URL: url, ...Object.fromEntries(shown.map((k) => [k, process.env[k]])), ADAPTER_MODE: "mock" });
   const db = createPgDb(url, { ssl: config.DATABASE_SSL, max: 2 });
   const ctx = createContext({ config, db, adapters: buildAdapters(config), clock: systemClock, log: silentLogger });

@@ -63,7 +63,8 @@ describe("error reports", () => {
       await s.reporter.flush(1000);
     }
     expect(s.sent).toHaveLength(errors.length);
-    const all = s.sent.map((r) => r.raw).join("\n");
+    // Each report carries a random id, which spells one of these once in a while.
+    const all = s.sent.map((r) => r.raw.replace(/"event_id":"[0-9a-f]{32}"/g, "")).join("\n");
     for (const x of secrets) expect(all).not.toContain(x);
     expect(s.sent[0]!.event.exception.values[0].value).toContain("failed with 400");
     expect(s.sent[0]!.event.tags.status).toBe("400");

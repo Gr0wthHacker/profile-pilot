@@ -574,6 +574,51 @@ CREATE TABLE backups (
 `,
   },
   {
+    id: "019_invites",
+    sql: `
+-- A personal invite to try the service: a single-use link with a longer free trial, made by an operator.
+CREATE TABLE invites (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  token text NOT NULL UNIQUE,     -- readable, so the message with the link can be copied again. It gives a longer trial and nothing else
+  created_at timestamptz NOT NULL,
+  created_by text NOT NULL,
+  first_name text,                -- these five are cleared once the trial starts, or the invite is withdrawn or runs out
+  business_name text,
+  mobile text,
+  email text,
+  note text,
+  free_days int NOT NULL,
+  expires_at timestamptz NOT NULL,
+  opened_at timestamptz,          -- first seen in a real browser, as far as we can tell
+  withdrawn_at timestamptz,
+  account_id uuid REFERENCES accounts(id) ON DELETE SET NULL, -- the sign-up it was used for. A sign-up that is deleted gives the invite back
+  signed_up_at timestamptz
+);
+CREATE INDEX invites_account ON invites (account_id);
+ALTER TABLE accounts ADD COLUMN trial_days int;               -- free days promised by an invite. Null: TRIAL_DAYS
+ALTER TABLE accounts ADD COLUMN setup_moved_at timestamptz;   -- last step forward in setup that no other column dates (Google connected, profile picked)
+-- The business had a free trial on an earlier account, found once Google was connected: what was decided. paid | took_over | allowed
+ALTER TABLE accounts ADD COLUMN repeat_trial text;
+
+-- What an owner said about the service: the one check-in question by text, and why they left.
+CREATE TABLE owner_feedback (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  account_id uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  kind text NOT NULL,             -- checkin | leaving
+  asked_at timestamptz NOT NULL,
+  message_id uuid,                -- checkin: the text that asked
+  answered_at timestamptz,
+  reason text,                    -- leaving: which of the choices
+  answer text,                    -- their own words. Cleared after a year
+  held_text text,                 -- a text that could be the answer or a reply to the review waiting. They were asked which
+  held_draft_id uuid,
+  held_at timestamptz,
+  UNIQUE (account_id, kind)
+);
+CREATE INDEX owner_feedback_answered ON owner_feedback (answered_at) WHERE answered_at IS NOT NULL;
+`,
+  },
+  {
     id: "020_review3",
     sql: `
 -- Setup was unfinished in a database copy we restored. They may have finished since, so nothing cancels them by itself.

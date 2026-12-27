@@ -18,7 +18,7 @@ Profile Pilot looks after a local business's Google Business Profile by text. Th
 - **Signing in.** By a link emailed to the address on the account (typed as an email or a mobile number, so it works without the phone), or with the connected Google account. The page answers the same way whether or not there is an account.
 - **Account settings** (`/account`). A new mobile number takes over only after a YES from it (stored as that number's own opt-in), and the old number is told; it is also the way back for an owner whose old number was lost or reassigned, even if its new holder texted STOP. A new email takes over through a link sent there, and the old address is told. Name and time zone, a different Google profile (which asks for permission to post again), and "Download my data" (JSON).
 - **Sign-up by emailed link.** The sign-up form always answers "check your email", whether or not the mobile number already has an account, and does the same work either way (the email goes from a job). A new number gets a link to confirm the email typed; that link is the way into setup. A number whose sign-up was never confirmed is replaced by the new one. Any other existing account gets a one-time sign-in link at the email already on file, never the one typed. Rate limits: 5 sign-ups an hour per network, 3 a day per number, 3 emails a day per account. With mock email, `/dev/outbox` shows what was sent.
-- **Stripe trial and billing** (14 days, then $24 a month or $240 a year; Checkout and the customer portal). One trial per mobile, email, Google account and profile; someone who has had theirs is told the card is charged today. An abandoned checkout gets one reminder email.
+- **Stripe trial and billing** (14 days, then $24 a month or $240 a year; Checkout and the customer portal). One trial per mobile, email, Google account and profile; someone who has had theirs is told the card is charged today, or asked before anything is charged when only the Google profile gives it away. An abandoned checkout gets one reminder email.
 - **A subscription that lapses** (Stripe gave up on the card, or the trial ended with none) puts work on hold and keeps the account for `BILLING_GRACE_DAYS` (14): one notice at once, one 3 days before the end, and a Restart button on the history page (charged that day, no second trial). Then the account closes. Cancelling on purpose, in Stripe's portal or on our site, still closes it straight away. Either way a closing is confirmed by email.
 - **Setup never finished.** Nobody is charged for it: the trial is cancelled before the charge, and they can come back for it later. See "Setup never finished" below.
 - **Refunds.** The first payment, monthly or yearly, is refunded in full if the owner asks within 30 days (`REFUND_POLICY_TEXT`). A text like "refund" or "I want my money back" gets one answer, alerts us, and is never read as a review reply. A person gives the refund, in Stripe (RUNBOOK.md).
@@ -53,7 +53,7 @@ With `ADAPTER_MODE=mock` (the default) nothing leaves your machine: Google, Teln
 
 ```
 src/adapters   mock and live clients for each service
-src/services   reviews, photos, summary, onboarding, billing, inbound texts, offboarding
+src/services   reviews, photos, summary, onboarding, billing, inbound texts, offboarding, invites, feedback
 src/queue      job queue and worker (scheduler tick every 5 minutes)
 src/web        setup and account pages, webhooks, sessions
 src/web/site   the public site: copy and sample data (content.ts), pages, drawn job photos
@@ -144,6 +144,7 @@ One person can run this in about ten minutes a day. Set `OPERATOR_EMAILS` to you
 | Send the setup text again | They're stuck on the YES text. Same text and same three a day limit as their own "Text me again" button, 8 AM to 9 PM their time |
 | Email them a sign-in link | They can't get back in, or stopped half way through setup |
 | Clear the dispute hold | A dispute was lost or settled and you want to keep them |
+| Let them keep the free trial | Setup is waiting because the business had a trial on an earlier account, and you know why that's fine |
 | Extend the trial | They need more time. Changes it in Stripe, up to 30 days at a go |
 | Put on hold, take off hold | Stop all drafting and posting while you sort something out. Stripe keeps charging |
 | Close the account | They asked, or you decided to. Can't be undone |
@@ -162,12 +163,35 @@ npm run ops -- status
 npm run ops -- customer "rivera plumbing"
 npm run ops -- failed-jobs
 npm run ops -- retry <job id> "why"
+npm run ops -- invites
 npm run ops -- notices
 ```
 
 In the production image, use `node dist/scripts/ops.js status`.
 
 **What the numbers mean.** Monthly revenue is worked out from each paying customer's plan (a yearly plan counts a twelfth), not from Stripe's reports. A trial counts as paid once the subscription is still active a day after the trial ended. Speed is measured from when we heard about a review. Costs are estimates from message counts and call minutes with the unit prices in `UNIT_COSTS` (`src/services/operator.ts`): check them against your first real bills.
+
+## Personal invites and the first owners
+
+**Invites** (`/ops/invites`, `src/services/invites.ts`). You type a first name and a business name, a mobile and email if you have them, the free days (30 unless you change it, 90 at most) and a private note. You get a link and a short message to send from your own phone or mail. The app never texts or emails an invited person: they haven't agreed to anything.
+
+- The link opens the sign-up form filled in, with the longer trial on it. The texting box is never ticked for them. The same number of days is on the card page, in Stripe, and behind the dates in every email, because it is kept on the account (`accounts.trial_days`).
+- It works while sign-up is closed with `SIGNUP_INVITE_CODE`. The shared `/start?invite=CODE` link still works too, with the usual trial.
+- It works for one sign-up, for two weeks. It counts as used once the emailed link of that sign-up is opened. Until then the form can be sent again, to fix a typo, and the new sign-up replaces the old one. Opening the link uses nothing up, so previews, mail scanners and second thoughts do no harm. A sign-up deleted after a week without a card gives the invite back.
+- It gives no second trial. The form says so, and the card page has the price before anyone pays.
+- The list shows not opened, opened, which setup step, live. "Opened" is a guess: known preview robots are left out, but a mail scanner that runs a real browser isn't.
+- The name, number, email and note are deleted when their trial starts, when you withdraw it, or within a day of it running out. Open invites are left out of the database copies.
+
+**Stuck in setup.** The overview lists everyone at the same step for more than a day, with words you could send. Nothing goes by itself.
+
+**How is it going?** One text, once, from a week after their first reply went up: "How is Profile Pilot working for you? Text us one line, good or bad. A person reads it." It goes between 10 AM and 5 PM their time, Tuesday to Saturday, when nothing is waiting for their answer and it has been quiet for two hours. Never to someone closing, on hold or behind on payment. Their answer alerts you and is on their page (`src/services/feedback.ts`).
+
+- STOP, HELP, LINK, a refund request and an hours change still mean what they mean. Anything else is the answer, "yes" and a thumbs-up included, and is never read as an approval.
+- If a review draft arrives before they answer, YES and SKIP are for the draft (a YES within 90 seconds of it is checked first). Other words are asked about once: "Text REVIEW or ANSWER". Nothing is posted without being read back.
+
+**Why they left.** After someone cancels on the web, the page that says it's done has one optional question. Someone who left by text or in Stripe gets the same question as a link in the email that says the account is closed, and what they told Stripe's own form is kept. By text there is no question: STOP and CANCEL are opt-outs, and the one text allowed after an opt-out may only confirm it. The reasons are on the overview and in the Monday email. What people write is deleted after a year.
+
+**A business that had its trial before.** Mobile and email are checked before the card. The Google profile is only known later, so it is checked before they give permission to post (`src/services/repeat-trial.ts`). One page then says that this business had its trial and nothing has been charged, and offers: pay today (the amount is on the button), "I took over this business after that" (the trial goes on, once for each profile, and you are told), another profile, or cancel. Someone who does nothing hasn't finished setup, so they are cancelled before any charge. A declined card changes nothing. "Let them keep the free trial" on their page in `/ops` settles it by hand.
 
 ## Billing emails
 
@@ -246,7 +270,7 @@ In order. Details for each account are in the next section.
 18. Take out business insurance. Read `INCIDENT.md`, the plan for a leak or break-in, fill in its blanks and have the lawyer check its deadlines.
 19. Once Google approves: enable the APIs, including the v4 My Business API, and run the live test script on your own profile. Never post or ask for a test review: use real ones, or CATCHUP on older ones.
 20. Close the test accounts, activate Stripe, create the two live prices, the live webhook and a restricted key, set the invoice footer and a short statement descriptor, choose Radar Lite, and swap in the live values.
-21. Set `SIGNUP_INVITE_CODE` and send 5 to 10 trade owners the link `/start?invite=CODE` (any page works, and the code stays in the form while they look around), with a free first month (`/ops`, Extend the trial). Clear the code to open sign-up when the numbers in the readiness document say so.
+21. Set `SIGNUP_INVITE_CODE` to a word you give nobody, so sign-up is closed. In `/ops`, under Invites, make a personal invite for each of 5 to 10 trade owners you know (30 free days unless you change it) and send each message from your own phone. Look at the overview every day that week: it shows who is stuck and what you could write to them. Clear the code to open sign-up when the numbers in the readiness document say so.
 22. For Pilot + Calls, later: ask a telecom lawyer about recording and carrier rules, create the Telnyx Call Control application, buy the test-call number, turn on Number Lookup, create the Deepgram key, add the $39 monthly and $390 yearly Stripe prices, add missed-call texts to the campaign, dial the forwarding codes on real phones, and set `CALLS_TIER_ENABLED=true`.
 
 ## Accounts and keys you need to create

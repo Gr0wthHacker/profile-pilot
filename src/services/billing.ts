@@ -5,6 +5,7 @@ import type { Db } from "../db/db.js";
 import { DAY, HOUR, isoDate, localParts, nextSendableTime, shortDate } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
 import { type Account, getAccount, isServiceable, requireAccount } from "./accounts.js";
+import { saveStripeReason } from "./feedback.js";
 import { sendToOwner } from "./messaging.js";
 import { requestCancellation, scheduleLapsedClosing, undoScheduledCancellation } from "./offboarding.js";
 import { hitRateLimit } from "./ratelimit.js";
@@ -37,9 +38,9 @@ export function annualOffered(ctx: AppContext, plan: Plan = "pilot"): boolean {
   return Boolean(plan === "calls" ? ctx.config.STRIPE_PRICE_CALLS_ANNUAL : ctx.config.STRIPE_PRICE_PILOT_ANNUAL);
 }
 
-/** Free days this account's next checkout gets. None after a first subscription, on this account or an earlier one. */
+/** Free days this account's next checkout gets: what their invite promised, or TRIAL_DAYS. None after a first subscription, on this account or an earlier one. */
 export async function trialDaysFor(ctx: AppContext, account: Account): Promise<number> {
-  return account.stripe_subscription_id || (await trialUsedBefore(ctx, account)) ? 0 : ctx.config.TRIAL_DAYS;
+  return account.stripe_subscription_id || (await trialUsedBefore(ctx, account)) ? 0 : (account.trial_days ?? ctx.config.TRIAL_DAYS);
 }
 
 export async function startCheckout(ctx: AppContext, account: Account, plan: Plan = "pilot", interval: BillingInterval = "month"): Promise<string> {
@@ -223,6 +224,7 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
       await ctx.db.query(`UPDATE accounts SET billing_status = 'canceled', billing_event_at = COALESCE($2, billing_event_at) WHERE id = $1`, [a.id, ev.created ?? null]);
       // Ending the subscription on purpose (in Stripe's portal) is leaving: revoke Google access and delete data.
       if (!closing) await requestCancellation(ctx, a.id, "subscription ended");
+      if (!closing) await saveStripeReason(ctx, a.id, ev.feedback, ev.comment);
       return;
     }
     case "trial_will_end": {
@@ -481,13 +483,14 @@ export async function sendCheckoutReminder(ctx: AppContext, accountId: string): 
   const a = await getAccount(ctx, accountId);
   if (!a || a.status !== "pending" || a.billing_status !== "none" || a.checkout_reminder_at) return;
   await ctx.db.query(`UPDATE accounts SET checkout_reminder_at = $2 WHERE id = $1`, [a.id, ctx.clock.now()]);
-  const trial = (await trialDaysFor(ctx, a)) > 0;
+  const days = await trialDaysFor(ctx, a);
+  const trial = days > 0;
   await ctx.adapters.email.send({
     to: a.email,
     subject: "Profile Pilot: your setup isn't finished",
     text:
-      `Hi ${a.owner_name.split(/\s+/)[0]},\n\nYou started setting up Profile Pilot but didn't add a card, so ${trial ? `your ${ctx.config.TRIAL_DAYS}-day free trial hasn't started` : "your plan hasn't started"} and nothing has been charged.\n\n` +
-      `To pick up where you left off, sign up again at ${ctx.config.PUBLIC_BASE_URL} with the same mobile number and we'll email you a link straight back in.\n\n` +
+      `Hi ${a.owner_name.split(/\s+/)[0]},\n\nYou started setting up Profile Pilot but didn't add a card, so ${trial ? `your ${days}-day free trial hasn't started` : "your plan hasn't started"} and nothing has been charged.\n\n` +
+      `To pick up where you left off, enter your mobile number or email at ${ctx.config.PUBLIC_BASE_URL}/login and we'll email you a link straight back in.\n\n` +
       `If you've changed your mind, there's nothing to do: this is the only reminder we'll send, and unfinished sign-ups are deleted after 7 days.\n\nProfile Pilot${companyLines(ctx)}`,
   });
 }

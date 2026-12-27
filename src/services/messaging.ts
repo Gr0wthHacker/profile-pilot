@@ -47,6 +47,7 @@ export type OutboundKind =
   | "account_changed"
   | "nudge"
   | "checkin"
+  | "feedback_ask"
   | "info"
   | "calls_setup"
   | "calls_verified"
@@ -97,6 +98,7 @@ const AT_NIGHT: Record<OutboundKind, "any" | "answer" | "day"> = {
   billing_ended: "day",
   nudge: "day",
   checkin: "day",
+  feedback_ask: "day",
   calls_released: "day",
   calls_still_forwarding: "day",
   calls_check: "day",
@@ -137,6 +139,7 @@ const SUBJECTS: Record<OutboundKind, string> = {
   account_changed: "Your account details",
   nudge: "Time for a new photo?",
   checkin: "Your first few days",
+  feedback_ask: "How is it going?",
   info: "Message",
   calls_setup: "Your call line is ready",
   calls_verified: "Call forwarding works",
@@ -292,7 +295,7 @@ export async function sendHeldQuestion(ctx: AppContext, accountId: string): Prom
 export const OPT_OUT_CHECK = "Profile Pilot: did you want these texts to stop? Reply STOP and I'll cancel your account. If not, you don't need to do anything.";
 
 /** Texts that end on something a person answers with a yes or a no, though we never wait for an answer to them. */
-const INVITES_AN_ANSWER = /If that was you, all good\.|If that's wrong, open your profile|If you answered them all, great\.|If you didn't answer it, forwarding|Do you mean |^Is that 5 in the morning|If you mean next year|Text LINK for your review link|Reply CATCHUP and I'll/;
+const INVITES_AN_ANSWER = /If that was you, all good\.|If that's wrong, open your profile|If you answered them all, great\.|If you didn't answer it, forwarding|Do you mean |^Is that 5 in the morning|If you mean next year|Text LINK for your review link|Reply CATCHUP and I'll|How is Profile Pilot working for you|Text REVIEW or ANSWER/;
 
 /**
  * What our newest text was, when it wasn't a question we act on: a notice that invites an answer of its own

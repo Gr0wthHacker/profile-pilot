@@ -26,10 +26,16 @@ import {
   setSession,
   startOAuthBinding,
 } from "./session.js";
+import { findInvite, noteInviteOpened } from "../services/invites.js";
+import { invitedFacts, invitedValues, inviteOverPage, looksLikeAPerson } from "./invite.js";
 import { checkEmailPage, homePage, startPage } from "./site/pages.js";
 import { sendSite, siteFacts } from "./site/routes.js";
 import { smsDisclosure } from "./legal.js";
+import { leavingToken, noteAskedWhy } from "../services/feedback.js";
+import { leavingForm, registerLeaving } from "./leaving.js";
 import { registerAccountPages } from "./account.js";
+import { repeatTrial } from "../services/repeat-trial.js";
+import { registerRepeatTrial } from "./repeat-trial.js";
 import { finishOperatorSignIn } from "./operator.js";
 import { errorPage, html, page } from "./views.js";
 
@@ -65,30 +71,53 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
 
   // ---------- Landing and sign-up ----------
 
+  /** The code in this very link, not one remembered from an earlier visit. */
+  const inviteInLink = (req: FastifyRequest) => fields(req.query).invite;
+
   app.get("/", async (req, reply) => {
     if (await current(req)) return reply.redirect("/onboarding");
-    return sendSite(req, reply, homePage(siteFacts(ctx), formToken(ctx, req, reply), { invite: inviteCode(ctx, req, reply) }), "private, no-cache");
+    if (await findInvite(ctx, inviteInLink(req))) return reply.redirect(`/start?invite=${encodeURIComponent(inviteInLink(req)!)}`);
+    // A personal invite remembered from an earlier visit goes along with the form, unless it has been used or is over.
+    const token = formToken(ctx, req, reply);
+    const code = inviteCode(ctx, req, reply);
+    const personal = await findInvite(ctx, code);
+    if (personal?.state === "open") return sendSite(req, reply, homePage(invitedFacts(ctx, personal.invite), token, invitedValues(personal.invite)), "no-store");
+    return sendSite(req, reply, homePage(siteFacts(ctx), token, { invite: personal ? undefined : code }), "private, no-cache");
   });
 
   app.get("/start", async (req, reply) => {
     if (await current(req)) return reply.redirect("/onboarding");
-    return sendSite(req, reply, startPage(siteFacts(ctx), formToken(ctx, req, reply), undefined, { invite: inviteCode(ctx, req, reply) }), "private, no-cache");
+    // A personal invite. Opening the link changes nothing: previews, scanners and second thoughts must not use it up.
+    const token = formToken(ctx, req, reply);
+    const code = inviteCode(ctx, req, reply);
+    const personal = await findInvite(ctx, code);
+    if (personal && personal.state !== "open") {
+      // Only the link itself says it's over. One remembered from an earlier visit is simply forgotten.
+      if (inviteInLink(req)) return sendSite(req, reply.code(410), inviteOverPage(ctx, personal.state), "no-store");
+      return sendSite(req, reply, startPage(siteFacts(ctx), token), "private, no-cache");
+    }
+    if (personal) {
+      if (looksLikeAPerson(req)) await noteInviteOpened(ctx, personal.invite.id);
+      return sendSite(req, reply, startPage(invitedFacts(ctx, personal.invite), token, undefined, invitedValues(personal.invite)), "no-store");
+    }
+    return sendSite(req, reply, startPage(siteFacts(ctx), token, undefined, { invite: code }), "private, no-cache");
   });
 
   // Someone reloading the address after an error on the form.
   app.get("/signup", async (_req, reply) => reply.redirect("/start"));
 
-  /** The sign-up form again, with what went wrong and what they'd typed. */
-  const signupPage = (token: string, error: string, values: Body) => startPage(siteFacts(ctx), token, error, values);
-
   app.post("/signup", async (req, reply) => {
     const b = fields(req.body);
     const token = formToken(ctx, req, reply);
+    const personal = await findInvite(ctx, b.invite);
+    if (personal && personal.state !== "open") return send(reply, inviteOverPage(ctx, personal.state), 410);
+    /** The sign-up form again, with what went wrong and what they'd typed. */
+    const signupPage = (token: string, error: string, values: Body) => startPage(personal ? invitedFacts(ctx, personal.invite) : siteFacts(ctx), token, error, values);
     if (!checkFormToken(ctx, req, b.form_token)) return send(reply, signupPage(token, "Your session expired. Please try again.", b), 400);
     const input = { ownerName: b.owner_name ?? "", businessName: b.business_name, mobile: b.mobile ?? "", email: b.email ?? "", timezone: b.timezone, consent: { text: smsDisclosure(siteFacts(ctx)), source: `ip:${req.ip}`, granted: b.sms_consent === "yes" } };
     try {
       const code = ctx.config.SIGNUP_INVITE_CODE;
-      if (code) {
+      if (code && !personal) {
         if (await hitRateLimit(ctx, `invite:ip:${req.ip}`, 20, 3600_000)) return send(reply, signupPage(token, "Too many tries from this network. Please try again in an hour.", b), 429);
         if (!safeEqual((b.invite ?? "").trim().toLowerCase(), code.trim().toLowerCase())) throw new ValidationError("That invite code isn't right. Check it and try again.");
       }
@@ -97,14 +126,14 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
       if (await hitRateLimit(ctx, `signup:ip:${req.ip}`, 5, 3600_000)) return send(reply, signupPage(token, "Too many sign-ups from this network. Please try again in an hour.", b), 429);
       if (await hitRateLimit(ctx, `signup:mobile:${mobile}`, 3, 24 * 3600_000)) return send(reply, signupPage(token, "Please try again tomorrow.", b), 429);
       // Same answer whether or not the number already has an account: the emailed link is the way in.
-      await startSignup(ctx, input);
+      if (!(await startSignup(ctx, input, personal?.invite))) return send(reply, inviteOverPage(ctx, "used"), 410);
     } catch (e) {
       if (e instanceof ValidationError) return send(reply, signupPage(token, e.message, b), 400);
       throw e;
     }
     return send(
       reply,
-      checkEmailPage(siteFacts(ctx)),
+      checkEmailPage(siteFacts(ctx), personal ? `/start?invite=${personal.invite.token}` : undefined),
     );
   });
 
@@ -491,8 +520,11 @@ ${locations.map(
     const a = await current(req);
     if (!a) return reply.redirect("/");
     if (notYet(a, "consent")) return reply.redirect("/onboarding");
+    if (await repeatTrial(ctx, a)) return reply.redirect("/onboarding/trial");
     return send(reply, consentPage(a));
   });
+
+  registerRepeatTrial(app, ctx, { send, notYet: (a) => notYet(a, "consent") });
 
   function consentPage(a: Account, error?: string): string {
     return page(
@@ -516,6 +548,7 @@ ${error ? html`<p class="error" role="alert">${error}</p>` : ""}
     const b = fields(req.body);
     if (!a || !csrfOk(a, b.csrf)) return reply.redirect("/");
     if (notYet(a, "consent")) return reply.redirect("/onboarding");
+    if (await repeatTrial(ctx, a)) return reply.redirect("/onboarding/trial");
     if (b.consent !== "yes") return send(reply, consentPage(a, "Please tick the box to continue."), 400);
     try {
       await giveConsent(ctx, a.id, `ip:${req.ip}`, { autoReply: b.auto_reply === "yes" });
@@ -738,7 +771,9 @@ ${a.billing_status === "none" || a.billing_status === "trialing" ? "" : html`<p>
     await requestCancellation(ctx, a.id, "cancelled on the web");
     await ctx.db.query(`UPDATE accounts SET session_version = session_version + 1 WHERE id = $1`, [a.id]);
     clearSession(ctx, reply);
-    return send(reply, page("Cancelled", html`<h1>You're cancelled</h1><div class="card"><p>We're removing our access to your Google profile and deleting your data now, and we'll email you when it's done. Thanks for trying Profile Pilot.</p><p class="muted">Changed your mind later? You can sign up again any time.</p></div>`));
+    // The question comes after everything is done, and they can close the page: it must never stand between someone and the way out.
+    await noteAskedWhy(ctx, a.id);
+    return send(reply, page("Cancelled", html`<h1>You're cancelled</h1><div class="card"><p>We're removing our access to your Google profile and deleting your data now, and we'll email you when it's done. Thanks for trying Profile Pilot.</p><p class="muted">Changed your mind later? You can sign up again any time.</p></div>${leavingForm(leavingToken(ctx, a.id))}`));
   });
 
   // Signing out ends every session for the account (on every device), so a lost phone can be signed out from a laptop.
@@ -750,6 +785,7 @@ ${a.billing_status === "none" || a.billing_status === "trialing" ? "" : html`<p>
     return reply.redirect("/");
   });
 
+  registerLeaving(app, ctx, send);
   registerAccountPages(app, ctx, send);
 
   // ---------- Local development only ----------

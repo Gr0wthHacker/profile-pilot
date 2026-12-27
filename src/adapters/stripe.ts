@@ -93,6 +93,22 @@ export class StripeBilling implements BillingAdapter {
     await this.stripe.subscriptions.update(subscriptionId, { trial_end: at, proration_behavior: "none" }, { idempotencyKey: `extend_trial:${subscriptionId}:${at}` });
   }
 
+  async endTrialNow(subscriptionId: string): Promise<"paid" | "declined"> {
+    // On a subscription that isn't in its trial this would start a new period and charge again, so look first.
+    const s = await this.stripe.subscriptions.retrieve(subscriptionId);
+    if (s.status === "active") return "paid";
+    if (s.status !== "trialing") throw new Error(`the subscription is ${s.status} in Stripe, not in its trial`);
+    try {
+      // error_if_incomplete: if the card is refused, or the bank wants a confirmation, Stripe answers 402 and leaves the trial as it was.
+      // The key covers a double click. It changes every minute, because Stripe repeats its first answer to a key and a declined card can be replaced.
+      await this.stripe.subscriptions.update(subscriptionId, { trial_end: "now", proration_behavior: "none", payment_behavior: "error_if_incomplete" }, { idempotencyKey: `end_trial:${subscriptionId}:${Math.floor(Date.now() / 60_000)}` });
+      return "paid";
+    } catch (e) {
+      if ((e as { statusCode?: number }).statusCode === 402) return "declined";
+      throw e;
+    }
+  }
+
   async customerForCharge(chargeId: string): Promise<string | null> {
     const charge = await this.stripe.charges.retrieve(chargeId);
     const c = charge.customer;
@@ -194,7 +210,8 @@ export class StripeBilling implements BillingAdapter {
         return this.subscriptionState(event.data.object);
       case "customer.subscription.deleted": {
         const s = event.data.object;
-        return { type: "subscription_deleted", accountId: s.metadata?.account_id, customerId: id(s.customer), subscriptionId: s.id, reason: s.cancellation_details?.reason ?? undefined };
+        const why = s.cancellation_details;
+        return { type: "subscription_deleted", accountId: s.metadata?.account_id, customerId: id(s.customer), subscriptionId: s.id, reason: why?.reason ?? undefined, ...(why?.feedback ? { feedback: why.feedback } : {}), ...(why?.comment ? { comment: why.comment } : {}) };
       }
       case "customer.subscription.trial_will_end": {
         const s = event.data.object;

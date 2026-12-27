@@ -3,6 +3,8 @@ import type { GoogleHoursPeriod, StarRating } from "../src/adapters/types.js";
 import { DAY, HOUR } from "../src/lib/time.js";
 import { enqueue } from "../src/queue/queue.js";
 import { schedulerTick } from "../src/queue/worker.js";
+import { CHECKIN_TEXT } from "../src/services/feedback.js";
+import { sendToOwner } from "../src/services/messaging.js";
 import { watchProfile } from "../src/services/profile-watch.js";
 import { createActiveAccount, createTestEnv, drain, fakeJpeg, ownerTexts, textsTo } from "./helpers.js";
 
@@ -18,7 +20,7 @@ const FIRST = Number(process.env.FIRST ?? 1);
 const WEEKDAYS: GoogleHoursPeriod[] = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"].map((d) => ({ openDay: d, openTime: { hours: 8 }, closeDay: d, closeTime: { hours: 17 } }));
 const NAMES = "Ann Adams,Bob Brown,Cid Clark,Dee Davis,Eve Evans,Fay Ford,Gus Green,Hal Hill,Ida Irwin,Jim Jones,Kay King,Lou Lane,Moe Moss,Ned Nash,Ola Olson,Pam Price,Quin Quill,Ray Reed,Sue Stone,Tim Todd".split(",");
 const YES = ["YES", "yes", "👍", "ok", "Yep", "sure"];
-const OTHER = ["NO", "SKIP", "closed Dec 24", "closed Friday", "open Dec 24 8-12", "closed Dec 25", "make it shorter", "Thanks from all of us", "Thanks from the crew", "yes but take out my name", "LINK", "CATCHUP", "SKIP ALL", "HOLIDAYS OFF", "AUTO OFF", "photo", "photo", "Liked “New 5-star review”", "closed", "we're open", "hours"];
+const OTHER = ["NO", "SKIP", "closed Dec 24", "closed Friday", "open Dec 24 8-12", "closed Dec 25", "make it shorter", "Thanks from all of us", "Thanks from the crew", "yes but take out my name", "LINK", "CATCHUP", "SKIP ALL", "HOLIDAYS OFF", "AUTO OFF", "photo", "photo", "Liked “New 5-star review”", "closed", "we're open", "hours", "Works well for us", "ANSWER", "REVIEW"];
 
 function random(seed: number) {
   let n = seed * 7919;
@@ -52,6 +54,13 @@ it.each(Array.from({ length: COUNT }, (_, i) => FIRST + i))("conversation %i", a
   let n = 100;
 
   for (let step = 0; step < 40; step++) {
+    // The check-in question, at any moment: worse than the app, which asks only when nothing is waiting.
+    if (step === (seed * 7) % 40) {
+      const messageId = await sendToOwner(t.ctx, a, { kind: "feedback_ask", body: CHECKIN_TEXT });
+      await t.ctx.db.query(`INSERT INTO owner_feedback (account_id, kind, asked_at, message_id) VALUES ($1, 'checkin', $2, $3)`, [a.id, read(), messageId]);
+      await drain(t.ctx);
+      log.push(`  > ${CHECKIN_TEXT}`);
+    }
     t.clock.advance(pick([4000, 15_000, 100_000]));
     const trouble = next();
     google.nextProfileError = null;

@@ -1,7 +1,9 @@
 import type { AppContext } from "../context.js";
-import { localParts, shortDate } from "../lib/time.js";
+import { DAY, localParts, shortDate } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
 import { backupHealth, copyLine } from "./backup.js";
+import { reasonLabel, recentFeedback } from "./feedback.js";
+import { inviteCounts, listInvites } from "./invite-console.js";
 import { type NeedsYou, needsYou, noteFirstPayments, OPERATOR_TZ, operatorDay, overview, scrub, spend, STATES, yesterday } from "./operator.js";
 
 /**
@@ -26,6 +28,7 @@ const SECTIONS: Array<[NeedsYou["kind"], string]> = [
   ["email", "Email addresses that stopped working"],
   ["payment", "Failed payments and ended subscriptions"],
   ["setup", "Stuck in setup"],
+  ["feedback", "What owners say"],
   ["google", "Google disconnected"],
 ];
 
@@ -74,6 +77,9 @@ export async function buildDigest(ctx: AppContext): Promise<{ subject: string; t
   const y = yesterday(now);
   const spent = await spend(ctx, y.from, y.to);
   if (monday) {
+    const left = await recentFeedback(ctx, "leaving", new Date(now.getTime() - 7 * DAY));
+    if (left.length) lines.push("Why people left this week", ...left.map((x) => `- ${x.name}: ${reasonLabel(x.reason)}${x.answer ? `. "${scrub(x.answer)}"` : ""}`), "");
+    const invites = inviteCounts(await listInvites(ctx));
     const o = await overview(ctx);
     const n = (s: string) => o.states.filter((x) => x.state.startsWith(s)).reduce((t, x) => t + x.n, 0);
     lines.push(
@@ -81,6 +87,7 @@ export async function buildDigest(ctx: AppContext): Promise<{ subject: string; t
       `- ${usd(o.mrr)} a month from ${n("active")} paying customers${o.mrrOverdue ? `, plus ${usd(o.mrrOverdue)} overdue` : ""}`,
       `- ${n("trialing")} in trial, ${o.trialsEnding.length} ending in the next 7 days`,
       `- ${n("setup")} in setup${setupSteps(o.states)}`,
+      ...(invites ? [`- Invites: ${invites}`] : []),
       `- ${o.newCustomers30d} new and ${o.lostCustomers30d} lost in 30 days`,
       `- ${o.trials90d.ended ? `${o.trials90d.paid} of ${o.trials90d.ended} trials that ended in the last 90 days paid${o.trials90d.unfinished ? `, ${o.trials90d.unfinished} never finished setup` : ""}` : "No trials have ended yet"}`,
       `- Estimated spend: ${usd(o.spend30d.total)} in 30 days, ${usd(o.spend30d.perCustomer)} a customer`,

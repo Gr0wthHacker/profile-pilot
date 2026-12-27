@@ -84,7 +84,7 @@ export function registerSite(app: FastifyInstance, ctx: AppContext): void {
 
   app.get("/favicon.ico", async (_req, reply) => reply.redirect(assetUrl("apple-touch-icon.png")));
   app.get("/robots.txt", async (_req, reply) =>
-    reply.type("text/plain; charset=utf-8").send(["User-agent: *", ...["/onboarding", "/history", "/account", "/billing", "/calls", "/auth", "/login", "/resume", "/webhooks", "/dev"].map((p) => `Disallow: ${p}`), `Sitemap: ${f.baseUrl}/sitemap.xml`, ""].join("\n")),
+    reply.type("text/plain; charset=utf-8").send(["User-agent: *", ...["/onboarding", "/history", "/account", "/billing", "/calls", "/auth", "/login", "/resume", "/leaving", "/webhooks", "/dev"].map((p) => `Disallow: ${p}`), `Sitemap: ${f.baseUrl}/sitemap.xml`, ""].join("\n")),
   );
   app.get("/sitemap.xml", async (_req, reply) => reply.type("application/xml; charset=utf-8").send(sitemap(f)));
 }

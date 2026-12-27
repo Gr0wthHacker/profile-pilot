@@ -2,6 +2,7 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import { type AppContext, signedByUs } from "../context.js";
 import { hmac, randomToken, safeEqual, sha256 } from "../lib/crypto.js";
 import { type Account, getAccount } from "../services/accounts.js";
+import { looksPersonal } from "../services/invites.js";
 
 const MAX_AGE_S = 30 * 24 * 3600;
 
@@ -99,13 +100,13 @@ const MAX_INVITE = 60;
 
 /**
  * The code from an invite link (?invite=CODE), so whoever was sent one has nothing to type. Kept in a cookie, because people
- * look at the prices first and come back to the form by another link. Only while sign-up asks for a code.
+ * look at the prices first and come back to the form by another link. A personal invite is kept whether or not sign-up asks for a code.
  */
 export function inviteCode(ctx: AppContext, req: FastifyRequest, reply: FastifyReply): string | undefined {
-  if (!ctx.config.SIGNUP_INVITE_CODE) return undefined;
   const name = cookieName(ctx, "invite");
-  const given = fields(req.query).invite?.trim().slice(0, MAX_INVITE);
-  if (!given) return req.cookies[name]?.slice(0, MAX_INVITE);
+  const wanted = (code: string | undefined) => (code && (ctx.config.SIGNUP_INVITE_CODE || looksPersonal(code)) ? code : undefined);
+  const given = wanted(fields(req.query).invite?.trim().slice(0, MAX_INVITE));
+  if (!given) return wanted(req.cookies[name]?.slice(0, MAX_INVITE));
   reply.setCookie(name, given, { ...attributes(ctx), maxAge: MAX_AGE_S });
   return given;
 }

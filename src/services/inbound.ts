@@ -9,6 +9,7 @@ import { alertOnce } from "./alerting.js";
 import { completeMobileChange, declineMobileChange, pendingMobileChange } from "./details.js";
 import { type Account, findByMobile, isServiceable, recordConsent } from "./accounts.js";
 import { logInbound, newestTextIfNotAQuestion, newestTextIsProfileNotice, OPT_OUT_CHECK, sendHeldQuestion, sendToOwner } from "./messaging.js";
+import { noteFeedback, takeFeedback } from "./feedback.js";
 import { hitRateLimit } from "./ratelimit.js";
 import { offboardScheduled, requestCancellation, scheduleCancellation, scheduleLapsedClosing, undoScheduledCancellation } from "./offboarding.js";
 import { AUTO_REPLY_TEXT, handleOptIn, OPT_IN_TEXT, sendOptInPrompt } from "./onboarding.js";
@@ -47,6 +48,7 @@ export type InboundOutcome =
   | "link"
   | "hours"
   | "refund"
+  | "feedback"
   | "other";
 
 export async function handleInboundSms(ctx: AppContext, sms: InboundSms): Promise<InboundOutcome> {
@@ -124,6 +126,8 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
   // Before they've opted in there is nothing else a "stop sending" could be about, so any mention counts.
   const optOut = isStopPhrase(text) || (!account.sms_opt_in_at && mentionsOptOut(text));
   if (STOP_WORDS.has(keyword) || (!sms.media.length && optOut)) {
+    // "Stop texting me so late" can be what they think of the service as well. It is still a STOP.
+    await noteFeedback(ctx, account, text);
     if (!account.sms_opted_out_at) await handleStop(ctx, account, messageId);
     // Already opted out: a STOP that half-failed earlier, or a second STOP after offboarding failed. Make sure it's scheduled.
     else await ensureStopScheduled(ctx, account);
@@ -143,6 +147,7 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
 
   // Before anything that could take it for a caption or their reply to a review.
   if (!sms.media.length && isRefundRequest(text)) {
+    await noteFeedback(ctx, account, text);
     await handleRefundRequest(ctx, account, messageId);
     return "refund";
   }
@@ -176,6 +181,16 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
   if (keyword === "AUTOOFF" || keyword === "AUTOON") {
     await setAutoReply(ctx, account, keyword === "AUTOON", messageId);
     return "other";
+  }
+
+  // Their answer to "How is Profile Pilot working for you?". Before drafts, hours and captions, so praise is never read back as a reply to a customer.
+  let mayBeAnswer = false;
+  if (!sms.media.length && mentionsOptOut(text)) await noteFeedback(ctx, account, text);
+  else if (!sms.media.length) {
+    const said = await takeFeedback(ctx, account, text, messageId);
+    if (said === "taken") return "feedback";
+    if (said === "photo" || said === "decision") return said;
+    mayBeAnswer = said === "unsure";
   }
 
   // "Stop sending" inside a longer text: with a draft waiting it is most likely their own reply, which is read
@@ -226,7 +241,7 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
     await sendToOwner(ctx, account, { kind: "info", body: "To stop these texts, reply STOP. That cancels your account too." });
     return "other";
   }
-  const unsure = after === "news" ? isLooseYes(text) : after !== null;
+  const unsure = mayBeAnswer || (after === "news" ? isLooseYes(text) : after !== null);
   // "That was me" answers the notice that the profile changed. With a draft waiting it would be read back as their reply to a customer.
   const whose = noticeAnswer(text);
   if (whose && (await newestTextIsProfileNotice(ctx, account.id))) {
