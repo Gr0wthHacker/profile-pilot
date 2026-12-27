@@ -41,6 +41,7 @@ export function sitePage(f: SiteFacts, meta: PageMeta, body: Html): string {
 <div class="foot-brand"><a class="brand" href="/">${new Html(MARK_LIGHT)}<span>Profile Pilot</span></a><p>Google reviews answered by text, and job photos posted for you.</p></div>
 <nav aria-label="Pages"><h2>Pages</h2>${links.map(([p, l]) => html`<a href="${p}">${l}</a>`)}<a href="/reply-to-google-reviews">How to reply to reviews</a><a href="/start">Start free trial</a></nav>
 <nav aria-label="Account and legal"><h2>Account</h2><a href="/login">Sign in</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="mailto:${f.supportEmail}">${f.supportEmail}</a></nav>
+${f.companyName ? html`<p class="notice">Profile Pilot is run by ${[f.companyName, f.companyAddress].filter(Boolean).join(", ")}.</p>` : ""}
 <p class="notice">${FREE_NOTICE} Before you hire anyone to look after your profile, read <a href="https://support.google.com/business/answer/7163406" rel="noopener">Google's notice on working with a third party</a>.</p>
 </div></footer>`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

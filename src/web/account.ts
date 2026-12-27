@@ -14,7 +14,7 @@ type Send = (reply: FastifyReply, body: string, code?: number) => FastifyReply;
 
 /** Account settings: who and where the owner is, their Google connection, and a copy of their data. */
 export function registerAccountPages(app: FastifyInstance, ctx: AppContext, send: Send): void {
-  type Problem = { section: "details" | "mobile" | "email" | "export"; message: string; typed?: string };
+  type Problem = { section: "details" | "mobile" | "email" | "export"; message: string; typed?: string; timezone?: string };
 
   const DONE: Record<string, string> = {
     details: "Saved.",
@@ -28,19 +28,19 @@ export function registerAccountPages(app: FastifyInstance, ctx: AppContext, send
   function accountPage(a: Account, done?: string, problem?: Problem): string {
     const csrf = html`<input type="hidden" name="csrf" value="${csrfToken(ctx, a.id, a.session_version)}">`;
     const err = (section: Problem["section"]) => (problem?.section === section ? html`<p class="error" role="alert" id="${section}_error">${problem.message}</p>` : "");
-    const bad = (section: Problem["section"]) => (problem?.section === section ? html`aria-invalid="true" aria-describedby="${section}_error"` : "");
+    const bad = (section: Problem["section"]) => (problem?.section === section ? html`aria-invalid="true" aria-describedby="${section}_error" autofocus` : "");
     const typed = (section: Problem["section"], otherwise = "") => (problem?.section === section ? (problem.typed ?? otherwise) : otherwise);
     const waiting = pendingMobileLabel(ctx, a);
     const known = TIME_ZONES.some(([z]) => z === a.timezone);
     return page(
-      "Account settings",
+      problem ? "Error: Account settings" : "Account settings",
       html`<h1>Account settings</h1>
 <p><a href="/history">Back to your history</a></p>
 ${done && DONE[done] ? html`<div class="banner ok" role="status">${DONE[done].replace("{line}", formatUsPhone(a.texting_line))}</div>` : ""}
 ${a.operator_hold_at ? html`<div class="banner" role="status"><strong>Your account is on hold.</strong> Review replies and posts are paused for now. Questions: <a href="mailto:${ctx.config.SUPPORT_EMAIL}">${ctx.config.SUPPORT_EMAIL}</a>. ${ctx.config.SUPPORT_HOURS_TEXT}</div>` : ""}
 <h2 id="mobile">Mobile number</h2>
 <form class="card" method="post" action="/account/mobile">${csrf}${err("mobile")}
-<p>We text <strong>${formatUsPhone(a.mobile)}</strong>. Whoever has this phone can approve posts and close the account.</p>
+<p>${a.sms_opted_out_at ? html`Texts to <strong>${formatUsPhone(a.mobile)}</strong> are off, because that phone texted STOP.` : html`We text <strong>${formatUsPhone(a.mobile)}</strong>.`} Whoever has this phone can approve posts and close the account.</p>
 ${waiting ? html`<p>Waiting for a YES from <strong>${waiting}</strong>.</p>` : ""}
 <label for="new_mobile">New mobile number</label>
 <input id="new_mobile" name="mobile" type="tel" inputmode="tel" autocomplete="tel" maxlength="40" required value="${typed("mobile")}" ${bad("mobile")}>
@@ -61,7 +61,7 @@ ${waiting ? html`<form method="post" action="/account/mobile/cancel">${csrf}<but
 <label for="timezone">Time zone</label>
 <select id="timezone" name="timezone">
 ${known ? "" : html`<option value="${a.timezone}" selected>${a.timezone.replace(/_/g, " ")}</option>`}
-${TIME_ZONES.map(([z, label]) => html`<option value="${z}" ${z === a.timezone ? html`selected` : ""}>${label}</option>`)}
+${TIME_ZONES.map(([z, label]) => html`<option value="${z}" ${z === (problem?.timezone ?? a.timezone) ? html`selected` : ""}>${label}</option>`)}
 </select>
 <p class="muted">We don't text you between 9 p.m. and 8 a.m. here, unless you've just texted us${a.plan === "calls" ? " or missed a call" : ""}.</p>
 <button type="submit">Save</button></form>
@@ -97,7 +97,7 @@ ${TIME_ZONES.map(([z, label]) => html`<option value="${z}" ${z === a.timezone ? 
       try {
         return reply.redirect(`/account?done=${await run(a, b)}`);
       } catch (e) {
-        if (e instanceof ValidationError) return send(reply, accountPage(a, undefined, { section, message: e.message, typed: typedField ? b[typedField] : undefined }), 400);
+        if (e instanceof ValidationError) return send(reply, accountPage(a, undefined, { section, message: e.message, typed: typedField ? b[typedField] : undefined, timezone: b.timezone }), 400);
         throw e;
       }
     });
@@ -134,7 +134,7 @@ ${TIME_ZONES.map(([z, label]) => html`<option value="${z}" ${z === a.timezone ? 
     "email",
   );
 
-  const expired = () => errorPage("That link has expired or was already used. You can ask for a new one under Account settings.");
+  const expired = () => errorPage("That link has expired or was already used. You can ask for a new one under Account settings.", { href: "/account", label: "Account settings" });
 
   // Like the sign-in link: opening it only shows a button, so a mail scanner can't use it up.
   app.get("/account/email", async (req, reply) => {

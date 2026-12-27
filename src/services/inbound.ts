@@ -2,13 +2,13 @@ import type { InboundSms } from "../adapters/types.js";
 import { type AppContext, inTx } from "../context.js";
 import { normalizeUsPhone } from "../lib/phone.js";
 import { mentionsHours } from "../lib/hours-parse.js";
-import { catchUpWord, isLooseYes, isNo, isRefundRequest, isSkip, isStopPhrase, isTapback, isYes, mentionsOptOut } from "../lib/replies.js";
+import { catchUpWord, isLooseYes, isNo, isRefundRequest, isSkip, isStopPhrase, isTapback, isYes, mentionsOptOut, noticeAnswer } from "../lib/replies.js";
 import { DAY, localParts, shortDate } from "../lib/time.js";
 import { catchUpTrialReminder } from "./billing.js";
 import { alertOnce } from "./alerting.js";
 import { completeMobileChange, declineMobileChange, pendingMobileChange } from "./details.js";
 import { type Account, findByMobile, isServiceable, recordConsent } from "./accounts.js";
-import { logInbound, newestTextIfNotAQuestion, OPT_OUT_CHECK, sendHeldQuestion, sendToOwner } from "./messaging.js";
+import { logInbound, newestTextIfNotAQuestion, newestTextIsProfileNotice, OPT_OUT_CHECK, sendHeldQuestion, sendToOwner } from "./messaging.js";
 import { hitRateLimit } from "./ratelimit.js";
 import { offboardScheduled, requestCancellation, scheduleCancellation, scheduleLapsedClosing, undoScheduledCancellation } from "./offboarding.js";
 import { AUTO_REPLY_TEXT, handleOptIn, OPT_IN_TEXT, sendOptInPrompt } from "./onboarding.js";
@@ -23,13 +23,13 @@ import { handleLinkText } from "./review-link.js";
  * by their own mobile number; texts from anyone else are dropped without a reply,
  * because we only ever text our own customers.
  */
-const STOP_WORDS = new Set(["STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT", "REVOKE", "OPTOUT"]);
-const HELP_WORDS = new Set(["HELP", "INFO"]);
+export const STOP_WORDS = new Set(["STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT", "REVOKE", "OPTOUT"]);
+export const HELP_WORDS = new Set(["HELP", "INFO"]);
 /**
  * Exactly the words that lift Telnyx's own block after a STOP. Taking any other word (YES, RESUME) as "keep my
  * account" would leave it open with every text to the owner refused by the carrier.
  */
-const RESUBSCRIBE_WORDS = new Set(["START", "UNSTOP"]);
+export const RESUBSCRIBE_WORDS = new Set(["START", "UNSTOP"]);
 
 export type InboundOutcome =
   | "ignored_unknown_sender"
@@ -103,7 +103,7 @@ function keywordOf(text: string): string {
   return text.toUpperCase().replace(/[^A-Z]/g, "");
 }
 
-function helpText(ctx: AppContext): string {
+export function helpText(ctx: { config: Pick<AppContext["config"], "PUBLIC_BASE_URL" | "SUPPORT_EMAIL"> }): string {
   return `Profile Pilot posts your Google review replies and job photos. Reply YES to approve a draft, SKIP to skip it. Text a photo to post it, "closed Dec 25" to change hours, or LINK for your review link. Account: ${ctx.config.PUBLIC_BASE_URL}/history. Help: ${ctx.config.SUPPORT_EMAIL}. Reply STOP to cancel.`;
 }
 
@@ -188,7 +188,9 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
   }
 
   if (!isServiceable(account)) {
-    if (await mayAutoReply(ctx, account)) {
+    // A photo we can't post isn't kept, so whoever sends one is told each time (within reason), not only on the day's first text.
+    const photo = sms.media.length > 0;
+    if ((await mayAutoReply(ctx, account)) || (photo && !(await hitRateLimit(ctx, `photo_on_hold:${account.id}`, 3, DAY)))) {
       const base = ctx.config.PUBLIC_BASE_URL;
       const body = account.google_disconnected_at
         ? `Profile Pilot lost access to your Google profile. Reconnect here: ${base}/onboarding`
@@ -199,7 +201,7 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
             : account.operator_hold_at
               ? `Your Profile Pilot account is on hold right now. Questions: ${ctx.config.SUPPORT_EMAIL}`
               : `Your Profile Pilot account isn't active right now. Check billing at ${base}/history.`;
-      await sendToOwner(ctx, account, { kind: "info", body });
+      await sendToOwner(ctx, account, { kind: "info", body: photo ? `${body}\n\nThe photo you just sent wasn't posted. Send it again once that's sorted.` : body });
     }
     return "not_active";
   }
@@ -225,6 +227,15 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
     return "other";
   }
   const unsure = after === "news" ? isLooseYes(text) : after !== null;
+  // "That was me" answers the notice that the profile changed. With a draft waiting it would be read back as their reply to a customer.
+  const whose = noticeAnswer(text);
+  if (whose && (await newestTextIsProfileNotice(ctx, account.id))) {
+    await sendToOwner(ctx, account, {
+      kind: "info",
+      body: whose === "mine" ? "Good, then there's nothing to do." : "Then open your profile in the Google Maps app, put it back under Edit profile, and check who has access to it. I can't change it back for you.",
+    });
+    return "other";
+  }
   // Owner tools come before captions and drafts: LINK or "closed Friday" is never a caption or a review reply.
   if (await handleLinkText(ctx, account, text)) return "link";
   const hours = await handleHoursText(ctx, account, text, messageId, unsure);

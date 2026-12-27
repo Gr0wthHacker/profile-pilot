@@ -122,7 +122,7 @@ export function planCard(f: SiteFacts, plan: "pilot" | "calls"): Html {
   const yearly = plan === "calls" ? f.callsYearly : f.pilotYearly;
   const lines: string[] =
     plan === "pilot"
-      ? ["Review replies, posted on your YES", "Drafts in your own voice", "Auto-replies to star-only reviews, if you want them", "Job photos posted with a caption", "Closed days and holiday hours, changed by text", "Monday report by text and email", "Email copy of every text we send you"]
+      ? ["Review replies, posted on your YES", "Drafts in your own voice", "Auto-replies to star-only reviews, if you want them", "Job photos posted with a caption", "Closed days and holiday hours, changed by text", "Your Google review link and a QR code to print", "A text if something on your profile changes", "Monday report by text and email", "Email copy of every text we send you"]
       : ["Your own line for missed calls", "Callers answer three short questions", "Name, job and address texted to you", "A test call to check it works", "For US mobile numbers, not landlines"];
   const month = `$${PRICE[plan]}`;
   const year = `$${YEARLY[plan]}`;

@@ -56,6 +56,7 @@ a:hover{text-decoration-thickness:.14em}
 .site-foot nav a{display:block;color:#fff;text-decoration:none;padding:10px 0;overflow-wrap:anywhere}.site-foot nav a:hover{text-decoration:underline}
 .foot-brand p{margin-top:12px;color:#c9ccd3}
 .site-foot .notice a{color:var(--canary)}
+.site-foot .notice + .notice{border-top:0;padding-top:0}
 .site-foot .notice{grid-column:span 3;border-top:1px solid #454a54;padding-top:22px;color:#c9ccd3;font-size:.9rem;max-width:none}
 .site-foot :focus-visible,.ink :focus-visible{outline-color:var(--canary)}
 

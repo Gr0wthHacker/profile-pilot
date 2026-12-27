@@ -203,7 +203,7 @@ export function howPage(f: SiteFacts): string {
     ...(f.calls ? ([[`Missed calls we caught (last 7 days): ${plumbing.week.missed}, ${plumbing.week.left} left a message`, "Pilot + Calls only. The email lists each one."]] as Array<[string, string]>) : []),
     [`Website clicks: ${plumbing.week.clicks[0]} (${plumbing.week.clicks[1]})`, "People who went from your profile to your website."],
     [`Directions: ${plumbing.week.directions[0]} (${plumbing.week.directions[1]})`, "People who asked for the way to you."],
-    [`Last 7 days: ${plumbing.week.reviews} new ${plumbing.week.reviews === 1 ? "review" : "reviews"}, ${plumbing.week.replies} replies and ${plumbing.week.photos} photo posted`, "New reviews up to this morning, and what we did on your profile. In a week with no photo we suggest one."],
+    [`Last 7 days: ${plumbing.week.reviews} new ${plumbing.week.reviews === 1 ? "review" : "reviews"}, ${plumbing.week.replies} replies and ${plumbing.week.photos} photo posted`, "New reviews up to this morning, and what we did on your profile. In a week with no photo, one small thing to try."],
     [`Your rating: ${plumbing.week.rating} stars from ${plumbing.week.total} reviews`, "Where you stand on Google today."],
   ];
 
@@ -211,7 +211,7 @@ export function howPage(f: SiteFacts): string {
 <section class="band canary page-top"><div class="wrap">
 <h1>How it works</h1>
 <p class="lead">What you text, what we do on your Google Business Profile, and what happens when you don't answer.</p>
-<nav class="jump" aria-label="On this page"><a href="#replies">Replies</a><a href="#voice">Your voice</a><a href="#photos-rules">Photos</a><a href="#monday-lines">Monday report</a><a href="#first-two-weeks">First two weeks</a><a href="#leaving">Leaving</a></nav>
+<nav class="jump" aria-label="On this page"><a href="#replies">Replies</a><a href="#voice">Your voice</a><a href="#photos-rules">Photos</a><a href="#monday-lines">Monday report</a><a href="#more-texts">More by text</a><a href="#first-two-weeks">First two weeks</a><a href="#leaving">Leaving</a></nav>
 </div></section>
 
 <section class="band white" id="replies"><div class="wrap">
@@ -220,7 +220,7 @@ export function howPage(f: SiteFacts): string {
 <div class="thread-doc">
 <div class="thread open">${msg("in", T.review(r.stars, r.who, r.text, r.draft))}</div>
 <div class="answers">
-<div><h3>You text YES</h3><p>It's posted, and you get a text to confirm. <q>Looks good</q>, <q>post it</q> or a thumbs-up you type work too. Reacting to our text doesn't count.</p></div>
+<div><h3>You text YES</h3><p>It's posted, and you get a text to confirm. Google usually shows it within 10 minutes. <q>Looks good</q>, <q>post it</q> or a thumbs-up you type work too. Reacting to our text doesn't count.</p></div>
 <div><h3>You text SKIP or NO</h3><p>The draft is dropped and that review gets no reply from us.</p></div>
 <div><h3>You text your own reply</h3><p>Or say what to change, like <q>make it shorter</q>, and you get a new draft. Your own words we read back. YES posts it word for word. NO brings back our draft. You get another ${f.approvalHours} hours to decide.</p></div>
 <div><h3>You don't answer</h3><p>After ${f.approvalHours} hours the draft drops. Nothing is posted and nobody chases you.</p></div>
@@ -232,7 +232,6 @@ ${faqItems([
     { id: "r-changed", q: "The customer changes the review", a: ["If you haven't answered yet, we write a new draft. If you'd already sent your own wording, we keep it and ask again. If the reply is already posted, we leave it."] },
     { id: "r-taken", q: "You already replied on Google", a: ["We see it and leave it alone."] },
     { id: "r-words", q: "Words that mean something else", a: ["HELP gets you help. STOP, CANCEL, END and QUIT close your account, and so do texts like \"stop texting me\". If words like that turn up inside a longer reply, we ask before doing anything."] },
-    { id: "r-more", q: "Other things you can text", a: ["\"Closed Dec 25\" or \"open Dec 24 8am-12pm\" changes your hours for that day, once you say YES. LINK sends your Google review link and a message to forward. HOLIDAYS OFF stops the questions about holidays."] },
   ])}
 <div class="aside"><div><h3>Auto-replies, if you want them</h3>
 <p>Some reviews are just stars, with nothing written. If you switch this on, 4 and 5 star reviews with no comment get a short thank-you right away, day or night, and we text you what was posted. It's off unless you tick the box at setup or text <strong>AUTO ON</strong>. <strong>AUTO OFF</strong> stops it.</p></div>
@@ -269,13 +268,24 @@ ${faqItems([
 <div class="paper annotated"><dl>${weekLines.map(([l, w]) => html`<div><dt>${l}</dt><dd>${w}</dd></div>`)}</dl></div>
 </div></section>
 
+<section class="band bond" id="more-texts"><div class="wrap">
+<h2>More you can do by text</h2>
+<dl class="facts">
+<div><dt>Ask for reviews</dt><dd>Text <strong>LINK</strong>. You get your Google review link, a message to forward to customers from your own phone, and a QR code to print on a card, an invoice or the van. We never text your customers ourselves.</dd></div>
+<div><dt>Change your hours for a day</dt><dd>Text <q>closed Dec 25</q> or <q>open Dec 24 8am-12pm</q>. We read it back, and YES sends it to Google. About 10 days before a big holiday we ask if you're closed. <strong>HOLIDAYS OFF</strong> stops those.</dd></div>
+<div><dt>Hear when your profile changes</dt><dd>We check your name, phone number, website, category and hours once a day. If something is different, or Google takes the profile down, you get a text saying what. We don't change it back, so that's up to you.</dd></div>
+<div><dt>Reviews in Spanish</dt><dd>You get the review in English and a reply in Spanish, with what it says in English. YES posts the Spanish one. Other languages work the same way.</dd></div>
+<div><dt>Catch up on old reviews</dt><dd>If at least three from the past year have no reply, we ask once. Text <strong>CATCHUP</strong> for drafts, up to three a day. <strong>CATCHUP OFF</strong> stops them.</dd></div>
+<div><dt>Get help</dt><dd>Text <strong>HELP</strong> for the list of what you can text and how to reach us.</dd></div>
+</dl></div></section>
+
 <section class="band white" id="first-two-weeks"><div class="wrap">
 <h2>The first two weeks</h2>
 <ol class="timeline">
 <li><p class="day">Day 1</p><h3>You're live</h3><p>You text YES. If you have reviews, we send a first draft, or the next morning if it's late.</p>${f.calls ? html`<p>On Pilot + Calls, your line is set up and we text you the page with your forwarding codes.</p>` : ""}</li>
 <li><p class="day">Day 3</p><h3>A quick check-in</h3><p>If reviews came in, you hear how many got a reply. If not, and you haven't sent a photo yet, we ask for one.</p></li>
 <li><p class="day">Every Monday</p><h3>Your numbers</h3><p>The report starts with your first Monday.</p></li>
-<li><p class="day">Day ${f.trialDays - 2}</p><h3>We remind you</h3><p>A message with the date your trial ends, the price, and what we've posted so far. To leave, reply CANCEL.</p></li>
+<li><p class="day">Day ${f.trialDays - 2}</p><h3>We remind you</h3><p>A message with the date your trial ends, the price, and what we've posted so far. To leave, reply CANCEL.${f.trialDays >= 8 ? " You get an email with the date and the price a week before the trial ends too." : ""}</p></li>
 <li><p class="day">Day ${f.trialDays}</p><h3>The trial ends</h3><p>Your card is charged for the plan you picked, and everything carries on.</p></li>
 </ol></div></section>
 
@@ -424,7 +434,7 @@ ${plans(f)}
 <h2>How the free trial goes</h2>
 <ol class="timeline three-up">
 <li><p class="day">Today</p><h3>You add a card and pay $0</h3><p>Everything on your plan works as soon as you finish setting up.</p></li>
-<li><p class="day">Day ${f.trialDays - 2}</p><h3>We remind you</h3><p>The date your trial ends, the price, and what's been posted so far. Reply CANCEL before it ends and you won't be charged.</p></li>
+<li><p class="day">Day ${f.trialDays - 2}</p><h3>We remind you</h3><p>The date your trial ends, the price, and what's been posted so far. Reply CANCEL before it ends and you won't be charged.${f.trialDays >= 8 ? " We also email you the date and the price a week before." : ""}</p></li>
 <li><p class="day">Day ${f.trialDays}</p><h3>Your plan starts</h3><p>Your card is charged for the month${f.pilotYearly ? " or the year, whichever you picked" : ""}. It renews until you cancel.</p></li>
 </ol>
 <p class="intro">If a payment fails, we text you a link to update your card.</p>

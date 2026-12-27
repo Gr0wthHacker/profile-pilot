@@ -124,7 +124,7 @@ function onwardPage(to: string): string {
 // ---------- Page shell ----------
 
 const CSS = `
-:root{--bg:#f6f7f8;--card:#fff;--text:#1a1c1e;--muted:#62676d;--line:#dfe3e6;--accent:#1d5fa8;--accent-text:#fff;--warn:#a3380f}
+:root{--bg:#f6f7f8;--card:#fff;--text:#1a1c1e;--muted:#62676d;--line:#dfe3e6;--field:#7d828e;--accent:#1d5fa8;--accent-text:#fff;--warn:#a3380f}
 @media (prefers-color-scheme:dark){:root{--bg:#131415;--card:#1d1f21;--text:#eceded;--muted:#a2a8ad;--line:#34383b;--accent:#7db3ec;--accent-text:#0c1a29;--warn:#f2a27c}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;overflow-wrap:anywhere}
 main,nav{max-width:860px;margin:0 auto;padding:0 16px}main{padding-bottom:48px}nav{display:flex;flex-wrap:wrap;gap:4px 18px;padding-top:14px;align-items:center}nav form{margin-left:auto}
@@ -134,7 +134,7 @@ h1{font-size:1.5rem;margin:.7em 0 .3em}h2{font-size:1.1rem;margin:1.5em 0 .4em}p
 .muted{color:var(--muted);font-size:.92rem}.error,.warn{color:var(--warn);font-weight:600}
 ul{list-style:none;padding:0;margin:0}li{border-top:1px solid var(--line);padding:9px 0}li:first-child{border-top:0}li.row{display:flex;justify-content:space-between;gap:12px}
 .body{white-space:pre-wrap;margin:2px 0}
-label{display:block;font-weight:600;margin:12px 0 4px}input,select,textarea{width:100%;font-family:inherit;padding:11px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font-size:16px}
+label{display:block;font-weight:600;margin:12px 0 4px}input,select,textarea{width:100%;font-family:inherit;padding:11px;border:1px solid var(--field);border-radius:8px;background:var(--bg);color:var(--text);font-size:16px}
 button,.btn{display:inline-block;background:var(--accent);color:var(--accent-text);border:0;border-radius:8px;padding:10px 16px;font-size:16px;font-weight:600;text-decoration:none;cursor:pointer;margin-top:12px}
 .quiet{background:transparent;color:var(--text);border:1px solid var(--line)}nav button{margin:0;padding:5px 10px;font-size:.9rem}a{color:var(--accent)}a.btn{color:var(--accent-text)}a.quiet{color:var(--text)}
 .actions{display:flex;flex-wrap:wrap;gap:0 10px}.banner{border-left:4px solid var(--warn)}:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
@@ -268,8 +268,8 @@ export function registerOperator(app: FastifyInstance, ctx: AppContext): void {
           op,
           "Overview",
           html`<h1>Overview</h1><p class="muted">${when(o.at)} Eastern</p>
-${down ? html`<div class="card banner"><p class="error">The worker looks down.</p><p>It last checked in ${health.workerSeenSecondsAgo === null ? "never" : `${howLong(health.workerSeenSecondsAgo)} ago`}. Until it runs again, nothing is texted or posted. Check the worker service at the host.</p></div>` : ""}
-${!down && (late || health.problems.length) ? html`<div class="card banner"><p class="error">The worker is running but behind.</p><p>${health.problems.includes("missed-call alerts late") ? "Missed-call texts are going out late. " : ""}The scheduler last finished ${when(o.lastTick)}. See the jobs waiting below.</p></div>` : ""}
+${down ? html`<div class="card banner"><p class="error">The worker looks down.</p><p>${health.workerSeenSecondsAgo === null ? "It has never checked in." : `It last checked in ${howLong(health.workerSeenSecondsAgo)} ago.`} Until it runs again, nothing is texted or posted. Check the worker service at the host.</p></div>` : ""}
+${!down && (late || health.problems.length) ? html`<div class="card banner"><p class="error">The worker is running but behind.</p><p>${health.problems.includes("missed-call alerts late") ? "Missed-call texts are going out late. " : ""}${o.lastTick ? `The scheduler last finished ${when(o.lastTick)}.` : "The scheduler has never finished a run."} See the jobs waiting below.</p></div>` : ""}
 <h2>Needs you</h2><div class="card">${
             todo.length ? html`<ul>${todo.map((t) => html`<li>${t.accountId ? html`<a href="/ops/customers/${t.accountId}">${scrub(t.text)}</a>` : t.kind === "job" || t.link ? html`<a href="${t.link ?? "/ops/jobs"}">${scrub(t.text)}</a>` : scrub(t.text)}</li>`)}</ul>` : html`<p>Nothing. All clear.</p>`
           }</div>

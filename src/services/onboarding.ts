@@ -38,6 +38,11 @@ export function smsConsentText(calls: boolean): string {
   return `I agree to receive account texts from Profile Pilot: review drafts, photo confirmations, questions about your hours, alerts about your Google profile, a weekly summary,${calls ? " missed-call alerts," : ""} and setup and billing notices. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to opt out. Consent is not a condition of purchase.`;
 }
 
+/** The text that confirms the opt-in. Carriers want the program name, how often, rates, HELP and STOP in it, in 320 characters or fewer. */
+export function welcomeText(name: string): string {
+  return `Profile Pilot: you're all set, ${name}. New review? I'll text you a reply to approve. Every Monday you'll get your Google numbers.\n\nFirst win: text me a photo from a recent job and I'll post it to your profile.\n\nMsg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to cancel.`;
+}
+
 /** What the box is for, said beside it: without texts the service has no way to ask for an approval. */
 export const TEXTS_NEEDED = "Profile Pilot works by text. Without texts, there's no way for you to approve a reply or send us a photo.";
 
@@ -225,7 +230,7 @@ export async function afterOptIn(ctx: AppContext, accountId: string): Promise<vo
   if (!welcomed.rowCount) await sendToOwner(ctx, account, {
     kind: "welcome",
     once: `welcome:${accountId}`,
-    body: `Profile Pilot: you're all set, ${name}. New review? I'll text you a reply to approve. Every Monday you'll get your Google numbers.\n\nFirst win: text me a photo from a recent job and I'll post it to your profile.\n\nMsg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to cancel.`,
+    body: welcomeText(name),
   });
   if (account.plan === "calls" && ctx.config.CALLS_TIER_ENABLED) await enqueue(ctx, "calls.provision", { accountId });
   // Tone check: one sample draft, written in the voice of the owner's last 10 replies on the profile.
@@ -263,7 +268,7 @@ export async function dayThreeCheckIn(ctx: AppContext, accountId: string): Promi
   const since = account.sms_opt_in_at;
   const d = await ctx.db.query<{ total: number; posted: number }>(
     `SELECT count(*)::int AS total, count(*) FILTER (WHERE status = 'posted')::int AS posted
-     FROM review_drafts WHERE account_id = $1 AND NOT onboarding_sample AND created_at >= $2`,
+     FROM review_drafts WHERE account_id = $1 AND NOT onboarding_sample AND NOT catch_up AND created_at >= $2`,
     [accountId, since],
   );
   const p = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM photos WHERE account_id = $1 AND status = 'posted'`, [accountId]);

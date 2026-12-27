@@ -98,6 +98,21 @@ export function isNo(text: string): boolean {
   return /^(?:no|n|nope|nah|no way)$/.test(norm(text));
 }
 
+/**
+ * An answer to "Your Google profile changed. If that was you, all good": "that was me", "it was my wife", "not me",
+ * "I didn't change that". Only asked straight after such a text: anywhere else the same words may be meant for a review.
+ */
+export function noticeAnswer(text: string): "mine" | "not_mine" | null {
+  const t = norm(text).replace(/[?;:]+/g, "").replace(/^(?:(?:yes|yep|yeah|yup|no|nope|ok|okay|oh|hi|hey|sorry) )+/, "");
+  const who = "(?:me|us|mine|ours|my \\w+|our \\w+)";
+  const it = "(?:it|that|this|them|those|anything|the (?:\\w+ )?(?:number|phone|hours|name|website|site|category|profile))";
+  if (new RegExp(`^(?:(?:that|it|this) )?(?:wasn'?t|was not|isn'?t|is not|not) ${who}(?: who did (?:it|that))?$`).test(t)) return "not_mine";
+  if (new RegExp(`^(?:i|we) (?:didn'?t|did not|never) (?:do|did|change|changed|touch|touched) ${it}$`).test(t)) return "not_mine";
+  if (new RegExp(`^(?:(?:that|it|this)(?:'?s| was| is) |was )?(?:just )?${who}(?: who did (?:it|that))?(?: all good| thanks| thank you)?$`).test(t)) return "mine";
+  if (new RegExp(`^(?:i|we|my \\w+) (?:just )?(?:did|changed|updated|moved|fixed) ${it}(?: thanks| myself| today| yesterday)?$`).test(t)) return "mine";
+  return null;
+}
+
 /** CATCHUP starts drafts for older reviews, CATCHUP OFF stops them. Null when the text is neither. */
 export function catchUpWord(text: string): "on" | "off" | null {
   const m = /^catch ?-?up( off| stop)?[.!]*$/i.exec(text.trim());

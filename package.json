@@ -13,6 +13,7 @@
     "preview:site": "tsx scripts/preview-site.ts",
     "loadtest": "tsx scripts/loadtest.ts",
     "rotate-keys": "tsx scripts/rotate-keys.ts",
+    "texting-registration": "tsx scripts/texting-registration.ts",
     "eval:drafts": "tsx scripts/eval-drafts.ts",
     "ops": "tsx scripts/ops.ts",
     "backup": "tsx scripts/backup.ts"
