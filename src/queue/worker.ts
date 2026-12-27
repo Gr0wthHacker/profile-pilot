@@ -13,7 +13,7 @@ import { alertOnce } from "../services/alerting.js";
 import { recordReceipt, sendTextsFailingEmail } from "../services/delivery.js";
 import { checkIn, WORKER_CHECK_IN_MS } from "../services/health.js";
 import { askHours, checkHours, postHours, remindHours } from "../services/hours.js";
-import { askHowItsGoing, queueCheckins } from "../services/feedback.js";
+import { askHowItsGoing, queueCheckinsHourly } from "../services/feedback.js";
 import { queueProfileWatch, watchProfile } from "../services/profile-watch.js";
 import { sendReviewLink } from "../services/review-link.js";
 import { deliverMessage, sendEmailCopy } from "../services/messaging.js";
@@ -119,7 +119,7 @@ export async function schedulerTick(ctx: AppContext): Promise<void> {
     ["summaries", () => queueDueSummaries(ctx)],
     ["daily checks", () => queueDailyAccountChecks(ctx, day)],
     ["profile checks", () => queueProfileWatch(ctx)],
-    ["check-in questions", () => queueCheckins(ctx)],
+    ["check-in questions", () => queueCheckinsHourly(ctx)],
     ["call forwarding checks", () => queueForwardingChecks(ctx)],
     ["database copy", () => queueBackups(ctx, day)],
     ["operator email", () => queueOperatorWork(ctx)],

@@ -152,7 +152,7 @@ describe("yearly billing and abandoned checkout", () => {
     await handleBillingEvent(t.ctx, { type: "checkout_expired", accountId: a.id, eventId: "evt_exp2" });
     await drain(t.ctx);
     expect(t.mocks.email.sent.filter((e) => e.to === "lee@example.com")).toHaveLength(1);
-    expect(t.mocks.email.sent[0]?.text).toContain("sign up again");
+    expect(t.mocks.email.sent[0]?.text).toContain("https://pilot.test/login");
     expect(t.mocks.sms.sent).toHaveLength(0); // never texted before opt-in
 
     const b = await createActiveAccount(t);

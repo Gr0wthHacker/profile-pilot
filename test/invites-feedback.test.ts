@@ -67,7 +67,7 @@ describe("the check-in question", () => {
   it("is one of the scheduler's steps", async () => {
     const t = await createTestEnv();
     await owner(t);
-    t.clock.set(new Date(DUE));
+    t.clock.set(new Date("2026-12-10T18:32:00Z"));
     await schedulerTick(t.ctx);
     expect((await t.ctx.db.query(`SELECT 1 FROM jobs WHERE type = 'feedback.ask'`)).rowCount).toBe(1);
   });

@@ -55,7 +55,12 @@ const DUE = `a.status = 'active' AND a.billing_status IN ('trialing', 'active') 
   AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.account_id = a.id AND (m.created_at > $4 OR (m.direction = 'out' AND m.status = 'queued')))`;
 const dueParams = (now: Date) => [new Date(now.getTime() - ASK_BEFORE_DAYS * DAY), new Date(now.getTime() - ASK_AFTER_DAYS * DAY), new Date(now.getTime() - 2 * HOUR)];
 
-/** One scheduler step. */
+/** One scheduler step. The ticks come every five minutes, and one look an hour is plenty: the one at half past. */
+export async function queueCheckinsHourly(ctx: AppContext): Promise<void> {
+  const minute = ctx.clock.now().getUTCMinutes();
+  if (minute >= 30 && minute < 35) await queueCheckins(ctx);
+}
+
 export async function queueCheckins(ctx: AppContext): Promise<void> {
   const now = ctx.clock.now();
   const r = await ctx.db.query<Account>(`SELECT a.* FROM accounts a WHERE $1::uuid IS NULL AND ${DUE} ORDER BY a.id LIMIT 500`, [null, ...dueParams(now)]);
