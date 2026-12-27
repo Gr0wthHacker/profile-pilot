@@ -1,8 +1,11 @@
 import type { AppContext } from "../context.js";
 import type { Db } from "../db/db.js";
-import { enqueue } from "../queue/queue.js";
+import { SendRejectedError } from "../adapters/types.js";
+import { enqueue, PRIORITY } from "../queue/queue.js";
 import { toSmsText } from "../lib/text.js";
 import type { Account } from "./accounts.js";
+import { alertOnce } from "./alerting.js";
+import { alertSender, emailIsDead, noteTextFailure, recordAddressEvent } from "./delivery.js";
 
 /** Most texts one account may get in 24 hours. A loop that hits this is a bug; the cap stops it costing money or annoying the owner. */
 export const DAILY_TEXT_CAP = 40;
@@ -46,7 +49,8 @@ export type OutboundKind =
   | "calls_released"
   | "calls_still_forwarding"
   | "calls_check"
-  | "missed_call";
+  | "missed_call"
+  | "email_problem";
 
 const SUBJECTS: Record<OutboundKind, string> = {
   opt_in_prompt: "Confirm your texting line",
@@ -76,6 +80,7 @@ const SUBJECTS: Record<OutboundKind, string> = {
   calls_still_forwarding: "Call forwarding is still on",
   calls_check: "Is call forwarding still on?",
   missed_call: "Missed call",
+  email_problem: "Our emails aren't reaching you",
 };
 
 /**
@@ -99,13 +104,13 @@ export async function sendToOwner(
   );
   const id = r.rows[0]?.id;
   if (!id) return null;
-  await enqueue(ctx, "message.deliver", { messageId: id }, { db, maxAttempts: 6, priority: jobPriority(input.kind) });
+  await enqueue(ctx, "message.deliver", { messageId: id }, { db, maxAttempts: 6, priority: jobPriority(input.kind), lane: account.id });
   // A missed-call alert's email goes out alongside the text, not after it, so a slow or failing text can't hold it back.
   if (input.kind === "missed_call") await enqueue(ctx, "message.email_copy", { messageId: id }, { db, dedupeKey: `email:${id}`, maxAttempts: 5, priority: jobPriority(input.kind) });
   return id;
 }
 
-export async function deliverMessage(ctx: AppContext, messageId: string): Promise<void> {
+export async function deliverMessage(ctx: AppContext, messageId: string, attempt = 1): Promise<void> {
   const r = await ctx.db.query<{
     id: string;
     kind: OutboundKind;
@@ -118,8 +123,9 @@ export async function deliverMessage(ctx: AppContext, messageId: string): Promis
     texting_line: string;
     sms_opted_out_at: Date | null;
     account_status: string;
+    account_id: string;
   }>(
-    `SELECT m.id, m.kind, m.body, m.email_text, m.status, m.email_copy_status, a.mobile, a.email, a.texting_line, a.sms_opted_out_at, a.status AS account_status
+    `SELECT m.id, m.account_id, m.kind, m.body, m.email_text, m.status, m.email_copy_status, a.mobile, a.email, a.texting_line, a.sms_opted_out_at, a.status AS account_status
      FROM messages m JOIN accounts a ON a.id = m.account_id WHERE m.id = $1`,
     [messageId],
   );
@@ -148,34 +154,68 @@ export async function deliverMessage(ctx: AppContext, messageId: string): Promis
       );
       if (Number(recent.rows[0]?.n ?? 0) >= (missed ? DAILY_MISSED_CALL_CAP : DAILY_TEXT_CAP)) {
         await ctx.db.query(`UPDATE messages SET status = 'failed', error = 'daily text cap reached', email_copy_status = 'skipped' WHERE id = $1`, [m.id]);
-        await ctx.adapters.alerts.send({ title: "daily text cap reached", detail: { messageId: m.id, kind: m.kind } });
+        await alertOnce(ctx, `text_cap:${m.account_id}:${missed}`, 12 * 3600_000, { title: "daily text cap reached", detail: { messageId: m.id, kind: m.kind } });
         return;
       }
     }
-    const sent = await ctx.adapters.sms.send({ from: m.texting_line, to: m.mobile, text: m.body });
-    await ctx.db.query(`UPDATE messages SET status = 'sent', provider_id = $2, sent_at = $3 WHERE id = $1`, [m.id, sent.providerId, ctx.clock.now()]);
+    let sent: { providerId: string } | null = null;
+    try {
+      sent = await ctx.adapters.sms.send({ from: m.texting_line, to: m.mobile, text: m.body });
+    } catch (e) {
+      if (!(e instanceof SendRejectedError)) throw e;
+      // Our side is refused (campaign, balance): someone has to fix it, so say so now and keep trying meanwhile.
+      if (e.reason === "sender") {
+        await alertSender(ctx, e.code, e.message);
+        throw e;
+      }
+      // START lifts the carrier's block, but our confirmation can get there first.
+      if (e.reason === "blocked" && m.kind === "start_confirm" && attempt < 3) throw new Error(e.message);
+      // Otherwise the answer won't change. After STOP it is expected: Telnyx has already sent its own confirmation.
+      await ctx.db.query(`UPDATE messages SET status = 'failed', error = $2 WHERE id = $1`, [m.id, e.message]);
+      if (!m.sms_opted_out_at) await noteTextFailure(ctx, m.account_id, e.reason === "bad_address" ? "bad_number" : e.reason);
+    }
+    if (sent) await ctx.db.query(`UPDATE messages SET status = 'sent', provider_id = $2, sent_at = $3 WHERE id = $1`, [m.id, sent.providerId, ctx.clock.now()]);
   }
 
   // The email copy is its own job, so an email outage retries the email and never resends the text.
   if (m.email_copy_status === "queued") await enqueue(ctx, "message.email_copy", { messageId: m.id }, { dedupeKey: `email:${m.id}`, maxAttempts: 5, priority: jobPriority(m.kind) });
 }
 
-/** A missed-call alert (text and email) is promised within a minute, so it goes ahead of routine work in the queue. */
+/**
+ * A missed-call alert (text and email) is promised within a minute, so it goes ahead of routine work in the
+ * queue. A Monday's worth of summaries goes behind it: an owner waiting for an answer shouldn't wait for those.
+ */
 function jobPriority(kind: OutboundKind): number {
-  return kind === "missed_call" ? 10 : 0;
+  return kind === "missed_call" ? PRIORITY.urgent : kind === "summary" ? PRIORITY.bulk : PRIORITY.normal;
 }
 
 export async function sendEmailCopy(ctx: AppContext, messageId: string): Promise<void> {
-  const r = await ctx.db.query<{ id: string; kind: OutboundKind; body: string; email_text: string | null; email_copy_status: string | null; mobile: string; email: string; account_status: string }>(
-    `SELECT m.id, m.kind, m.body, m.email_text, m.email_copy_status, a.mobile, a.email, a.status AS account_status
+  const r = await ctx.db.query<{ id: string; kind: OutboundKind; body: string; email_text: string | null; email_copy_status: string | null; status: string; mobile: string; email: string; email_failed_address: string | null; account_status: string }>(
+    `SELECT m.id, m.kind, m.body, m.email_text, m.email_copy_status, m.status, a.mobile, a.email, a.email_failed_address, a.status AS account_status
      FROM messages m JOIN accounts a ON a.id = m.account_id WHERE m.id = $1`,
     [messageId],
   );
   const m = r.rows[0];
   if (!m || m.email_copy_status !== "queued") return;
   if (m.account_status === "deleted" && !AFTER_CLOSE.has(m.kind)) return;
-  const text = m.email_text ?? `${m.body}\n\n--\nThis is a copy of a text Profile Pilot sent to ${maskPhone(m.mobile)}. To answer, reply to the text, not this email.`;
-  await ctx.adapters.email.send({ to: m.email, subject: `Profile Pilot: ${SUBJECTS[m.kind]}`, text });
+  if (emailIsDead(m)) {
+    await ctx.db.query(`UPDATE messages SET email_copy_status = 'skipped' WHERE id = $1`, [m.id]);
+    return;
+  }
+  const footer =
+    m.status === "failed"
+      ? `We couldn't get this to ${maskPhone(m.mobile)} as a text, so here it is by email. Questions: ${ctx.config.SUPPORT_EMAIL}`
+      : `This is a copy of a text Profile Pilot sent to ${maskPhone(m.mobile)}. To answer, reply to the text, not this email.`;
+  const text = m.email_text ?? `${m.body}\n\n--\n${footer}`;
+  try {
+    await ctx.adapters.email.send({ to: m.email, subject: `Profile Pilot: ${SUBJECTS[m.kind]}`, text });
+  } catch (e) {
+    if (!(e instanceof SendRejectedError)) throw e;
+    // Bounced or suppressed: stop writing to it, and tell the owner by text.
+    await ctx.db.query(`UPDATE messages SET email_copy_status = 'failed' WHERE id = $1`, [m.id]);
+    await recordAddressEvent(ctx, { address: m.email, dead: true, reason: "bounce" });
+    return;
+  }
   await ctx.db.query(`UPDATE messages SET email_copy_status = 'sent' WHERE id = $1`, [m.id]);
 }
 

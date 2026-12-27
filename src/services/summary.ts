@@ -3,7 +3,7 @@ import { type MissedCallsWeek, missedCallsWeek } from "../calls/service.js";
 import type { AppContext } from "../context.js";
 import { reviewsChangedSince } from "./reviews.js";
 import { addDays, compareDate, isoDate, isoWeekKey, type LocalDate, localParts, shortDate } from "../lib/time.js";
-import { enqueue } from "../queue/queue.js";
+import { enqueueForAccounts, PRIORITY } from "../queue/queue.js";
 import { type Account, getAccount, googleAccessToken, isServiceable } from "./accounts.js";
 import { sendToOwner } from "./messaging.js";
 
@@ -159,22 +159,43 @@ export async function sendWeeklySummary(ctx: AppContext, accountId: string, week
   });
 }
 
+/**
+ * One summary a second. Each takes about five Google calls (300 a minute allowed for all customers together)
+ * and one long text (AT&T takes 75 a minute from a small campaign), so 500 owners in one time zone are done in
+ * under ten minutes instead of failing together at 8:00.
+ */
+export const SUMMARY_SPACING_MS = 1000;
+
 /** Called by the scheduler: queue a summary for every account whose local time is Monday after the send hour. */
 export async function queueDueSummaries(ctx: AppContext): Promise<number> {
   const now = ctx.clock.now();
-  const r = await ctx.db.query<Account>(`SELECT * FROM accounts WHERE status = 'active'`);
-  let queued = 0;
-  for (const a of r.rows) {
-    if (!isServiceable(a)) continue;
+  const zones = await ctx.db.query<{ timezone: string }>(`SELECT DISTINCT timezone FROM accounts WHERE status = 'active'`);
+  // By the owner's own week: at one instant it can be Monday in one zone and Sunday in another.
+  const byWeek = new Map<string, string[]>();
+  for (const { timezone } of zones.rows) {
     try {
-      const lp = localParts(now, a.timezone);
+      const lp = localParts(now, timezone);
       if (lp.weekday !== 1 || lp.hour < ctx.config.SUMMARY_LOCAL_HOUR) continue;
       const weekKey = isoWeekKey({ year: lp.year, month: lp.month, day: lp.day });
-      const id = await enqueue(ctx, "summary.send", { accountId: a.id, weekKey }, { dedupeKey: `summary:${a.id}:${weekKey}` });
-      if (id) queued++;
+      byWeek.set(weekKey, [...(byWeek.get(weekKey) ?? []), timezone]);
     } catch (e) {
-      ctx.log.error("summary scheduling failed", { accountId: a.id, error: (e as Error).message });
+      ctx.log.error("summary scheduling failed", { timezone, error: (e as Error).message });
     }
+  }
+  let queued = 0;
+  for (const [weekKey, timezones] of byWeek) {
+    const r = await ctx.db.query<Account>(
+      `SELECT a.* FROM accounts a WHERE a.status = 'active' AND a.timezone = ANY($1::text[])
+         AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.dedupe_key = 'summary:' || a.id || ':' || $2 AND j.status <> 'failed')
+       ORDER BY a.created_at, a.id`,
+      [timezones, weekKey],
+    );
+    queued += await enqueueForAccounts(
+      ctx,
+      "summary.send",
+      r.rows.filter(isServiceable).map((a) => ({ payload: { accountId: a.id, weekKey }, dedupeKey: `summary:${a.id}:${weekKey}` })),
+      { spacingMs: SUMMARY_SPACING_MS, priority: PRIORITY.bulk },
+    );
   }
   return queued;
 }

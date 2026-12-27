@@ -267,16 +267,21 @@ describe("housekeeping", () => {
 });
 
 describe("health and migrations", () => {
-  it("reports ready only while the worker keeps up", async () => {
+  it("stays ready when the worker falls behind, and says so on /workerz instead", async () => {
     const { buildServer } = await import("../src/web/server.js");
+    const { checkIn } = await import("../src/services/health.js");
     const t = await createTestEnv();
     const app = await buildServer(t.ctx);
-    expect((await app.inject({ method: "GET", url: "/readyz" })).json()).toEqual({ ok: true, queueLagSeconds: 0 });
+    await checkIn(t.ctx, "w1", t.clock.now());
+    expect((await app.inject({ method: "GET", url: "/readyz" })).json()).toEqual({ ok: true });
+    expect((await app.inject({ method: "GET", url: "/workerz" })).statusCode).toBe(200);
     await enqueue(t.ctx, "retention.purge", {});
     t.clock.advance(20 * 60_000);
-    const res = await app.inject({ method: "GET", url: "/readyz" });
+    // The host restarts the web service when this fails: a slow queue must not cost us webhooks.
+    expect((await app.inject({ method: "GET", url: "/readyz" })).statusCode).toBe(200);
+    const res = await app.inject({ method: "GET", url: "/workerz" });
     expect(res.statusCode).toBe(503);
-    expect(res.json().queueLagSeconds).toBe(1200);
+    expect(res.json()).toMatchObject({ queueLagSeconds: 1200, problems: ["worker silent", "queue far behind"] });
     await app.close();
   });
 

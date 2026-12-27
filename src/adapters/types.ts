@@ -98,9 +98,31 @@ export type InboundSms = {
   media: Array<{ url: string; contentType?: string; size?: number }>;
 };
 
+/** Why a text can't get through. The first two are about the owner's phone, the last two about us. */
+export type TextFailure = "blocked" | "bad_number" | "content" | "sender" | "carrier";
+
+/** What the carrier finally said about a text we sent. */
+export type DeliveryReceipt = { providerId: string; status: "delivered" | "failed" | "unconfirmed"; code?: string; detail?: string; reason?: TextFailure };
+
+export type SmsEvent = { type: "inbound"; sms: InboundSms } | { type: "receipt"; receipt: DeliveryReceipt } | { type: "ignored" };
+
+/** A provider refused a message for a reason that trying again can't change. */
+export class SendRejectedError extends Error {
+  constructor(
+    message: string,
+    public reason: TextFailure | "bad_address",
+    public code?: string,
+  ) {
+    super(message);
+  }
+}
+
 export interface SmsAdapter {
+  /** Throws SendRejectedError when a retry can't help. */
   send(input: { from: string; to: string; text: string }): Promise<{ providerId: string }>;
-  /** Parse and authenticate an inbound webhook. Returns null for events we ignore (delivery receipts etc). */
+  /** Authenticate a webhook, then say what it is: a text to us, or a receipt for one of ours. */
+  parseWebhook(rawBody: string, headers: Record<string, string | string[] | undefined>): SmsEvent;
+  /** parseWebhook for callers that only care about texts to us: null for anything else. */
   parseInbound(rawBody: string, headers: Record<string, string | string[] | undefined>): InboundSms | null;
   downloadMedia(url: string): Promise<{ data: Buffer; contentType?: string }>;
 }
@@ -110,6 +132,7 @@ export class WebhookAuthError extends Error {}
 // ---------- Email ----------
 
 export interface EmailAdapter {
+  /** Throws SendRejectedError when the address is dead or has been suppressed. */
   send(input: { to: string; subject: string; text: string }): Promise<{ providerId?: string }>;
 }
 

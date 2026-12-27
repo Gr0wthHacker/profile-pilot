@@ -8,6 +8,7 @@ import type {
   BillingInterval,
   CaptionInput,
   DailyMetric,
+  DeliveryReceipt,
   DraftInput,
   EmailAdapter,
   GoogleBusinessAdapter,
@@ -21,6 +22,7 @@ import type {
   PubSubVerifier,
   ReplyState,
   SmsAdapter,
+  SmsEvent,
   StorageAdapter,
 } from "./types.js";
 import { GoogleGrantRevokedError, WebhookAuthError } from "./types.js";
@@ -177,11 +179,16 @@ export class MockSms implements SmsAdapter {
     this.sent.push({ ...input, providerId });
     return { providerId };
   }
-  /** Mock webhooks are plain JSON in our own InboundSms shape, authenticated by a header. */
-  parseInbound(rawBody: string, headers: Record<string, string | string[] | undefined>): InboundSms | null {
+  /** Mock webhooks are plain JSON in our own InboundSms shape (or {receipt}), authenticated by a header. */
+  parseWebhook(rawBody: string, headers: Record<string, string | string[] | undefined>): SmsEvent {
     if (headers["x-mock-signature"] !== "ok") throw new WebhookAuthError("bad mock signature");
-    const b = JSON.parse(rawBody) as Partial<InboundSms>;
-    return { providerId: b.providerId ?? randomUUID(), from: b.from ?? "", to: b.to ?? "", text: b.text ?? "", media: b.media ?? [] };
+    const b = JSON.parse(rawBody) as Partial<InboundSms> & { receipt?: DeliveryReceipt };
+    if (b.receipt) return { type: "receipt", receipt: b.receipt };
+    return { type: "inbound", sms: { providerId: b.providerId ?? randomUUID(), from: b.from ?? "", to: b.to ?? "", text: b.text ?? "", media: b.media ?? [] } };
+  }
+  parseInbound(rawBody: string, headers: Record<string, string | string[] | undefined>): InboundSms | null {
+    const e = this.parseWebhook(rawBody, headers);
+    return e.type === "inbound" ? e.sms : null;
   }
   async downloadMedia(url: string) {
     const m = this.media.get(url);

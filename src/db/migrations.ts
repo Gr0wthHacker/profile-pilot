@@ -1,4 +1,12 @@
 /**
+ * `breaking: true` means the build before this one can't run against the new schema (a column it reads is
+ * gone, say). Leave it out for anything that only adds: then a deploy can be rolled back without touching
+ * the database. Old web processes keep running for a minute while a new one starts, so make breaking
+ * changes in two deploys: first stop using the thing, then remove it.
+ */
+export type Migration = { id: string; sql: string; breaking?: boolean };
+
+/**
  * Schema migrations, applied in order. Kept in TypeScript so they ship inside the build.
  *
  * Data rules from the spec:
@@ -8,7 +16,7 @@
  *   or redacted after 30 days.
  * - Consent records, message logs and our own drafts are kept for the life of the account.
  */
-export const migrations: Array<{ id: string; sql: string }> = [
+export const migrations: Migration[] = [
   {
     id: "001_init",
     sql: `
@@ -326,6 +334,59 @@ ALTER TABLE jobs ADD COLUMN priority smallint NOT NULL DEFAULT 0;
 CREATE INDEX jobs_runnable_priority ON jobs (status, priority DESC, run_at, seq);
 -- The owner picked their carrier on the setup page; a later lookup doesn't overwrite it.
 ALTER TABLE accounts ADD COLUMN carrier_chosen_at timestamptz;
+`,
+  },
+  {
+    id: "007_platform",
+    sql: `
+-- One running job per customer at a time (lane = account id), so several jobs can run at once without
+-- one owner's texts swapping places. Urgent jobs have no lane.
+ALTER TABLE jobs ADD COLUMN lane text;
+ALTER TABLE jobs ADD COLUMN throttled int NOT NULL DEFAULT 0; -- times a provider asked us to slow down (not counted as attempts)
+CREATE UNIQUE INDEX jobs_one_running_per_lane ON jobs (lane) WHERE status = 'running' AND lane IS NOT NULL;
+-- The queue only ever looks at waiting and running jobs. A month of finished ones stays out of these indexes.
+CREATE INDEX jobs_waiting ON jobs (priority DESC, run_at, seq) WHERE status = 'queued';
+CREATE INDEX jobs_running ON jobs (locked_at) WHERE status = 'running';
+CREATE INDEX jobs_finished ON jobs (finished_at) WHERE status IN ('done', 'failed');
+DROP INDEX jobs_runnable;
+DROP INDEX jobs_runnable_priority;
+ALTER TABLE jobs SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_analyze_scale_factor = 0.02);
+
+-- What the carrier said happened to a text after we handed it over.
+ALTER TABLE messages ADD COLUMN delivery_status text;       -- delivered, failed or unconfirmed
+ALTER TABLE messages ADD COLUMN delivery_code text;         -- the carrier's error code when it failed
+ALTER TABLE messages ADD COLUMN delivered_at timestamptz;
+CREATE INDEX messages_provider_out ON messages (provider_id) WHERE direction = 'out' AND provider_id IS NOT NULL;
+CREATE INDEX messages_receipts ON messages (sent_at) WHERE delivery_status IS NOT NULL;
+CREATE INDEX messages_to_redact ON messages (created_at) WHERE contains_api_content AND redacted_at IS NULL;
+
+-- An address that bounces or complained. It counts only while it is still the account's address.
+ALTER TABLE accounts ADD COLUMN email_failed_address text;
+ALTER TABLE accounts ADD COLUMN email_failed_at timestamptz;
+ALTER TABLE accounts ADD COLUMN email_failed_reason text;
+CREATE INDEX accounts_email ON accounts (lower(email));
+
+CREATE INDEX api_content_fetched ON api_content (fetched_at);
+CREATE INDEX photos_account_time ON photos (account_id, created_at DESC);
+CREATE INDEX photos_stored ON photos (created_at) WHERE storage_key IS NOT NULL AND storage_deleted_at IS NULL;
+CREATE INDEX review_drafts_waiting ON review_drafts (expires_at) WHERE status = 'awaiting';
+CREATE INDEX consent_records_account ON consent_records (account_id);
+CREATE INDEX forwarding_tests_account ON forwarding_tests (account_id, started_at);
+
+-- Every running worker checks in here. The web process raises the alarm when none has for a few minutes.
+CREATE TABLE worker_heartbeats (
+  worker_id text PRIMARY KEY,
+  started_at timestamptz NOT NULL,
+  seen_at timestamptz NOT NULL
+);
+-- When each kind of alert last went out, so an outage sends one message and a count, not hundreds.
+CREATE TABLE alert_log (
+  key text PRIMARY KEY,
+  sent_at timestamptz NOT NULL,
+  sending boolean NOT NULL,
+  held int NOT NULL DEFAULT 0,
+  held_before int NOT NULL DEFAULT 0
+);
 `,
   },
 ];

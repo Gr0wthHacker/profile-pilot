@@ -14,6 +14,8 @@ export class S3Storage implements StorageAdapter {
       region: opts.region,
       endpoint: opts.endpoint,
       forcePathStyle: Boolean(opts.endpoint),
+      // The SDK waits forever by default, which would hold a job slot (and the owner's photo) forever too.
+      requestHandler: { connectionTimeout: 5000, requestTimeout: 20_000, throwOnRequestTimeout: true },
       credentials: { accessKeyId: opts.accessKeyId, secretAccessKey: opts.secretAccessKey },
     });
   }

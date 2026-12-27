@@ -12,10 +12,16 @@ const schema = z.object({
   PORT: z.coerce.number().int().default(3000),
   PUBLIC_BASE_URL: z.string().url().default("http://localhost:3000"),
   DATABASE_URL: z.string().optional(),
+  DATABASE_SSL: z.enum(["off", "require", "verify"]).default("off"), // require: encrypted, any certificate (Render's internal one is self-signed)
+  DATABASE_POOL_MAX: z.coerce.number().int().min(2).optional(), // connections per process; default 10 for the web, 2 per job slot plus 4 for a worker
 
   // Secrets used by the app itself
   TOKEN_ENCRYPTION_KEY: z.string().optional(), // 32 bytes, base64
   SESSION_SECRET: z.string().optional(),
+  // While a secret is being replaced: the old ones, comma separated. They still open what they closed, and nothing new uses them.
+  TOKEN_ENCRYPTION_KEYS_OLD: z.string().optional(),
+  SESSION_SECRETS_OLD: z.string().optional(),
+  TRIAL_HASH_SECRET: z.string().optional(), // keys the one-trial-each hashes; set once and never change it (default: SESSION_SECRET)
 
   ADAPTER_MODE: mode.default("mock"),
   GOOGLE_MODE: mode.optional(),
@@ -44,6 +50,7 @@ const schema = z.object({
 
   // Email (Postmark)
   POSTMARK_SERVER_TOKEN: z.string().optional(),
+  POSTMARK_WEBHOOK_SECRET: z.string().optional(), // the password in the bounce webhook's URL
   EMAIL_FROM: z.string().default("Profile Pilot <pilot@example.com>"),
 
   // Object storage (any S3-compatible store: S3, R2, B2...)
@@ -85,9 +92,12 @@ const schema = z.object({
   API_CONTENT_RETENTION_DAYS: z.coerce.number().int().default(30),
   SUMMARY_LOCAL_HOUR: z.coerce.number().int().min(0).max(23).default(8),
   WORKER_POLL_MS: z.coerce.number().int().default(1000),
+  WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(50).default(8), // jobs at once per worker; the last slot is kept for missed calls
+  SHUTDOWN_GRACE_SECONDS: z.coerce.number().int().min(1).max(290).default(25), // the host kills us at 30 unless told otherwise
   SUPPORT_EMAIL: z.string().default("help@example.com"), // shown in HELP replies and on the terms page
   ALERT_WEBHOOK_URL: z.string().url().optional(), // Slack-style incoming webhook for failures that need a person
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).default(1), // load balancers in front of the app
+  CLIENT_IP_HEADER: z.string().optional(), // a header the edge always sets itself, e.g. cf-connecting-ip on Render; wins over TRUST_PROXY_HOPS
   RUN_WORKER: z
     .enum(["true", "false"])
     .default("true")
@@ -108,10 +118,13 @@ export interface Config extends Omit<z.infer<typeof schema>, "GOOGLE_MODE" | "SM
     transcribe: Mode;
   };
   fromNumbers: string[];
+  oldTokenKeys: string[];
+  oldSessionSecrets: string[];
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
-  const parsed = schema.parse(env);
+  // A variable left blank in a dashboard or .env file means "not set", not an empty value.
+  const parsed = schema.parse(Object.fromEntries(Object.entries(env).filter(([, v]) => v !== undefined && v.trim() !== "")));
   const d = parsed.ADAPTER_MODE;
   const config: Config = {
     ...parsed,
@@ -125,10 +138,19 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       voice: parsed.VOICE_MODE ?? d,
       transcribe: parsed.TRANSCRIBE_MODE ?? d,
     },
-    fromNumbers: parsed.TELNYX_FROM_NUMBERS.split(",").map((s) => s.trim()).filter(Boolean),
+    fromNumbers: list(parsed.TELNYX_FROM_NUMBERS),
+    oldTokenKeys: list(parsed.TOKEN_ENCRYPTION_KEYS_OLD),
+    oldSessionSecrets: list(parsed.SESSION_SECRETS_OLD),
   };
   validateLive(config);
   return config;
+}
+
+const list = (v: string | undefined) => (v ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+
+/** Connections each process may hold. A job uses one at a time, two at most; the web service answers quickly and needs few. */
+export function poolSize(c: Config, runsWorker: boolean, runsWeb: boolean): number {
+  return c.DATABASE_POOL_MAX ?? (runsWorker ? 2 * c.WORKER_CONCURRENCY + 4 : 0) + (runsWeb ? 10 : 0);
 }
 
 /** Fail fast when a live mode is chosen without the keys it needs. */
@@ -160,7 +182,20 @@ function validateLive(c: Config): void {
     if (!c.PUBLIC_BASE_URL.startsWith("https://")) throw new Error("PUBLIC_BASE_URL must be https in production");
     if (Buffer.from(c.TOKEN_ENCRYPTION_KEY ?? "", "base64").length !== 32) throw new Error("TOKEN_ENCRYPTION_KEY must be 32 bytes, base64");
     if ((c.SESSION_SECRET ?? "").length < 32) throw new Error("SESSION_SECRET must be at least 32 characters");
+    // Defaults that customers would see, or that would send every text from a made-up number.
+    const unset = [
+      [/example\.com/i.test(c.SUPPORT_EMAIL), "SUPPORT_EMAIL"],
+      [/example\.com/i.test(c.EMAIL_FROM), "EMAIL_FROM"],
+      [c.fromNumbers.includes("+15555550100"), "TELNYX_FROM_NUMBERS"],
+    ].filter(([bad]) => bad).map(([, n]) => n);
+    if (unset.length) throw new Error(`Still set to an example value in production: ${unset.join(", ")}`);
   }
+}
+
+/** Settings the app runs without, but shouldn't in production: logged at every start. */
+export function missingRecommended(c: Config): string[] {
+  if (c.NODE_ENV !== "production") return [];
+  return (["ALERT_WEBHOOK_URL", "POSTMARK_WEBHOOK_SECRET", "TRIAL_HASH_SECRET", "TELNYX_MESSAGING_PROFILE_ID"] as const).filter((k) => !c[k]);
 }
 
 /** True when any adapter is a mock: used to warn loudly at startup and to gate dev-only routes. */

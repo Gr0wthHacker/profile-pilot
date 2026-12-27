@@ -1,4 +1,4 @@
-import type { AppContext } from "../context.js";
+import { type AppContext, signedByUs } from "../context.js";
 import { hmac, randomToken, safeEqual } from "../lib/crypto.js";
 import { normalizeUsPhone, pickTextingLine } from "../lib/phone.js";
 import { enqueue } from "../queue/queue.js";
@@ -135,7 +135,7 @@ export async function createResumeToken(ctx: AppContext, a: Pick<Account, "id">)
 export async function checkResumeToken(ctx: AppContext, t: string): Promise<{ a: Account; nonce: string } | null> {
   const [id, nonce, exp, sig] = t.split(".");
   const ok =
-    id && nonce && exp && sig && /^[0-9a-f-]{36}$/i.test(id) && safeEqual(sig, hmac(ctx.sessionSecret, `resume:${id}.${nonce}.${exp}`)) && Number(exp) * 1000 > ctx.clock.now().getTime();
+    id && nonce && exp && sig && /^[0-9a-f-]{36}$/i.test(id) && signedByUs(ctx, `resume:${id}.${nonce}.${exp}`, sig) && Number(exp) * 1000 > ctx.clock.now().getTime();
   const a = ok ? await getAccount(ctx, id!) : null;
   if (!a || a.status === "deleted" || !a.resume_nonce || !safeEqual(a.resume_nonce, nonce!)) return null;
   return { a, nonce: nonce! };
