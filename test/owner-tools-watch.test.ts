@@ -171,16 +171,14 @@ describe("profile watch: is it still on Google", () => {
     expect(textsTo(t)).toHaveLength(2);
   });
 
-  it("needs verification, disabled and duplicate each get their own next step; no reason given gets none", async () => {
-    for (const [standing, says] of [["unverified", "tap Get verified"], ["disabled", "has disabled your business profile"], ["duplicate", "duplicate of another one"], ["unknown", null]] as const) {
-      const { t, check } = await setup();
-      t.mocks.google.profile.hasVoiceOfMerchant = undefined; // Google leaves false out
-      t.mocks.google.standing = standing;
-      t.clock.advance(HOUR);
-      await check();
-      if (says) expect(lastText(t)).toContain(says);
-      else expect(textsTo(t)).toEqual([]);
-    }
+  it.each([["unverified", "tap Get verified"], ["disabled", "has disabled your business profile"], ["duplicate", "duplicate of another one"], ["unknown", null]] as const)("%s gets its own next step, or nothing when Google gives no reason", async (standing, says) => {
+    const { t, check } = await setup();
+    t.mocks.google.profile.hasVoiceOfMerchant = undefined; // Google leaves false out
+    t.mocks.google.standing = standing;
+    t.clock.advance(HOUR);
+    await check();
+    if (says) expect(lastText(t)).toContain(says);
+    else expect(textsTo(t)).toEqual([]);
   });
 
   it("a short review by Google is normal; two days of it is mentioned once", async () => {
@@ -329,7 +327,7 @@ describe("holiday questions", () => {
     expect(asked()).toEqual([]);
   });
 
-  it("holds off while a review draft is waiting, until it's nearly the day, and never talks over an hours question", async () => {
+  it("holds off while a review draft is waiting, until it's nearly the day", async () => {
     const { t, a, until, asked } = await holidaySetup();
     await t.ctx.db.query(`INSERT INTO review_drafts (account_id, review_name, star_rating, draft_text, status, created_at, prompted_at, expires_at) VALUES ($1, 'r1', 5, 'Thanks!', 'awaiting', $2, $2, '2027-02-01')`, [a.id, t.clock.now()]);
     await until("2026-12-20T03:00:00Z");
@@ -340,7 +338,9 @@ describe("holiday questions", () => {
     await ownerTexts(t, "holidays off");
     await ownerTexts(t, "yes");
     expect(t.mocks.google.specialHoursUpdates).toEqual([]);
+  });
 
+  it("never talks over an hours question the owner started", async () => {
     const b = await holidaySetup();
     await b.until("2026-12-15T06:00:00Z");
     b.t.clock.advance(3 * HOUR);
