@@ -119,3 +119,35 @@ describe("what we say while Google moderates a reply", () => {
     expect(lastText(t)).toContain("Google didn't accept the reply to Sam C.'s review");
   });
 });
+
+describe("what outside reviewers look for", () => {
+  it("covers Google's rules for a privacy policy, and says who keeps copies of texts and photos", async () => {
+    const t = await createTestEnv();
+    const b = await browser(t);
+    const page = plain((await b.go("GET", "/privacy")).body).replace(/\s+/g, " ");
+    for (const must of ["Google API Services User Data Policy, including its Limited Use requirements", "train AI models", "stored encrypted", "deleted after 30 days", "The companies that carry our texts and emails hold their own copies for a while", "No mobile information will be sold or shared"]) expect(page).toContain(must);
+    await b.close();
+  });
+
+  it("names the company and its address on every public page once they are set", async () => {
+    const t = await createTestEnv({ COMPANY_NAME: "Example Pilot LLC", COMPANY_POSTAL_ADDRESS: "1 Main St, Austin, TX 78701" });
+    const b = await browser(t);
+    for (const url of ["/", "/pricing", "/terms"]) expect((await b.go("GET", url)).body).toContain("Profile Pilot is run by Example Pilot LLC, 1 Main St, Austin, TX 78701.");
+    await b.close();
+    const none = await browser(await createTestEnv());
+    expect((await none.go("GET", "/")).body).not.toContain("is run by");
+    await none.close();
+  });
+
+  it("shows a visitor the newer features, each worded as the app behaves", async () => {
+    const t = await createTestEnv();
+    const b = await browser(t);
+    const how = plain((await b.go("GET", "/how-it-works")).body);
+    for (const word of ["LINK", "HOLIDAYS OFF", "CATCHUP OFF", "HELP", "closed Dec 25", "Reviews in Spanish"]) expect(how).toContain(word);
+    const home = (await b.go("GET", "/")).body;
+    expect(home).toContain("Your Google review link and a QR code to print");
+    expect(home).toContain('id="q-ask"');
+    expect((await b.go("GET", "/questions")).body).toContain('id="q-new-phone"');
+    await b.close();
+  });
+});

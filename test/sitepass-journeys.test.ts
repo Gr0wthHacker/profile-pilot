@@ -22,10 +22,10 @@ describe("journeys across features", () => {
     }
     await drain(t.ctx);
     expect(lastText(t)).toContain("If that was you, all good.");
+    t.clock.advance(60_000);
     await ownerTexts(t, "That was me");
     expect(lastText(t)).toBe("Good, then there's nothing to do.");
     expect((await t.ctx.db.query(`SELECT 1 FROM review_drafts WHERE status = 'awaiting' AND pending_edit IS NULL`)).rowCount).toBe(1);
-    t.clock.advance(60_000);
     // Later on the same words are theirs to post, after a read-back.
     await ownerTexts(t, "That was me");
     expect(lastText(t)).toContain("I'll post this as your reply to Bo P.");
@@ -52,6 +52,16 @@ describe("journeys across features", () => {
     await drain(t.ctx);
     expect(textsTo(t).some((x) => /new reviews? came in/.test(x))).toBe(false);
     expect(textsTo(t).some((x) => x.startsWith("No new reviews yet"))).toBe(true);
+  });
+
+  it("says so when a photo comes in while Google is disconnected, even if they were told why today", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    await t.ctx.db.query(`UPDATE accounts SET google_disconnected_at = $2, google_refresh_token_enc = NULL WHERE id = $1`, [a.id, t.clock.now()]);
+    await ownerTexts(t, "LINK");
+    expect(lastText(t)).toBe("Profile Pilot lost access to your Google profile. Reconnect here: https://pilot.test/onboarding");
+    await ownerTexts(t, "new tank", { media: [{ url: "https://media.telnyx.com/1.jpg", contentType: "image/jpeg" }] });
+    expect(lastText(t)).toContain("The photo you just sent wasn't posted. Send it again once that's sorted.");
   });
 
   it("calls a months-old review older when it is the sample at the end of setup", async () => {

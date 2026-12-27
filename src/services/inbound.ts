@@ -178,7 +178,9 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
   }
 
   if (!isServiceable(account)) {
-    if (await mayAutoReply(ctx, account)) {
+    // A photo we can't post isn't kept, so whoever sends one is told each time (within reason), not only on the day's first text.
+    const photo = sms.media.length > 0;
+    if ((await mayAutoReply(ctx, account)) || (photo && !(await hitRateLimit(ctx, `photo_on_hold:${account.id}`, 3, DAY)))) {
       const base = ctx.config.PUBLIC_BASE_URL;
       const body = account.google_disconnected_at
         ? `Profile Pilot lost access to your Google profile. Reconnect here: ${base}/onboarding`
@@ -189,7 +191,7 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
             : account.operator_hold_at
               ? `Your Profile Pilot account is on hold right now. Questions: ${ctx.config.SUPPORT_EMAIL}`
               : `Your Profile Pilot account isn't active right now. Check billing at ${base}/history.`;
-      await sendToOwner(ctx, account, { kind: "info", body });
+      await sendToOwner(ctx, account, { kind: "info", body: photo ? `${body}\n\nThe photo you just sent wasn't posted. Send it again once that's sorted.` : body });
     }
     return "not_active";
   }
