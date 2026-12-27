@@ -5,8 +5,8 @@
 # - "sync: false" values are typed into the dashboard once, on the web service, when the blueprint is first created.
 #   Render doesn't allow them in an env group, so the worker reads each one from the web service (fromService).
 #   The exception is BACKUP_S3_...: those are the worker's own.
-#   After the first deploy, open the worker's Environment page and check none is empty. The app refuses to
-#   start and names what is missing if one is.
+#   The app refuses to start and names what is missing if one it can't do without is empty. For the rest, open
+#   /ops/setup after the first deploy: it compares the two services and checks every supplier (npm run doctor).
 # - Render ignores "sync: false" values added here later: type those in by hand.
 # - Leave a value blank to mean "not set".
 databases:
@@ -60,7 +60,7 @@ services:
       - { key: RUN_WORKER, value: "false" }
       - { key: SHUTDOWN_GRACE_SECONDS, value: "25" }
       # Render only adds to X-Forwarded-For, so its first entry can be made up. Cloudflare, in front of Render, sets this
-      # header itself. The hop count is the fallback. Check with the "client address check" log line after deploying.
+      # header itself. The hop count is the fallback. /ops/setup checks it.
       - { key: CLIENT_IP_HEADER, value: cf-connecting-ip }
       - { key: TRUST_PROXY_HOPS, value: "2" }
       - { key: PUBLIC_BASE_URL, sync: false }
