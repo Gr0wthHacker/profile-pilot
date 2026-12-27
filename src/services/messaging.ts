@@ -270,6 +270,27 @@ export async function sendHeldQuestion(ctx: AppContext, accountId: string): Prom
   return true;
 }
 
+export const OPT_OUT_CHECK = "Profile Pilot: did you want these texts to stop? Reply STOP and I'll cancel your account. If not, you don't need to do anything.";
+
+/** Texts that end on something a person answers with a yes or a no, though we never wait for an answer to them. */
+const INVITES_AN_ANSWER = /If that was you, all good\.|If that's wrong, open your profile|If you answered them all, great\.|If you didn't answer it, forwarding|Text LINK for your review link|Reply CATCHUP and I'll/;
+
+/**
+ * What our newest text was, when it wasn't a question we act on: a notice that invites an answer of its own
+ * ("If that was you, all good"), or only news ("Posted your photo"). Null when it did ask for a YES. A "yes" or
+ * a thumbs-up straight after one of these is as likely about that text as about the draft waiting further up.
+ */
+export async function newestTextIfNotAQuestion(ctx: AppContext, accountId: string): Promise<"opt_out_check" | "invites_answer" | "news" | null> {
+  const r = await ctx.db.query<{ body: string; created_at: Date }>(
+    `SELECT body, created_at FROM messages WHERE account_id = $1 AND direction = 'out' AND to_mobile IS NULL AND status IN ('sent', 'queued') ORDER BY created_at DESC LIMIT 5`,
+    [accountId],
+  );
+  const newest = r.rows.filter((m) => m.created_at.getTime() === r.rows[0]!.created_at.getTime()).map((m) => m.body);
+  if (!newest.length || newest.some((b) => /\b(?:reply|text) yes\b/i.test(b))) return null;
+  if (newest.includes(OPT_OUT_CHECK)) return "opt_out_check";
+  return newest.some((b) => INVITES_AN_ANSWER.test(b)) ? "invites_answer" : "news";
+}
+
 /** When a text must wait for the morning, the time it may go. Null: send it now. */
 async function heldUntil(ctx: AppContext, m: { kind: OutboundKind; account_id: string; timezone: string }): Promise<Date | null> {
   const now = ctx.clock.now();

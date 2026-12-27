@@ -54,8 +54,9 @@ const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 /**
  * Handles a text that is about hours: a new command, or the answer to an hours question that is on top.
  * Returns null when the text is for something else (a review draft, a caption, nothing).
+ * `unsure`: their yes or no came straight after a text that wasn't a question, so it may not be about this.
  */
-export async function handleHoursText(ctx: AppContext, account: Account, text: string, messageId: string | null): Promise<"hours" | "photo" | null> {
+export async function handleHoursText(ctx: AppContext, account: Account, text: string, messageId: string | null, unsure = false): Promise<"hours" | "photo" | null> {
   const info = async (body: string, containsApiContent = false) => {
     await sendToOwner(ctx, account, { kind: "info", body, containsApiContent });
     return "hours" as const;
@@ -91,6 +92,10 @@ export async function handleHoursText(ctx: AppContext, account: Account, text: s
     return null;
   }
 
+  if (unsure) {
+    await askAgain(ctx, account, req);
+    return "hours";
+  }
   const answer = req.source === "holiday" ? holidayAnswer(words) : null;
   if (yes || answer === "closed") {
     // A YES seconds after a holiday question, with a draft waiting, was most likely typed for the draft.
