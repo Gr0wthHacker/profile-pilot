@@ -466,7 +466,7 @@ function promptBody(draft: ReviewDraft, stored: StoredReview | null, who: string
   const behind = o.behind ? ` ${o.behind} more ${o.behind === 1 ? "review is" : "reviews are"} waiting after this one.` : "";
   if (!draft.draft_text) return `${head}\n\nI couldn't write a draft this time. Text the reply you'd like posted and I'll read it back first, or reply SKIP.${behind}`;
   const inLang = stored?.language ? ` in ${languageName(stored.language)}` : "";
-  const gist = stored?.language && stored.draftEnglish ? `\n\nIn English: "${clip(stored.draftEnglish, MAX_DRAFT_CHARS)}"` : "";
+  const gist = stored?.language && stored.draftEnglish ? `\n\nIn English: "${clip(stripContactsAndLinks(stored.draftEnglish), MAX_DRAFT_CHARS)}"` : "";
   const build = (g: string) => `${head}\n\nDraft reply${inLang}: "${draft.draft_text}"${g}\n\nReply YES to post it, SKIP to skip, or text your own reply.${behind}`;
   // In alphabets that take a text down to 67 characters a segment, all three quotes may not fit in one text.
   return fitsSms(build(gist)) ? build(gist) : build("");
