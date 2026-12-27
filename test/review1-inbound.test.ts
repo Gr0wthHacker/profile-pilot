@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { SendRejectedError } from "../src/adapters/types.js";
 import { HOUR } from "../src/lib/time.js";
 import { enqueue } from "../src/queue/queue.js";
+import { runOnce } from "../src/queue/worker.js";
 import { requireAccount } from "../src/services/accounts.js";
 import { recordReceipt } from "../src/services/delivery.js";
 import { requestMobileChange } from "../src/services/details.js";
@@ -89,5 +90,23 @@ describe("moving to a new number", () => {
     await ownerTexts(t, "STOP", { from: NEW });
     expect(await requireAccount(t.ctx, own.id)).toMatchObject({ sms_opted_out_at: expect.any(Date), offboard_at: expect.any(Date) });
     expect(await requireAccount(t.ctx, a.id)).toMatchObject({ pending_mobile: null, sms_opted_out_at: null });
+  });
+
+  it("a draft held for the morning is asked once, on the new number", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    t.clock.set(new Date("2026-12-03T01:59:00Z")); // 8:59 in the evening in New York
+    const r = t.mocks.google.addReview({ reviewerName: "Sam Carter", starRating: 5, comment: "Great work." });
+    await enqueue(t.ctx, "review.notification", { accountId: a.id, reviewName: r.name, notificationType: "NEW_REVIEW" });
+    while (!(await t.ctx.db.query(`SELECT 1 FROM messages WHERE kind = 'review_prompt'`)).rowCount) await runOnce(t.ctx);
+    t.clock.advance(2 * 60_000); // past nine before the text goes: it waits
+    await drain(t.ctx);
+    await requestMobileChange(t.ctx, a, NEW);
+    await drain(t.ctx);
+    await ownerTexts(t, "YES", { from: NEW });
+    t.clock.set(new Date("2026-12-03T13:05:00Z"));
+    await drain(t.ctx);
+    expect(textsTo(t, NEW).filter((x) => x.includes("5-star review from Sam C."))).toHaveLength(1);
+    expect(textsTo(t).filter((x) => x.includes("Sam C."))).toEqual([]);
   });
 });
