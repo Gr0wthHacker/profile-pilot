@@ -84,7 +84,8 @@ ${f.calls ? html`<li>Deepgram: turns callers' recorded answers into text.</li>` 
 <h2>How long we keep it</h2>
 <p>Photos you text us are deleted from our storage after ${f.retentionDays} days; the ones on Google stay there. Captions, reply drafts and the log of texts stay until you close your account. The internet address a sign-up came from is kept for up to 7 days to stop abuse. Sign-ups that never add a card are deleted after 7 days.</p>
 <p>After you close your account we keep your name, business name, mobile number, email and the record of what you agreed to for ${f.consentYears} years, as proof that we had your permission to text you, with a scrambled record that you've had a free trial. Then we delete those too.</p>
-<h2>Cookies</h2>
+${f.copyDays ? html`<p>Once a week we make an encrypted copy of our database, in case it is ever lost. Copies leave out reviews, reply drafts${f.calls ? ", what callers said" : ""} and photos. Each is deleted after ${f.copyDays} days, so something you delete can stay in a copy until then.</p>
+` : ""}<h2>Cookies</h2>
 <p>Three, all needed for the site to work: one keeps you signed in, one protects the sign-up form and one protects the Google sign-in. There are no advertising or tracking cookies. We don't follow you across other websites, so the site works the same whether or not your browser sends a do-not-track signal.</p>
 <h2>Your choices</h2>
 <p>On <a href="/account">your account page</a> you can download a copy of your data and change your name, email or mobile number. Text STOP or <a href="/account/cancel">cancel on the web</a> to close your account; we then delete your stored profile data. For anything else about your information, including asking us to correct or delete it, write to ${mail(f)}.</p>

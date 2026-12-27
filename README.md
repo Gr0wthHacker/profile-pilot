@@ -57,7 +57,7 @@ src/web        setup and account pages, webhooks, sessions
 src/web/site   the public site: copy and sample data (content.ts), pages, drawn job photos
 public/site    its stylesheet, demo script, font, icons and share picture
 test           vitest suites
-scripts        simulate.ts, ops.ts (command line for the operator), loadtest.ts, rotate-keys.ts
+scripts        simulate.ts, ops.ts (command line for the operator), backup.ts, rotate-keys.ts, disconnect-google.ts, loadtest.ts
 ```
 
 ## Public site
@@ -80,10 +80,35 @@ Server-rendered from `src/web/site`, with no build step and nothing loaded from 
 - **Delivery receipts.** Telnyx tells us what the carrier did with each text. A failed one shows as not delivered; an owner whose phone keeps failing gets one email a week saying why; we are alerted when at least 5 texts to 3 owners and a fifth of the last hour's fail, or at once when our number, campaign or balance is refused.
 - **Bounced emails.** With `POSTMARK_WEBHOOK_SECRET` set, a hard bounce or a complaint stops our emails to that address, and a bounce tells the owner by text.
 - Alerts that repeat are sent once and then counted. They go to `ALERT_WEBHOOK_URL` (any Slack-style incoming webhook) when a job that matters gives up (offboarding, posting a reply or photo, delivering a text, the daily purge), an account hits the daily text cap (40), a duplicate Stripe subscription is cancelled, the worker goes quiet, or a page or webhook fails. With no URL they are logged.
+- **Error tracking (optional).** With `SENTRY_DSN` set, unexpected errors also go to Sentry (`src/lib/error-report.ts`, no SDK): a page or webhook that breaks, a bug in a job at its first failure, any other job once it gives up, a crash. A report holds the kind of error, our own file and line, the route or job, the release and a message with everything quoted, every number, address and key taken out. No account, request body or visitor. The same error goes at most once a minute, 30 reports a minute in all, and Sentry being slow or down never holds anything up.
+- **Copies of the database outside the host.** See "Copies of the database" below. What to do after a break-in or a leak is in [INCIDENT.md](INCIDENT.md).
+- A Google access token refused before its time (the owner changed their password, say) is replaced at once and the call made again, once (`src/services/google-retry.ts`). If the owner took our access away, they are told then, not an hour later.
 - The app refuses to start in production with any mock adapter, a non-https `PUBLIC_BASE_URL`, or a weak encryption key or session secret.
 - `render.yaml` and the `Dockerfile` describe a web service and a worker sharing one Postgres. Nothing has been deployed.
 
+### Copies of the database
+
+The host's own recovery (Render: any moment in the last 3 days, 7 on a Pro workspace) is the first choice after a mistake. This is for the day the host, or our account there, is gone. Once a week the worker writes an encrypted copy to other storage (`src/services/backup.ts`), downloads it again, checks it opens and counts its rows. A failed one is alerted and tried again the next day. After 8 days without a good copy there is a daily alert and a line in the morning email. `/ops` and the Monday email show the last one.
+
+To switch it on:
+
+1. `npm run backup -- new-key` prints two keys. The public one is `BACKUP_PUBLIC_KEY` on both services. The private one goes in your password manager and nowhere else. The app can't open its own copies, so someone who gets into the host or the bucket can't either. Lose the private key and no copy can ever be opened: keep it in two places.
+2. Make a second bucket with its own key, and put them on the worker as `BACKUP_S3_...`. Give the bucket a rule that deletes files after 35 days. On Cloudflare R2, add a bucket lock of 21 days on `backups/` too: then a stolen key can't delete the copies. (With these blank, copies go to `backups/` in the photo bucket.)
+3. In the worker's shell run `node dist/scripts/backup.js run`, then on your own computer `check latest` with the private key. Do the check again every three months.
+
+What a copy holds, and what it doesn't:
+
+- **Nothing from Google's APIs.** Google allows 30 days, and a copy made on day 29 would outlast that. Review text, ratings, profile details and names, metrics, reply drafts and every text that quoted them are left out when the copy is made. Google's ids for the account, profile and posted reviews are in it, because without them nothing could be connected again or a review could be answered twice.
+- **Nothing callers said**, for the same reason: names, jobs, summaries and transcripts are promised to be deleted after 30 days.
+- No photos, sign-in links, internet addresses or work under way. Google tokens are in it, still encrypted with `TOKEN_ENCRYPTION_KEY`, which isn't.
+- Copies are deleted after `BACKUP_KEEP_DAYS` (28), by age alone, even if no newer one worked. So someone who leaves is gone from every copy within 29 days. The privacy page says so when copies are on.
+- A new table has to be put on one of the three lists in `backup.ts`; a test fails until it is.
+
+Bringing one back is in [RUNBOOK.md](RUNBOOK.md#bring-the-database-back-from-a-copy). It isn't done with `pg_dump`: that has to be as new as the server (17), and the image has none. Memory stays flat: a worker copying 1.3 million rows peaked at 315 MB.
+
 ### Changing a secret
+
+Every secret, what breaks and in what order to change it: [INCIDENT.md](INCIDENT.md#change-the-keys). The two that need care:
 
 `TOKEN_ENCRYPTION_KEY` (nobody has to reconnect Google):
 
@@ -183,15 +208,15 @@ In order. Details for each account are in the next section.
 7. In the same project, create the Pub/Sub topic and the push subscription. The app won't start with `GOOGLE_MODE=live` without them, even before Google approves API access.
 8. Create the Telnyx account, get it to the Verified level, buy the texting number and set up the messaging profile.
 9. Create the Postmark server, verify the sending domain (DKIM, Return-Path, DMARC) and add its webhook (below).
-10. Create the storage bucket, a key for that bucket only, and a rule that deletes files after 35 days.
+10. Create the storage bucket, a key for that bucket only, and a rule that deletes files after 35 days. Make a second bucket the same way for copies of the database ("Copies of the database" above).
 11. Create the Anthropic API key, with automatic top-up and a monthly spending limit. Run `npm run eval:drafts -- --live` and read every draft.
 12. In Stripe's test mode, create the $24 monthly and $240 yearly prices, turn on the customer portal, add the webhook, and set failed payments to cancel after the last retry.
-13. Set up the host with `render.yaml` and deploy, with Stripe still in test mode so nobody can be charged. Check that no value is empty on the worker, save the three generated keys in a password manager, read the "client address check" log line, and practice a database restore. Google and the carriers both look at the live site.
+13. Set up the host with `render.yaml` and deploy, with Stripe still in test mode so nobody can be charged. Check that no value is empty on the worker, save the three generated keys in a password manager, read the "client address check" log line, make a first copy of the database and practice bringing it back (RUNBOOK.md). Google and the carriers both look at the live site.
 14. Send the Google Basic API Access request, once.
 15. Register the 10DLC brand (needs the EIN) and the Mixed campaign, with a screenshot of the sign-up form with the box unticked. Put the number on the campaign when it's approved.
 16. Get a lawyer's read of the terms and privacy pages, the texting box and the billing emails (`src/services/billing-notices.ts`). Decide the refund policy (`REFUND_POLICY_TEXT`) and whether someone who never finishes setup is charged. Set `COMPANY_NAME`, `COMPANY_POSTAL_ADDRESS`, `SUPPORT_EMAIL` and `LEGAL_EFFECTIVE_DATE`.
 17. Add the alert webhook, `OPERATOR_EMAILS` and an outside monitor on `/readyz` and `/workerz`. Sign in at `/ops` and read `RUNBOOK.md` once.
-18. Take out business insurance, and write the one-page plan for a leak or break-in.
+18. Take out business insurance. Read `INCIDENT.md`, the plan for a leak or break-in, fill in its blanks and have the lawyer check its deadlines.
 19. Once Google approves: enable the APIs, including the v4 My Business API, and run the live test script on your own profile. Never post or ask for a test review: use real ones, or CATCHUP on older ones.
 20. Close the test accounts, activate Stripe, create the two live prices, the live webhook and a restricted key, set the invoice footer and a short statement descriptor, choose Radar Lite, and swap in the live values.
 21. Set `SIGNUP_INVITE_CODE` and send 5 to 10 trade owners the link `/start?invite=CODE`, with a free first month (`/ops`, Extend the trial). Clear the code to open sign-up when the numbers in the readiness document say so.
@@ -212,7 +237,7 @@ None of these exist yet. Each one unlocks one `*_MODE=live`.
 4. **Object storage**: an S3-compatible bucket (Cloudflare R2 works) and a key that can read and write it. Photos are shared with Google through short-lived signed links. → `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`
 5. **Anthropic**: an API key. → `ANTHROPIC_API_KEY`. The code defaults to `LLM_MODEL=claude-haiku-5-5`, which fits the spec's per-customer budget.
 6. **Stripe**: a product with a $24 monthly price and a $240 yearly price, the customer portal turned on, and a webhook to `{PUBLIC_BASE_URL}/webhooks/stripe` sending `checkout.session.completed`, `checkout.session.expired`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `customer.subscription.trial_will_end`, `customer.subscription.paused`, `customer.subscription.resumed`, `invoice.payment_failed`, `invoice.payment_action_required`, `charge.dispute.created`, `charge.dispute.closed`. Create the webhook on API version `2026-11-18.endive`, the one the SDK is pinned to. In the portal, allow updating the card, cancelling at the end of the period and (optional) switching plans; leave changing the email off, because owners do that on our account page. Turn on Stripe's emails for receipts and failed payments. Leave its "upcoming renewal" and trial reminder emails off: the app sends its own (see "Billing emails" above). Under Settings > Billing > Invoice template, set the default footer to `Google Business Profile is free from Google. This invoice is for Profile Pilot's own service.` (Checkout shows the same sentence by the pay button, but invoices take theirs from this setting.) Checkout asks for a billing address. For sales tax, set up Stripe Tax and your registrations first, mark both prices as tax exclusive, then set `BILLING_AUTOMATIC_TAX=true`; the pages and emails then say tax is added. At startup the app compares each price with what our pages say and alerts on a mismatch. Under failed payments, set Stripe to cancel the subscription (or mark it unpaid) after its last retry: the app keeps a past-due account working until Stripe says otherwise. → `STRIPE_SECRET_KEY`, `STRIPE_PRICE_PILOT_MONTHLY`, `STRIPE_PRICE_PILOT_ANNUAL` (optional; without it only monthly is offered), `STRIPE_WEBHOOK_SECRET`
-7. **Alerts (optional)**: a Slack incoming webhook or similar. → `ALERT_WEBHOOK_URL`
+7. **Alerts (optional)**: a Slack incoming webhook or similar. → `ALERT_WEBHOOK_URL`. And a Sentry project for errors → `SENTRY_DSN`
 8. **A lawyer's read of the terms and privacy pages** (`src/web/legal.ts`). The wording is a starting draft that describes what the code does. It has no liability limit, warranty, dispute or governing-law wording: those are for the lawyer to add. The pages promise an email before any change to the terms or the price, which someone has to send, and the 10DLC campaign reviewers will look at both pages and the sign-up disclosure.
 9. **A host and Postgres** (any Node host plus managed Postgres). → `DATABASE_URL`, `PUBLIC_BASE_URL`, and generate `TOKEN_ENCRYPTION_KEY`, `SESSION_SECRET` and `TRIAL_HASH_SECRET` with `openssl rand -base64 32` (`render.yaml` has Render make them). Keep a copy somewhere safe.
 

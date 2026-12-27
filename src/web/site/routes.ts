@@ -29,6 +29,7 @@ export function siteFacts(ctx: AppContext): SiteFacts {
     baseUrl: c.PUBLIC_BASE_URL.replace(/\/+$/, ""),
     billingGraceDays: c.BILLING_GRACE_DAYS,
     consentYears: c.CONSENT_RETENTION_YEARS,
+    copyDays: c.BACKUP_PUBLIC_KEY ? c.BACKUP_KEEP_DAYS : undefined,
     salesTax: c.BILLING_AUTOMATIC_TAX,
     refundPolicy: c.REFUND_POLICY_TEXT ?? defaultRefundPolicy(c.SUPPORT_EMAIL),
     legalDate: longDate({ year: Number(y), month: Number(m), day: Number(d) }),

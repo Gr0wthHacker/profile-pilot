@@ -4,6 +4,8 @@ One entry for each alert the app can send, by its title. Alerts go to `ALERT_WEB
 
 An alert carries an `accountId` or a job id. Open `/ops/customers/<accountId>`, or `/ops/jobs` for a job. When the web app is down, use `npm run ops -- customer <accountId>` and `npm run ops -- failed-jobs`.
 
+A break-in or a leak has its own page: [INCIDENT.md](INCIDENT.md). Losing the database is at the end of this one.
+
 A test (`test/runbook.test.ts`) fails when an alert in the code has no entry here.
 
 ## Act today
@@ -29,7 +31,15 @@ A job was tried several times and stopped. The type is in the title. Open `/ops/
 - `account.signup_email`: someone who asked for a sign-up or sign-in link didn't get it. Many at once is Postmark: a wrong token, or sending paused. Once it works, use "Email them a sign-in link" on the customer's page.
 - `message.email_copy`: a text's email copy didn't go. The text itself is not affected. Many at once is Postmark, as above.
 - `hours.post`: a change to someone's hours may not have reached Google. The owner is told when it fails. Look at the customer's page before you retry.
+- `backup.run`: this week's copy of the database outside the host failed three times. It is tried again tomorrow, and the last good copy is still there. "Access denied" is the storage key or the bucket, "doesn't open" means the file arrived damaged. Fix it within the week.
+- `backup.tidy`: old copies couldn't be deleted. They hold details of people who left, so fix the storage key (it needs permission to list and delete) or delete copies older than 28 days in the bucket by hand. With a bucket lock, check it is shorter than `BACKUP_KEEP_DAYS`.
 - `retention.purge`: old Google content wasn't deleted. It runs again tomorrow. Two days in a row breaks the 30 day limit: read the error (storage or database), fix it and retry.
+
+### no good copy of the database for more than a week
+
+- **Means:** no copy outside the host has worked for 8 days. Nothing is lost, but if the host went away now you would lose more than a week. It comes once a day until a copy works.
+- **Check:** `/ops/jobs` for "Copying the database to other storage" and its error, then the storage provider's status page and whether the key or the bucket was changed.
+- **Do:** fix it, then in the worker's shell run `node dist/scripts/backup.js run`. It makes a copy at once and says what it holds.
 
 ### could not cancel a subscription on a closed account
 
@@ -219,3 +229,40 @@ A job was tried several times and stopped. The type is in the title. Open `/ops/
 - **"The worker is running but behind" on `/ops`:** jobs are waiting longer than they should. Look at "Jobs waiting" again in ten minutes. If it keeps growing, read the worker's log for one job failing over and over, then add a second worker at the host.
 - **A name under "Needs you" with a subscription that ended:** the owner has been told and has until the closing date to restart. Nothing to do, unless you want to call them.
 - **No alerts and no Monday email:** a quiet week still has a Monday email. If it didn't come, check the worker, then `OPERATOR_EMAILS` on the worker service, then Postmark.
+
+## Bring the database back from a copy
+
+For when the database is gone and the host can't bring it back. If the host still can (Render: the database's Recovery page), use that: it loses minutes, a copy loses up to a week. Allow an hour.
+
+You need: the private backup key, `TOKEN_ENCRYPTION_KEY`, `SESSION_SECRET` and `TRIAL_HASH_SECRET` from your password manager, and the `BACKUP_S3_` values.
+
+1. **Stop everything.** Suspend the worker, and turn on maintenance mode for the web service. Both stay that way until step 6.
+2. **Make a new, empty Postgres database,** version 17, in the same region. Never restore over the old one: the command refuses a database with anything in it.
+3. **Load the newest copy.** In a shell on your own computer, in this repository after `npm ci` (allow your own address in the new database's access list first, and take it out again after), or in the worker's shell at a new host:
+
+   ```sh
+   export BACKUP_S3_BUCKET=... BACKUP_S3_ENDPOINT=... BACKUP_S3_ACCESS_KEY_ID=... BACKUP_S3_SECRET_ACCESS_KEY=...
+   export BACKUP_PRIVATE_KEY=...
+   RESTORE_DATABASE_URL='postgres://...' RESTORE_DATABASE_SSL=require npm run backup -- restore latest
+   ```
+
+   (`node dist/scripts/backup.js restore latest` in the image.) It prints when the copy was made and how many rows of each kind went in. Everything goes in or nothing does. If it says the copy doesn't open, check the key, then run `npm run backup -- list` and restore the one before by name.
+4. **Point the app at it.** Set `DATABASE_URL` on both services, and the three secrets if the host is new too. Without the old `TOKEN_ENCRYPTION_KEY` every owner has to connect Google again. Deploy.
+5. **Catch up with Stripe, before the worker runs.** In the web service's shell: `node dist/scripts/backup.js catch-up`. It asks Stripe how every subscription stands now. People who left since the copy are closed again, instead of getting texts. It also lists anyone who signed up after the copy: they are being charged and have no account here. Write to them and ask them to sign up again, or cancel and refund in Stripe.
+6. **Start again.** Resume the worker, turn maintenance mode off, open `/ops`. Within a few hours every profile is read and reviews that need an answer are drafted again.
+7. **By hand, the same day.** In the Telnyx portal, look through texts received since the copy for STOP or CANCEL and close those accounts (Telnyx blocks texts to anyone who sent STOP by itself). Orders for call lines made since are in Telnyx too. If the copy is more than a day old, email customers: what they changed since then (a new number, auto-replies, hours) has to be done again.
+
+Not in a copy, and normal to miss: review text and ratings, the wording of drafts and posted replies (they are on Google), callers' details, sign-in links, work that was under way, and the business name as Google has it, which comes back with the next daily profile check.
+
+**Last practiced:** December 27, 2026, on Node 24 and Postgres 16 on one computer, with a stand-in for the storage and made-up customers. Not yet on Render, Postgres 17 or R2: do it once there before launch.
+
+| Step | Result |
+| --- | --- |
+| `backup.js run`, 370 MB database, 744,000 rows | 10 seconds, one 32.6 MB file, read back and checked |
+| The same inside a working worker, 1.34 million rows | 30 seconds, 56.6 MB, the whole worker peaked at 315 MB of its 512 |
+| `backup.js check latest` with the wrong key | refused: "the copy doesn't open" |
+| `backup.js restore latest` into an empty database | 21 seconds, 198 MB of memory, every count the same |
+| The same again, into the now full database | refused: "that database isn't empty" |
+| `migrate-cli.js` on the restored database | "Database is up to date" |
+| Compared with the original | same tables, columns and indexes, the same 300,000 texts to the letter, no review text, drafts or profile names |
+| The built app started on it | `/readyz` 200, the site and sign-in page open, `ops.js status` showed 1,800 paying and 200 closed |

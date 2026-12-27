@@ -24,6 +24,8 @@ export type SiteFacts = {
   billingGraceDays: number;
   /** Years that consent records outlive the account. */
   consentYears: number;
+  /** Encrypted copies of the database are kept this long. Unset while none are made. */
+  copyDays?: number;
   /** Stripe Tax is on, so prices are before sales tax. */
   salesTax: boolean;
   /** What happens to money already paid when someone leaves, in one or two sentences. */
