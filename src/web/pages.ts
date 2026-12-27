@@ -238,6 +238,12 @@ ${tries < 20 ? "" : html`<p class="muted">If this doesn't change in a few minute
     );
   }
 
+  const closingPage = () =>
+    page(
+      "Your account is closing",
+      html`<h1>Your account is closing</h1><div class="card"><p>We're ending your subscription, removing our access to your Google profile and deleting your data, and we'll email you when it's done, usually within a day.</p><p class="muted">Changed your mind? You can sign up again once it's closed. Questions: ${ctx.config.SUPPORT_EMAIL}</p></div>`,
+    );
+
   const TEXTING_ERRORS: Record<string, string> = {
     limit: "You've asked for a few texts already. Please try again later.",
     wait: "We just sent it. Texts can take a minute or two to arrive.",
@@ -286,6 +292,8 @@ ${wrongNumber}</div>${leave(a)}`,
   app.get("/onboarding", async (req, reply) => {
     const a = await current(req);
     if (!a) return reply.redirect("/login");
+    // Cancelled in Stripe's portal, say, and an outage holds up the closing: a new subscription would be charged and then ended with the account.
+    if (a.status === "cancelled") return send(reply, closingPage());
     const q = fields(req.query);
     if (q.checkout === "done" && needsCheckout(a)) return backFromCheckout(a, q, reply);
     const step = onboardingStep(a, billingRequired);
@@ -317,7 +325,7 @@ ${wrongNumber}</div>${leave(a)}`,
     const a = await current(req);
     if (!a) return reply.redirect("/");
     // One subscription per account: once checkout has completed, card changes go through the billing portal.
-    if (!needsCheckout(a)) return reply.redirect("/onboarding");
+    if (!needsCheckout(a) || a.status === "cancelled") return reply.redirect("/onboarding");
     if (a.disputed_at) return send(reply, errorPage(`A card payment on this account is disputed, so a new subscription can't start yet and nothing was charged. Please write to ${ctx.config.SUPPORT_EMAIL}.`), 409);
     const q = fields(req.query);
     const interval = q.interval === "year" ? "year" : "month";
@@ -622,7 +630,7 @@ ${error ? html`<p class="error" role="alert">${error}</p>` : ""}
   app.get("/history", async (req, reply) => {
     const a = await current(req);
     if (!a) return reply.redirect("/login");
-    if (onboardingStep(a, billingRequired) !== "done") return reply.redirect("/onboarding");
+    if (a.status === "cancelled" || onboardingStep(a, billingRequired) !== "done") return reply.redirect("/onboarding");
     const msgs = await ctx.db.query<{ direction: string; kind: string; body: string; created_at: Date; status: string }>(
       `SELECT direction, kind, body, created_at, status FROM messages WHERE account_id = $1 ORDER BY created_at DESC LIMIT 60`,
       [a.id],
