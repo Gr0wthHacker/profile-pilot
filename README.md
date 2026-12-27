@@ -26,7 +26,7 @@ Profile Pilot looks after a local business's Google Business Profile by text. Th
 - **A basic history page** of what was texted and posted.
 - **Google's notices.** Every page's footer says that Google Business Profile is free from Google and that Profile Pilot isn't affiliated with Google; the consent screen repeats it beside the two checkboxes (posting and replying, and the separate auto-reply opt-in).
 
-Out of scope for now (missed calls are on the `calls-tier` branch): multiple profiles, review-request texts, a dashboard.
+Out of scope for now: multiple profiles, texts to customers asking for a review, a dashboard. Missed calls are built but switched off (see "Calls tier" below).
 
 ## Running it locally
 
@@ -127,7 +127,7 @@ Every action asks for a reason and is written to `operator_audit` with who, when
 
 **Sign-in.** `/ops` uses Google sign-in on the same callback address as customers, but its own cookie: 12 hours, never sent from another site. Taking an address off `OPERATOR_EMAILS` ends its access at once, and signing out ends every session for that address. With `OPERATOR_EMAILS` empty the pages don't exist.
 
-**When the web app is down**, the same reads work from a terminal with only `DATABASE_URL` set. Nothing here can text, post or charge: a retried job runs when the worker picks it up.
+**When the web app is down**, the same reads work from a terminal with only `DATABASE_URL` set (and `DATABASE_SSL=require` when it's the host's public address). Nothing here can text, post or charge: a retried job runs when the worker picks it up.
 
 ```sh
 npm run ops -- status
@@ -251,7 +251,7 @@ How calls are handled:
 - **Cost limits per line:** an alert to us at `CALLS_MINUTES_ALERT` (300) answered minutes in a month. At `CALLS_MINUTES_MAX` (1500), or with more than 10 calls at once, callers hear a short notice and the owner is still told who called. No call can last more than about 5 minutes.
 - **Numbers are never lost or reused:** every number is written to `voice_numbers` the moment it's bought, so a crash before it's saved reuses it instead of buying another. A number whose order Telnyx hasn't finished isn't given to the owner until it has, and an owner paying for Calls with no number gets another try every day. After a move to Pilot the number is held for 30 days, after a close for 60, because the owner's phone may still forward to it: callers hear a short notice, the owner gets the turn-off code for their carrier (and a reminder, at most weekly, if a call still arrives), and a switch back to Calls reattaches the same number. The daily purge gives numbers back once the hold ends. A number we once had is never given to another customer, even if the carrier offers it again.
 - **Retention:** after 30 days we delete recordings (ours and Telnyx's copy, which goes as soon as ours is saved), transcripts, the caller's name, job and summary, and the alert text and email that quoted them. What stays is that a call came in, from which number, and when. Deepgram is asked not to keep audio for model training (`mip_opt_out`).
-- **A caller asks to be forgotten:** `npx tsx scripts/forget-caller.ts "(512) 555-0199"` counts what we hold about that number on every owner's line, and `--delete` removes it (recordings, transcripts, names, alerts). It prints counts only.
+- **A caller asks to be forgotten:** `npx tsx scripts/forget-caller.ts "(512) 555-0199"` counts what we hold about that number on every owner's line, and `--delete` removes it (recordings, transcripts, names, alerts). It prints counts only. Run it in the web service's shell (`node dist/scripts/forget-caller.js`): deleting needs the live storage and Telnyx keys, and it refuses to run without them.
 - **Switching the flag off** stops the tier, but a Calls subscriber is never moved to Pilot by it, so no number is given away. The voice webhook answers 404 while it is off, so forwarded callers just hear ringing: don't switch it off with owners on Calls unless you have to.
 
 The Telnyx account should be at verification level 2 before launch: below it, outbound calls (our test calls) stop at 10 an hour, 100 a day and 5 at once across all owners.

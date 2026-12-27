@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { ALERT_ON_FAILURE } from "../src/queue/worker.js";
 
 const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : e.name.endsWith(".ts") ? [join(dir, e.name)] : []));
 
@@ -22,5 +23,10 @@ describe("runbook", () => {
     const titles = new Set(files("src").flatMap((f) => alertTitles(readFileSync(f, "utf8"))));
     expect(titles.size).toBeGreaterThan(14); // the search above still finds them
     expect([...titles].filter((t) => !entries.has(t))).toEqual([]);
+  });
+
+  it("says what to do for every kind of job that alerts when it gives up", () => {
+    const text = readFileSync("RUNBOOK.md", "utf8");
+    expect([...ALERT_ON_FAILURE].filter((type) => !text.includes(`\`${type}\``))).toEqual([]);
   });
 });

@@ -19,9 +19,14 @@ if (!phone || !config.DATABASE_URL) {
   console.error(phone ? "DATABASE_URL is not set" : 'Usage: forget-caller "<phone number>" [--delete]');
   process.exit(2);
 }
-const db = createPgDb(config.DATABASE_URL, { max: 2 });
+const dryRun = !args.includes("--delete");
+// With a mock in place of storage or Telnyx the files would stay where they are while our record of them went: nobody could delete them later.
+if (!dryRun && (config.modes.storage !== "live" || config.modes.voice !== "live")) {
+  console.error("Deleting needs the live storage and Telnyx settings. Run this in the web service's shell.");
+  process.exit(2);
+}
+const db = createPgDb(config.DATABASE_URL, { ssl: config.DATABASE_SSL, max: 2 });
 try {
-  const dryRun = !args.includes("--delete");
   const counts = await forgetCaller(createContext({ config, db, adapters: buildAdapters(config), clock: systemClock }), phone, { dryRun });
   console.log(JSON.stringify({ deleted: !dryRun, ...counts }));
   if (counts.failed) process.exitCode = 1;
