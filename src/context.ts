@@ -64,6 +64,9 @@ export function signedByUs(ctx: Pick<AppContext, "sessionSecret" | "oldSessionSe
  * Run `fn` in one database transaction, with a context whose `db` is that transaction, so every
  * service function it calls (state changes, queued texts, queued jobs) commits or rolls back together.
  * Don't call outside services inside it: a rollback can't take those back.
+ *
+ * To make two transactions about one account take turns, lock its row first, with FOR NO KEY UPDATE. A plain FOR
+ * UPDATE also blocks every insert that points at the account (each queued text), which is how two of them deadlock.
  */
 export function inTx<T>(ctx: AppContext, fn: (tctx: AppContext) => Promise<T>): Promise<T> {
   return ctx.db.tx((t) => fn({ ...ctx, db: t }));

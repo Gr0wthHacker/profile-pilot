@@ -67,7 +67,7 @@ export async function offboardScheduled(ctx: AppContext, accountId: string): Pro
 export async function undoScheduledCancellation(ctx: AppContext, accountId: string): Promise<boolean> {
   return ctx.db.tx(async (t) => {
     // The account first, as everywhere else: a START and a Stripe event landing together would otherwise each hold what the other needs.
-    await t.query(`SELECT id FROM accounts WHERE id = $1 FOR UPDATE`, [accountId]);
+    await t.query(`SELECT id FROM accounts WHERE id = $1 FOR NO KEY UPDATE`, [accountId]);
     const del = await t.query(`DELETE FROM jobs WHERE dedupe_key = $1 AND status = 'queued'`, [offboardKey(accountId)]);
     if (!del.rowCount) return false;
     await t.query(`UPDATE accounts SET offboard_at = NULL, deletion_requested_at = NULL WHERE id = $1 AND status IN ('pending', 'active')`, [accountId]);

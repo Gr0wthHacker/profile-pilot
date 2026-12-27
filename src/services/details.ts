@@ -185,7 +185,7 @@ export async function completeMobileChange(ctx: AppContext, account: Account, mo
   const free = await releaseMobile(ctx, mobile, account.id);
   await inTx(ctx, async (tc) => {
     const now = tc.clock.now();
-    const a = (await tc.db.query<Account>(`SELECT * FROM accounts WHERE id = $1 AND pending_mobile = $2 AND status = 'active' FOR UPDATE`, [account.id, mobile])).rows[0];
+    const a = (await tc.db.query<Account>(`SELECT * FROM accounts WHERE id = $1 AND pending_mobile = $2 AND status = 'active' FOR NO KEY UPDATE`, [account.id, mobile])).rows[0];
     if (!a) return; // answered twice, or cancelled a moment ago
     if (!free) {
       await cancelMobileChange(tc, a.id);

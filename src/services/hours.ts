@@ -210,7 +210,7 @@ async function repeatedOrLateYes(ctx: AppContext, account: Account, draft: Waiti
 
 async function startRequest(ctx: AppContext, account: Account, change: HoursChange): Promise<"hours"> {
   await inTx(ctx, async (tc) => {
-    await tc.db.query(`SELECT id FROM accounts WHERE id = $1 FOR UPDATE`, [account.id]); // two commands at once: the second replaces the first
+    await tc.db.query(`SELECT id FROM accounts WHERE id = $1 FOR NO KEY UPDATE`, [account.id]); // two commands at once: the second replaces the first
     await tc.db.query(`UPDATE hours_requests SET status = 'superseded', finished_at = $2 WHERE account_id = $1 AND status IN ('checking', 'awaiting')`, [account.id, ctx.clock.now()]);
     const r = await tc.db.query<{ id: string }>(`INSERT INTO hours_requests (account_id, source, change, status, created_at) VALUES ($1, 'owner', $2::jsonb, 'checking', $3) RETURNING id`, [account.id, JSON.stringify(change), ctx.clock.now()]);
     await enqueue(tc, "hours.ask", { accountId: account.id, requestId: r.rows[0]!.id }, { maxAttempts: 3 });
@@ -431,7 +431,7 @@ export async function postHours(ctx: AppContext, requestId: string, job: Job): P
 
   // Each change rewrites the whole list, so two at once would undo each other.
   const claimed = await inTx(ctx, async (tc) => {
-    await tc.db.query(`SELECT id FROM accounts WHERE id = $1 FOR UPDATE`, [account.id]);
+    await tc.db.query(`SELECT id FROM accounts WHERE id = $1 FOR NO KEY UPDATE`, [account.id]);
     const other = await tc.db.query(`SELECT 1 FROM hours_requests WHERE account_id = $1 AND id <> $2 AND status = 'posting' AND posting_at > $3`, [account.id, req.id, new Date(ctx.clock.now().getTime() - POSTING_LOCK_MS)]);
     if (other.rowCount) return false;
     await tc.db.query(`UPDATE hours_requests SET status = 'posting', posting_at = $2 WHERE id = $1 AND status IN ('approved', 'posting')`, [req.id, ctx.clock.now()]);
@@ -520,7 +520,7 @@ export async function askAboutHoliday(ctx: AppContext, account: Account, profile
     const body = `${which}. Are you closed? Reply YES and I'll show you closed on Google that day, or NO if you're open. Text HOLIDAYS OFF to stop these.`;
     const now = ctx.clock.now();
     return inTx(ctx, async (tc) => {
-      await tc.db.query(`SELECT id FROM accounts WHERE id = $1 FOR UPDATE`, [account.id]);
+      await tc.db.query(`SELECT id FROM accounts WHERE id = $1 FOR NO KEY UPDATE`, [account.id]);
       if (await openRequest(tc, account.id)) return false;
       if (!(await sendToOwner(tc, account, { kind: "hours_question", body, once }))) return false;
       await tc.db.query(`UPDATE hours_requests SET status = 'superseded' WHERE account_id = $1 AND status = 'checking'`, [account.id]); // one whose job died

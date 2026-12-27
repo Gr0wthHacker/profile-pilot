@@ -838,7 +838,7 @@ async function emailSignInLink(ctx: AppContext, a: Account): Promise<Outcome> {
 async function clearDispute(ctx: AppContext, a: Account): Promise<Outcome> {
   const now = ctx.clock.now();
   const cleared = await ctx.db.tx(async (t) => {
-    await t.query(`SELECT id FROM accounts WHERE id = $1 FOR UPDATE`, [a.id]);
+    await t.query(`SELECT id FROM accounts WHERE id = $1 FOR NO KEY UPDATE`, [a.id]);
     const r = await t.query(`UPDATE accounts SET disputed_at = NULL WHERE id = $1 AND disputed_at IS NOT NULL`, [a.id]);
     // Remembered per dispute: a later dispute that we win must be able to lift its own hold, whatever happened to this one.
     if (r.rowCount) await t.query(`UPDATE billing_disputes SET cleared_at = $2 WHERE account_id = $1 AND cleared_at IS NULL`, [a.id, now]);

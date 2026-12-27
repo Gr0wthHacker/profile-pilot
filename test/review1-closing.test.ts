@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { createAccount, releaseMobile, requireAccount } from "../src/services/accounts.js";
 import { handleBillingEvent } from "../src/services/billing.js";
 import { DAY } from "../src/lib/time.js";
+import { completeMobileChange, requestMobileChange } from "../src/services/details.js";
+import { sendToOwner } from "../src/services/messaging.js";
 import { purgeExpired, requestCancellation, undoScheduledCancellation } from "../src/services/offboarding.js";
 import { createActiveAccount, createTestEnv, drain, ownerTexts, realPg } from "./helpers.js";
 import { plain, signIn } from "./review1-web.js";
@@ -57,6 +59,25 @@ describe("what closing leaves behind", () => {
       await drain(t.ctx);
     }
     expect(t.mocks.alerts.sent).toEqual([]);
+  });
+});
+
+describe("a move to a new number while an hours answer is being saved", () => {
+  it.skipIf(!realPg)("doesn't deadlock: a queued text never waits for the account's lock", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    await t.ctx.db.query(`INSERT INTO hours_requests (account_id, source, change, status, created_at, asked_at) VALUES ($1, 'owner', '{}', 'awaiting', $2, $2)`, [a.id, t.clock.now()]);
+    await requestMobileChange(t.ctx, a, "+12145550177");
+    let move: Promise<void> | undefined;
+    await t.ctx.db.tx(async (hours) => {
+      await hours.query(`UPDATE hours_requests SET status = 'declined' WHERE account_id = $1`, [a.id]);
+      move = completeMobileChange(t.ctx, a, "+12145550177", null);
+      move.catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 300));
+      await sendToOwner(t.ctx, a, { kind: "info", body: "OK, your hours stay as they are.", db: hours });
+    });
+    await move;
+    expect((await requireAccount(t.ctx, a.id)).mobile).toBe("+12145550177");
   });
 });
 

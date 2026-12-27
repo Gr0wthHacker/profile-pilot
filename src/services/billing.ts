@@ -143,7 +143,7 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
       const now = ctx.clock.now();
       const applied = await ctx.db.tx(async (t) => {
         // The state change and the texts it calls for commit together, so a crash can't lose or double a text.
-        const before = (await t.query<Account>(`SELECT * FROM accounts WHERE id = $1 FOR UPDATE`, [a.id])).rows[0]!;
+        const before = (await t.query<Account>(`SELECT * FROM accounts WHERE id = $1 FOR NO KEY UPDATE`, [a.id])).rows[0]!;
         // The checks above again, under the row lock, for events that arrive at the same moment as another.
         if (before.stripe_subscription_id && before.stripe_subscription_id !== ev.subscriptionId && LIVE.has(before.billing_status)) return false;
         if (ev.created && before.billing_event_at && ev.created.getTime() < before.billing_event_at.getTime()) return false;
@@ -402,7 +402,7 @@ async function disputeClosed(ctx: AppContext, ev: Extract<BillingEvent, { type: 
   }
   const now = ctx.clock.now();
   const resumed = await ctx.db.tx(async (t) => {
-    await t.query(`SELECT id FROM accounts WHERE id = $1 FOR UPDATE`, [a.id]);
+    await t.query(`SELECT id FROM accounts WHERE id = $1 FOR NO KEY UPDATE`, [a.id]);
     await t.query(
       `INSERT INTO billing_disputes (id, account_id, charge_id, status, reason, amount, currency, created_at, closed_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)
        ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, closed_at = COALESCE(billing_disputes.closed_at, EXCLUDED.closed_at)`,

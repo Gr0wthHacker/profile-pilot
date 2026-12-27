@@ -414,7 +414,7 @@ export async function promptNext(ctx: AppContext, accountId: string, opts: { upd
 
   await ctx.db.tx(async (t) => {
     // Lock the account row so two prompt jobs can't both pick a draft.
-    await t.query(`SELECT id FROM accounts WHERE id = $1 FOR UPDATE`, [accountId]);
+    await t.query(`SELECT id FROM accounts WHERE id = $1 FOR NO KEY UPDATE`, [accountId]);
     const waiting = await t.query<ReviewDraft>(`SELECT * FROM review_drafts WHERE account_id = $1 AND status = 'awaiting'`, [accountId]);
     if (waiting.rows[0] && !(await makeWayForBadReview(ctx, t, waiting.rows[0], now))) return;
     const next = await t.query<ReviewDraft>(
