@@ -181,6 +181,12 @@ async function draftReminder(ctx: AppContext, accountId: string): Promise<string
   return `\n\nThe reply to ${await reviewer(ctx, accountId, draft.review_name)}'s review is still waiting. Reply YES to post that one, or SKIP.`;
 }
 
+/** Whether the owner was asked about hours after the draft that is waiting: this change, or one it replaced. */
+async function hoursAskedSinceDraft(ctx: AppContext, accountId: string): Promise<boolean> {
+  const r = await ctx.db.query(`SELECT 1 FROM review_drafts d JOIN hours_requests h ON h.account_id = d.account_id AND h.asked_at > d.prompted_at WHERE d.account_id = $1 AND d.status = 'awaiting' LIMIT 1`, [accountId]);
+  return r.rowCount > 0;
+}
+
 async function checkDraftYes(ctx: AppContext, account: Account, draft: WaitingDraft): Promise<"hours"> {
   // Same flag reviews.ts uses for a YES that crossed with a new draft, so the next YES posts it.
   await ctx.db.query(`UPDATE review_drafts SET yes_confirm_asked_at = $2 WHERE id = $1`, [draft.id, ctx.clock.now()]);
@@ -291,7 +297,7 @@ export async function remindHours(ctx: AppContext, accountId: string, attempt: n
 
 /** Close a request and, when there is something to say, tell the owner. Commits together. */
 async function finish(ctx: AppContext, account: Account, req: HoursRequest, status: "failed" | "expired", body: string | null, error: string): Promise<void> {
-  const reminder = body && status === "failed" && req.asked_at ? await draftReminder(ctx, account.id) : "";
+  const reminder = body && status === "failed" && (await hoursAskedSinceDraft(ctx, account.id)) ? await draftReminder(ctx, account.id) : "";
   await inTx(ctx, async (tc) => {
     const upd = await tc.db.query(
       `UPDATE hours_requests SET status = $2, error = $3, finished_at = $4 WHERE id = $1 AND status IN ('checking', 'awaiting', 'approved', 'posting')`,

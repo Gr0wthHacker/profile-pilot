@@ -108,6 +108,7 @@ const AT_NIGHT: Record<OutboundKind, "any" | "answer" | "day"> = {
 };
 /** How recently the owner must have texted for an "answer" to go at night. */
 const TALKING_WINDOW_MS = 3600_000;
+const CAP_REACHED = "daily text cap reached";
 /** Stored on a text the carrier refused because that phone sent STOP to our line. */
 const CARRIER_OPT_OUT = "blocked by the carrier: this number opted out";
 
@@ -230,7 +231,7 @@ export async function deliverMessage(ctx: AppContext, messageId: string, attempt
       );
       if (Number(recent.rows[0]?.n ?? 0) >= (missed ? DAILY_MISSED_CALL_CAP : DAILY_TEXT_CAP)) {
         if (missed) return emailInsteadOfText(ctx, m.id, m.email_copy_status);
-        await ctx.db.query(`UPDATE messages SET status = 'failed', error = 'daily text cap reached', email_copy_status = 'skipped' WHERE id = $1`, [m.id]);
+        await ctx.db.query(`UPDATE messages SET status = 'failed', error = $2, email_copy_status = 'skipped' WHERE id = $1`, [m.id, CAP_REACHED]);
         await alertOnce(ctx, `text_cap:${m.account_id}:${missed}`, 12 * 3600_000, { title: "daily text cap reached", detail: { messageId: m.id, kind: m.kind } });
         return;
       }
@@ -265,7 +266,18 @@ export async function deliverMessage(ctx: AppContext, messageId: string, attempt
  */
 export async function sendHeldQuestion(ctx: AppContext, accountId: string): Promise<boolean> {
   const held = await ctx.db.query<{ id: string }>(`SELECT id FROM messages WHERE account_id = $1 AND direction = 'out' AND status = 'queued' AND kind IN ('review_prompt', 'hours_question')`, [accountId]);
-  if (!held.rowCount) return false;
+  if (!held.rowCount) {
+    // The newest question was dropped at the daily cap: try it again rather than take a YES for it.
+    const newest = await ctx.db.query<{ id: string; status: string; error: string | null }>(
+      `SELECT id, status, error FROM messages WHERE account_id = $1 AND direction = 'out' AND kind IN ('review_prompt', 'hours_question') ORDER BY created_at DESC LIMIT 1`,
+      [accountId],
+    );
+    const q = newest.rows[0];
+    if (q?.status !== "failed" || q.error !== CAP_REACHED) return false;
+    await ctx.db.query(`UPDATE messages SET status = 'queued', error = NULL WHERE id = $1 AND status = 'failed'`, [q.id]);
+    await enqueue(ctx, "message.deliver", { messageId: q.id }, { maxAttempts: 6, lane: accountId });
+    return true;
+  }
   await ctx.db.query(`UPDATE jobs SET run_at = $2 WHERE type = 'message.deliver' AND status = 'queued' AND run_at > $2 AND payload->>'messageId' = ANY($1::text[])`, [held.rows.map((m) => m.id), ctx.clock.now()]);
   return true;
 }
@@ -273,7 +285,7 @@ export async function sendHeldQuestion(ctx: AppContext, accountId: string): Prom
 export const OPT_OUT_CHECK = "Profile Pilot: did you want these texts to stop? Reply STOP and I'll cancel your account. If not, you don't need to do anything.";
 
 /** Texts that end on something a person answers with a yes or a no, though we never wait for an answer to them. */
-const INVITES_AN_ANSWER = /If that was you, all good\.|If that's wrong, open your profile|If you answered them all, great\.|If you didn't answer it, forwarding|Text LINK for your review link|Reply CATCHUP and I'll/;
+const INVITES_AN_ANSWER = /If that was you, all good\.|If that's wrong, open your profile|If you answered them all, great\.|If you didn't answer it, forwarding|Do you mean |^Is that 5 in the morning|If you mean next year|Text LINK for your review link|Reply CATCHUP and I'll/;
 
 /**
  * What our newest text was, when it wasn't a question we act on: a notice that invites an answer of its own

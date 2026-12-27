@@ -3,7 +3,8 @@ import type { GoogleHoursPeriod } from "../src/adapters/types.js";
 import { DAY } from "../src/lib/time.js";
 import { enqueue } from "../src/queue/queue.js";
 import { requireAccount } from "../src/services/accounts.js";
-import { OPT_OUT_CHECK, sendToOwner } from "../src/services/messaging.js";
+import { handleInboundSms } from "../src/services/inbound.js";
+import { DAILY_TEXT_CAP, OPT_OUT_CHECK, sendToOwner } from "../src/services/messaging.js";
 import { watchProfile } from "../src/services/profile-watch.js";
 import { createActiveAccount, createTestEnv, drain, fakeJpeg, lastText, ownerTexts, type TestEnv } from "./helpers.js";
 
@@ -118,5 +119,55 @@ describe("an answer to a text that wasn't a question", () => {
     await ownerTexts(t, "Yes");
     expect(did(t)).toEqual({ replies: 0, hours: 0 });
     expect(lastText(t)).toBe("To stop these texts, reply STOP. That cancels your account too.");
+  });
+});
+
+describe("which question is on top", () => {
+  it("after an hours change that turned out to need nothing, the owner is told YES is for the review again", async () => {
+    const { t, a } = await setup();
+    t.mocks.google.profile.specialHours = [{ startDate: { year: 2026, month: 12, day: 24 }, closed: true }];
+    await draft(t, a.id);
+    await ownerTexts(t, "open Dec 24 8-12");
+    t.clock.advance(MINUTE);
+    await ownerTexts(t, "closed Dec 24");
+    expect(lastText(t)).toBe("Google already has you closed Thursday, Dec 24, so there's nothing to change.\n\nThe reply to Sam C.'s review is still waiting. Reply YES to post that one, or SKIP.");
+  });
+
+  it("\"yes\" to \"Do you mean this Friday or next?\" posts nothing", async () => {
+    const { t, a } = await setup();
+    await draft(t, a.id);
+    await ownerTexts(t, "closed next Friday");
+    expect(lastText(t)).toBe("Do you mean Friday, Dec 4 or Friday, Dec 11? Text it again with the date.");
+    t.clock.advance(MINUTE);
+    await ownerTexts(t, "yes");
+    expect(did(t)).toEqual({ replies: 0, hours: 0 });
+    expect(lastText(t)).toContain("Just checking: post the draft reply to Sam C.'s review?");
+  });
+
+  it("a question dropped at the daily cap is sent again, not approved unseen", async () => {
+    const { t, a } = await setup();
+    for (let i = 0; i < DAILY_TEXT_CAP; i++) await sendToOwner(t.ctx, a, { kind: "info", body: `text ${i}` });
+    await drain(t.ctx);
+    await ownerTexts(t, "closed Dec 24");
+    expect(lastText(t)).toBe(`text ${DAILY_TEXT_CAP - 1}`);
+    await ownerTexts(t, "YES");
+    expect(did(t)).toEqual({ replies: 0, hours: 0 });
+    t.clock.advance(DAY);
+    await ownerTexts(t, "YES");
+    expect(lastText(t)).toContain("Closed Thursday, Dec 24. Post this to Google?");
+    expect(did(t)).toEqual({ replies: 0, hours: 0 });
+    await ownerTexts(t, "YES");
+    expect(did(t)).toEqual({ replies: 0, hours: 1 });
+  });
+
+  it("two YES texts handled at the same moment approve one thing between them", async () => {
+    const { t, a } = await setup();
+    await draft(t, a.id);
+    await ownerTexts(t, "closed Dec 24");
+    t.clock.advance(MINUTE);
+    const yes = (id: string) => handleInboundSms(t.ctx, { providerId: id, from: a.mobile, to: "+15555550100", text: "YES", media: [] });
+    await Promise.all([yes("twin-1"), yes("twin-2")]);
+    await drain(t.ctx);
+    expect(did(t)).toEqual({ replies: 0, hours: 1 });
   });
 });
