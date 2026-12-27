@@ -39,7 +39,10 @@ export type GoogleReview = {
 
 export type GoogleMediaItem = { name: string; sourceUrl?: string; createTime?: Date; category?: string };
 
-export type GoogleLocalPost = { name: string; summary: string; createTime: Date; searchUrl?: string };
+/** Google moderates posts too: PROCESSING isn't showing yet, REJECTED never will. */
+export type LocalPostState = "LIVE" | "PROCESSING" | "REJECTED";
+
+export type GoogleLocalPost = { name: string; summary: string; createTime: Date; searchUrl?: string; state?: LocalPostState };
 
 export type ReplyState = "PENDING" | "APPROVED" | "REJECTED";
 
@@ -58,6 +61,7 @@ export interface GoogleBusinessAdapter {
   enableNotifications(accessToken: string, accountName: string): Promise<void>;
 
   disableNotifications(accessToken: string, accountName: string): Promise<void>;
+  /** One review. Google leaves the reply's moderation state and policy reason out here; only listReviews has them. */
   getReview(accessToken: string, reviewName: string): Promise<GoogleReview>;
   /** One page of reviews, newest-updated first (Google caps a page at 50). Pass nextPageToken back for the next page. */
   listReviews(
@@ -132,7 +136,36 @@ export type DraftInput = {
   reviewerFirstName: string;
   reviewText: string;
   pastReplies: string[];
+  /** Second try: what was wrong with the first draft. */
+  fix?: string[];
+  /** The model declined with the review's text in front of it, so the text is left out and the reply has to be a neutral one. */
+  textWithheld?: boolean;
+  /** The owner asked for a change to this draft ("make it shorter"). Their words, so facts and offers in them are fine to use. */
+  revise?: { draft: string; request: string };
 };
+
+export type DraftOutput = {
+  /** The reply, in the review's own language. */
+  reply: string;
+  /** Two-letter code of the review's language, when the model said. */
+  language?: string;
+  /** For a review that isn't in English: what it says, and what the reply says, for the owner. */
+  reviewEnglish?: string;
+  replyEnglish?: string;
+};
+
+export type CaptionOutput = {
+  caption: string;
+  /** Set when the photo shouldn't go on a public page as it is, in a few words that fit after "it looks like it shows". */
+  holdBack?: string;
+};
+
+/** The model refused to write this. The same request will be refused again; a different one may not be. */
+export class LlmDeclinedError extends Error {
+  constructor(public category?: string | null) {
+    super(`The model declined to write this text${category ? ` (${category})` : ""}`);
+  }
+}
 
 export type CaptionInput = {
   businessName: string;
@@ -141,8 +174,8 @@ export type CaptionInput = {
 };
 
 export interface LlmAdapter {
-  draftReviewReply(input: DraftInput): Promise<string>;
-  writeCaption(input: CaptionInput): Promise<string>;
+  draftReviewReply(input: DraftInput): Promise<DraftOutput>;
+  writeCaption(input: CaptionInput): Promise<CaptionOutput>;
   /** Calls tier: turn the caller's three recorded answers into a one-line alert. */
   summarizeVoicemail(input: VoicemailInput): Promise<VoicemailSummary>;
 }

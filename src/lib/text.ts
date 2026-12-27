@@ -25,7 +25,32 @@ export function toSmsText(text: string): string {
   for (const [re, rep] of REPLACEMENTS) out = out.replace(re, rep);
   // One emoji turns the whole text into UCS-2 (70-character segments). Texts carry words, not pictures.
   out = out.replace(EMOJI_RE, "").replace(/ +([.,!?])/g, "$1").replace(/[ \t]{2,}/g, " ");
+  return foldAccents(out);
+}
+
+/**
+ * Spanish á, í, ó and ú aren't in GSM-7 (é, ñ and ü are), so one of them more than doubles the texts a
+ * message takes. Show them plain in the text. What gets posted to Google keeps its accents.
+ */
+function foldAccents(text: string): string {
+  let out = "";
+  for (const ch of text) {
+    if (GSM7.has(ch)) {
+      out += ch;
+      continue;
+    }
+    const plain = ch.normalize("NFD").replace(/\p{M}/gu, "");
+    out += plain && isGsm7(plain) ? plain : ch;
+  }
   return out;
+}
+
+/** Carriers refuse a text of more than 10 segments (Telnyx error 40302), so nothing longer may be sent. */
+export const MAX_SMS_SEGMENTS = 10;
+
+/** Will this fit in one text message, as it will really be sent? */
+export function fitsSms(body: string): boolean {
+  return smsSegments(toSmsText(body)) <= MAX_SMS_SEGMENTS;
 }
 
 const EMOJI_RE = /[\p{Extended_Pictographic}\p{Emoji_Modifier}\u{FE0F}\u{200D}\u{20E3}]/gu;
@@ -66,6 +91,64 @@ export function stripContactsAndLinks(text: string): string {
     .trim();
 }
 
+const CONTACT_RES = [URL_RE, EMAIL_RE, BARE_DOMAIN_RE, PHONE_RE];
+
+/** Whether the text has a link, an email address or a phone number in it. */
+export function hasContact(text: string): boolean {
+  return CONTACT_RES.some((re) => text.search(re) >= 0);
+}
+
+const STREET_RE = /\b\d{1,6}\s+(?:[NSEW]\.?\s+)?(?:[\p{L}\d'.-]+\s+){1,3}(?:st|street|ave|avenue|rd|road|dr|drive|ln|lane|blvd|boulevard|ct|court|cir|circle|way|pl|place|ter|terrace|pkwy|parkway|hwy|highway|trl|trail)\b\.?/iu;
+
+/** Whether the text names a house on a street, e.g. "12 Oak St". */
+export function hasStreetAddress(text: string): boolean {
+  return STREET_RE.test(text);
+}
+
+/**
+ * For words that go on Google: leave out any sentence with a link, email, phone number or street
+ * address. A "[number removed]" marker is fine in a text to the owner but not on a public page.
+ */
+export function publicText(text: string): string {
+  const clean = text.replace(/[<>]/g, "").replace(/\s+/g, " ").trim();
+  if (!hasContact(clean) && !hasStreetAddress(clean)) return clean;
+  // Split only where a sentence really ends, so "acme.com" and "512.555.0199" stay in one piece.
+  return clean
+    .split(/(?<=[.!?])\s+/)
+    .filter((s) => !hasContact(s) && !hasStreetAddress(s))
+    .join(" ")
+    .trim();
+}
+
+/** Shorten to at most n characters at the end of a sentence if there is one, so nothing public stops mid-thought. */
+export function clipSentence(text: string, n: number): string {
+  if (Array.from(text).length <= n) return text;
+  let out = "";
+  for (const s of text.split(/(?<=[.!?])\s+/)) {
+    if (Array.from(out).length + 1 + Array.from(s).length > n) break;
+    out = out ? `${out} ${s}` : s;
+  }
+  return out || clip(text, n);
+}
+
+/**
+ * Google puts a machine translation beside a review written in another language, in either order:
+ * "Excelente trabajo\n\n(Translated by Google)\nExcellent work" or
+ * "(Translated by Google) Excellent work\n\n(Original)\nExcelente trabajo".
+ */
+export function splitTranslation(comment: string): { original: string; english?: string } {
+  const text = comment.trim();
+  const tr = "(Translated by Google)";
+  const at = text.indexOf(tr);
+  if (at < 0) return { original: text.replace(/^\(Original\)\s*/, "") };
+  const og = "(Original)";
+  const o = text.indexOf(og);
+  if (o >= 0 && o > at) return { original: text.slice(o + og.length).trim(), english: text.slice(at + tr.length, o).trim() };
+  const before = text.slice(0, at).replace(og, "").trim();
+  const english = text.slice(at + tr.length).trim();
+  return before ? { original: before, english } : { original: english };
+}
+
 /** "Sam Carter" → "Sam C."; empty or anonymous → "a customer". */
 export function reviewerShortName(full: string): string {
   const parts = full.trim().split(/\s+/).filter(Boolean);
@@ -74,11 +157,19 @@ export function reviewerShortName(full: string): string {
   return `${parts[0]} ${parts[parts.length - 1]![0]}.`;
 }
 
-/** First name for a greeting, or "" when the reviewer is anonymous or gave only an initial. */
+const NOT_A_FIRST_NAME = new Set(["mr", "mrs", "ms", "miss", "dr", "prof", "sir", "the", "a", "an", "local", "google", "user", "anonymous", "customer", "owner", "team", "llc", "inc"]);
+
+/** First name for a greeting, or "" when what's there isn't clearly one (anonymous, an initial, a title, a nickname with digits). */
 export function reviewerFirstName(full: string): string {
   if (/^a (google user|customer)$/i.test(full.trim())) return "";
-  const first = full.trim().split(/\s+/)[0] ?? "";
-  return first.replace(/\.$/, "").length >= 2 ? first : "";
+  if (/\b(?:llc|inc|corp|company|services?|plumbing|electric|roofing|hvac)\b/i.test(full)) return ""; // a business, not a person
+  const first = (full.replace(EMOJI_RE, " ").trim().split(/\s+/)[0] ?? "").replace(/[.,]+$/, "");
+  if (!/^\p{L}[\p{L}\p{M}'’-]+$/u.test(first) || first.length > 20 || NOT_A_FIRST_NAME.has(first.toLowerCase())) return "";
+  // "MIKE" and "mike" both greet as "Mike"; "McKay" and "DeShawn" are left as they are.
+  if (first === first.toLowerCase() || (first.length > 2 && first === first.toUpperCase())) {
+    return first.toLowerCase().replace(/(^|[-'’])(\p{L})/gu, (_m, sep: string, c: string) => sep + c.toUpperCase());
+  }
+  return first;
 }
 
 /** Shorten to about n characters on a whole-character boundary (never half an emoji). */

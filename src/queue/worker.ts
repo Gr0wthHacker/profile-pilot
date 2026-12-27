@@ -4,8 +4,8 @@ import { offboard, purgeExpired, sweepOffboarding } from "../services/offboardin
 import { sendCheckoutReminder, sendTrialEndingText } from "../services/billing.js";
 import { afterOptIn, dayThreeCheckIn, dueForNoPostNudge, enableReviewNotifications, sendNoPostNudge } from "../services/onboarding.js";
 import { deliverMessage, sendEmailCopy } from "../services/messaging.js";
-import { processPhoto } from "../services/photos.js";
-import { checkReplyState, expireDraft, expireOverdue, handleReviewNotification, postReply, promptNext, reconcileReviews, sendRejectedNotice } from "../services/reviews.js";
+import { checkPostState, processPhoto } from "../services/photos.js";
+import { checkReplyState, expireDraft, expireOverdue, handleReviewNotification, postReply, promptNext, reconcileReviews, reviseDraft, sendRejectedNotice } from "../services/reviews.js";
 import { nextSendableTime } from "../lib/time.js";
 import { queueDueSummaries, sendWeeklySummary } from "../services/summary.js";
 import { sendSignupEmail } from "../services/signup.js";
@@ -19,7 +19,7 @@ const handlers: { [T in JobType]: Handler<T> } = {
   "message.deliver": (ctx, p) => deliverMessage(ctx, p.messageId),
   "message.email_copy": (ctx, p) => sendEmailCopy(ctx, p.messageId),
   "review.notification": (ctx, p) => handleReviewNotification(ctx, p),
-  "review.prompt_next": (ctx, p) => promptNext(ctx, p.accountId, { updated: p.updated }),
+  "review.prompt_next": (ctx, p) => promptNext(ctx, p.accountId, { updated: p.updated, again: p.again }),
   "review.reconcile": async (ctx, p) => {
     await reconcileReviews(ctx, p.accountId);
   },
@@ -27,6 +27,8 @@ const handlers: { [T in JobType]: Handler<T> } = {
   "review.check_state": (ctx, p) => checkReplyState(ctx, p.draftId, p.attempt),
   "review.rejected_notice": (ctx, p) => sendRejectedNotice(ctx, p.draftId),
   "review.expire": (ctx, p) => expireDraft(ctx, p.draftId),
+  "review.revise": (ctx, p, job) => reviseDraft(ctx, p.draftId, p.request, job),
+  "photo.check_post": (ctx, p) => checkPostState(ctx, p.photoId, p.attempt),
   "photo.process": (ctx, p, job) => processPhoto(ctx, p.photoId, job),
   "summary.send": (ctx, p) => sendWeeklySummary(ctx, p.accountId, p.weekKey),
   "onboarding.after_opt_in": (ctx, p) => afterOptIn(ctx, p.accountId),
@@ -78,13 +80,23 @@ export async function schedulerTick(ctx: AppContext): Promise<void> {
   }
 }
 
-/** Once a day per account: look for reviews Pub/Sub missed, and check whether the 30-day photo nudge is due. */
+/** How often each profile is read for reviews and edits Pub/Sub didn't tell us about. */
+const RECONCILE_EVERY_HOURS = 3;
+/** Accounts whose check may start at once; the rest follow in steps, to stay well under Google's 300 calls a minute. */
+const RECONCILE_BATCH = 50;
+
+/** Every few hours per account: look for reviews Pub/Sub missed. Once a day: check whether the 30-day photo nudge is due. */
 async function queueDailyAccountChecks(ctx: AppContext, day: string): Promise<void> {
   const r = await ctx.db.query<Account>(`SELECT * FROM accounts WHERE status = 'active' AND sms_opted_out_at IS NULL`);
+  const now = ctx.clock.now();
+  const slot = `${day}:${Math.floor(now.getUTCHours() / RECONCILE_EVERY_HOURS)}`;
+  let i = 0;
   for (const a of r.rows) {
     if (!isServiceable(a)) continue;
     try {
-      await enqueue(ctx, "review.reconcile", { accountId: a.id }, { dedupeKey: `reconcile:${a.id}:${day}`, maxAttempts: 3, reviveFailed: false });
+      const runAt = new Date(now.getTime() + Math.floor(i++ / RECONCILE_BATCH) * 15_000);
+      // Below everything else in the queue: a check that finds nothing must never hold up a text.
+      await enqueue(ctx, "review.reconcile", { accountId: a.id }, { dedupeKey: `reconcile:${a.id}:${slot}`, maxAttempts: 3, reviveFailed: false, priority: -10, runAt });
       if (await dueForNoPostNudge(ctx, a)) await enqueue(ctx, "nudge.no_post", { accountId: a.id }, { dedupeKey: `nudge:${a.id}:${day}`, reviveFailed: false, runAt: nextSendableTime(ctx.clock.now(), a.timezone) });
     } catch (e) {
       ctx.log.error("daily check failed", { accountId: a.id, error: (e as Error).message });

@@ -11,13 +11,15 @@ export type JobPayloads = {
   "message.deliver": { messageId: string };
   "message.email_copy": { messageId: string };
   "review.notification": { accountId: string; reviewName: string; notificationType: string };
-  "review.prompt_next": { accountId: string; updated?: boolean };
+  "review.prompt_next": { accountId: string; updated?: boolean; again?: boolean };
   "review.reconcile": { accountId: string };
   "review.post_reply": { draftId: string };
   "review.check_state": { draftId: string; attempt: number };
   "review.rejected_notice": { draftId: string };
   "review.expire": { draftId: string };
+  "review.revise": { draftId: string; request: string };
   "photo.process": { photoId: string };
+  "photo.check_post": { photoId: string; attempt: number };
   "summary.send": { accountId: string; weekKey: string };
   "onboarding.after_opt_in": { accountId: string };
   "onboarding.day3": { accountId: string };

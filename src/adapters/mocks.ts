@@ -7,8 +7,10 @@ import type {
   BillingEvent,
   BillingInterval,
   CaptionInput,
+  CaptionOutput,
   DailyMetric,
   DraftInput,
+  DraftOutput,
   EmailAdapter,
   GoogleBusinessAdapter,
   GoogleLocalPost,
@@ -17,12 +19,15 @@ import type {
   GoogleTokens,
   InboundSms,
   LlmAdapter,
+  LocalPostState,
   MetricSeries,
   PubSubVerifier,
   ReplyState,
   SmsAdapter,
   StorageAdapter,
 } from "./types.js";
+import { plainReply } from "../lib/draft-check.js";
+import { guessLanguage } from "../lib/language.js";
 import { GoogleGrantRevokedError, WebhookAuthError } from "./types.js";
 
 /**
@@ -83,10 +88,13 @@ export class MockGoogle implements GoogleBusinessAdapter {
     this.reviews.set(review.name, review);
     return review;
   }
+  /** Like Google, leaves out the reply's moderation state and reason: only the list has them. */
   async getReview(_t: string, reviewName: string): Promise<GoogleReview> {
     const r = this.reviews.get(reviewName);
     if (!r) throw Object.assign(new Error(`Review not found: ${reviewName}`), { status: 404 });
-    return structuredClone(r);
+    const copy = structuredClone(r);
+    if (copy.reply) copy.reply = { comment: copy.reply.comment, updateTime: copy.reply.updateTime };
+    return copy;
   }
   /** Like Google, pages of at most 50. The page token is just the offset. */
   listReviewsCalls = 0;
@@ -104,13 +112,15 @@ export class MockGoogle implements GoogleBusinessAdapter {
   }
   /** Posts the owner made themselves in Google's own app. */
   externalPosts: GoogleLocalPost[] = [];
+  /** What Google's moderation says about posts once they are listed. */
+  nextPostState: LocalPostState = "LIVE";
   /** Set to make the next createLocalPost reach Google but lose the response (worker died). */
   loseNextPostResponse = false;
   async listLocalPosts(_t: string, _a: string, locationId: string) {
     const ours = this.posts
       .map((p, i) => ({ ...p, i }))
       .filter((p) => p.locationId === locationId)
-      .map((p) => ({ name: `localPosts/${p.i + 1}`, summary: p.summary, createTime: p.createTime, searchUrl: `https://local.google.com/place?post=${p.i + 1}` }));
+      .map((p) => ({ name: `localPosts/${p.i + 1}`, summary: p.summary, createTime: p.createTime, searchUrl: `https://local.google.com/place?post=${p.i + 1}`, state: this.nextPostState }));
     return [...ours, ...this.externalPosts].sort((a, b) => b.createTime.getTime() - a.createTime.getTime());
   }
   async updateReply(_t: string, reviewName: string, comment: string) {
@@ -222,11 +232,17 @@ export class MockStorage implements StorageAdapter {
 export class MockLlm implements LlmAdapter {
   drafts: DraftInput[] = [];
   captions: Array<Omit<CaptionInput, "image">> = [];
-  async draftReviewReply(input: DraftInput): Promise<string> {
+  async draftReviewReply(input: DraftInput): Promise<DraftOutput> {
     this.drafts.push(input);
     const n = input.reviewerFirstName;
-    if (input.starRating >= 4) return `Thanks so much${n ? `, ${n}` : ""}! We're glad we could help. - ${input.ownerFirstName}`;
-    return `${n ? `${n}, thank` : "Thank"} you for the feedback. I'm sorry we fell short and I'd like to make it right. Please give us a call. - ${input.ownerFirstName}`;
+    if (input.revise) return { reply: `${input.revise.draft} (${input.revise.request})`, language: "en" };
+    const language = guessLanguage(input.reviewText) ?? "en";
+    if (language !== "en") {
+      const p = plainReply({ starRating: input.starRating, firstName: n, ownerFirstName: input.ownerFirstName, language });
+      if (p) return { reply: p.reply, language, reviewEnglish: "(what the review says, in English)", replyEnglish: p.english };
+    }
+    if (input.starRating >= 4) return { reply: `Thanks so much${n ? `, ${n}` : ""}! We're glad we could help. - ${input.ownerFirstName}`, language: "en" };
+    return { reply: `${n ? `${n}, thank` : "Thank"} you for the feedback. I'm sorry to hear this, and I'd like to talk it through with you. Please give us a call. - ${input.ownerFirstName}`, language: "en" };
   }
   voicemails: VoicemailInput[] = [];
   async summarizeVoicemail(input: VoicemailInput): Promise<VoicemailSummary> {
@@ -236,9 +252,14 @@ export class MockLlm implements LlmAdapter {
     const name = a.name?.replace(/^(this is|it's|my name is)\s+/i, "").replace(/[.!]+$/, "").trim() || null;
     return { callerName: name, job: a.job ?? null, urgency: urgent ? "urgent" : a.urgency ? "soon" : "unknown", summary: (a.job ?? "They left a message.").replace(/[.]+$/, "") + "." };
   }
-  async writeCaption(input: CaptionInput): Promise<string> {
+  /** Set to make the model hold the next photo back, e.g. "an invoice with a name on it". */
+  holdBackNext: string | undefined;
+  async writeCaption(input: CaptionInput): Promise<CaptionOutput> {
     this.captions.push({ businessName: input.businessName, ownerText: input.ownerText });
-    return input.ownerText ? `Another job done by ${input.businessName}: ${input.ownerText.replace(/\s+/g, " ").trim()}.` : `Another job done right by ${input.businessName}.`;
+    const holdBack = this.holdBackNext;
+    this.holdBackNext = undefined;
+    const caption = input.ownerText ? `Another job done by ${input.businessName}: ${input.ownerText.replace(/\s+/g, " ").trim()}.` : `Another job done right by ${input.businessName}.`;
+    return { caption, holdBack };
   }
 }
 
