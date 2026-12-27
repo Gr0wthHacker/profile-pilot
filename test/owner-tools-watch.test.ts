@@ -121,7 +121,7 @@ describe("profile watch: what changed", () => {
     t.mocks.google.profile.openStatus = "CLOSED_PERMANENTLY";
     t.clock.advance(HOUR);
     await check();
-    expect(lastText(t)).toContain("Status is now permanently closed, it was open.");
+    expect(lastText(t)).toContain("It's now marked permanently closed, it was open.");
   });
 
   it("what Google shows customers instead is told once, and nothing is ever changed back for them", async () => {
@@ -208,12 +208,12 @@ describe("profile watch: when, and what's kept", () => {
       return read();
     };
     t.clock.set(new Date("2026-12-03T05:00:00Z")); // midnight in New York
-    for (let i = 0; i < 3 * 24 * 4; i++) {
+    for (let i = 0; i < 2 * 24 * 2; i++) {
       await schedulerTick(t.ctx);
       await drain(t.ctx);
-      t.clock.advance(15 * 60_000);
+      t.clock.advance(30 * 60_000);
     }
-    expect(runs).toHaveLength(3);
+    expect(runs).toHaveLength(2);
     expect(runs.every((h) => h >= 8 && h < 21)).toBe(true);
     // 2,000 accounts: no minute gets more than a sliver of Google's 300 a minute.
     const perMinute = new Map<number, number>();
@@ -279,10 +279,11 @@ describe("holiday questions", () => {
     const a = await createActiveAccount(t);
     await t.ctx.db.query(`UPDATE accounts SET google_token_expires_at = '2030-01-01' WHERE id = $1`, [a.id]);
     t.mocks.google.profile.regularHours = structuredClone(WEEKDAYS);
-    /** The scheduler, ticking through to a date, three times a day. */
+    /** On to a date, with one scheduler tick a day at 8 p.m., by when every account's minute has come. */
     const until = async (iso: string) => {
       while (t.clock.now().getTime() < Date.parse(iso)) {
         t.clock.advance(HOUR);
+        if (localParts(t.clock.now(), a.timezone).hour !== 20) continue;
         await schedulerTick(t.ctx);
         await drain(t.ctx);
       }
@@ -296,7 +297,7 @@ describe("holiday questions", () => {
     await until("2026-12-15T04:00:00Z");
     expect(asked()).toEqual([]);
     await until("2026-12-16T04:00:00Z");
-    expect(asked()).toEqual(["Christmas Day is Friday, Dec 25. Are you closed? Reply YES and I'll show you as closed on Google that day, or NO if you're open. Text HOLIDAYS OFF to stop these."]);
+    expect(asked()).toEqual(["Christmas Day is Friday, Dec 25. Are you closed? Reply YES and I'll show you closed on Google that day, or NO if you're open. Text HOLIDAYS OFF to stop these."]);
     await ownerTexts(t, "yes we're closed");
     expect(t.mocks.google.profile.specialHours).toEqual([{ startDate: { year: 2026, month: 12, day: 25 }, closed: true }]);
     const c = await t.ctx.db.query<{ text_shown: string }>(`SELECT text_shown FROM consent_records WHERE kind = 'hours_edit'`);

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildServer } from "../src/web/server.js";
 import { qrSvg } from "../src/lib/qr.js";
+import { smsSegments } from "../src/lib/text.js";
 import { DAY } from "../src/lib/time.js";
 import { isLinkText, safeReviewLink } from "../src/services/review-link.js";
 import { createActiveAccount, createTestEnv, drain, fakeJpeg, lastText, OWNER_MOBILE, ownerTexts, type TestEnv, textsTo } from "./helpers.js";
@@ -20,12 +21,14 @@ describe("LINK", () => {
     await createActiveAccount(t);
     expect(await ownerTexts(t, "Link")).toBe("link");
     expect(textsTo(t)).toEqual([
-      `Your Google review link: ${LINK}\n\nI'm also sending a text you can forward to customers from your own phone. Ask everyone, and don't offer anything for a review: Google doesn't allow it.\n\nQR code to print: https://pilot.test/card`,
+      `Your Google review link: ${LINK}\n\nThe other text is one to forward to customers. Ask everyone, and offer nothing for a review: Google doesn't allow it.\n\nQR code to print: https://pilot.test/card`,
       `Hi, it's Maria from Rivera Plumbing. Thanks for having us out. Would you leave us an honest Google review? ${LINK}`,
     ]);
     expect(t.mocks.sms.sent.every((m) => m.to === OWNER_MOBILE)).toBe(true);
     const forward = textsTo(t)[1]!;
     expect(forward).not.toMatch(/5.star|five.star|happy|enjoyed|discount|gift|\$/i);
+    // Still two segments with Google's longer form of the link and a real-length domain.
+    expect(smsSegments(textsTo(t)[0]!.replace(LINK, "https://search.google.com/local/writereview?placeid=ChIJN1t_tDeuEmsRUsoyG83frY4").replace("pilot.test", "www.profilepilot.com"))).toBe(2);
     // The link is Google's content: the texts holding it are redacted with the rest after 30 days.
     const m = await t.ctx.db.query<{ contains_api_content: boolean }>(`SELECT contains_api_content FROM messages WHERE kind = 'review_link'`);
     expect(m.rows.map((r) => r.contains_api_content)).toEqual([true, true]);
@@ -74,6 +77,16 @@ describe("LINK", () => {
     expect(await photo()).toBe(false);
     t.clock.advance(31 * DAY);
     expect(await photo()).toBe(true);
+  });
+});
+
+describe("HELP", () => {
+  it("mentions the new words and stays within two segments with a real-length domain", async () => {
+    const t = await createTestEnv({ PUBLIC_BASE_URL: "https://www.profilepilot.com", SUPPORT_EMAIL: "help@profilepilot.com" });
+    await createActiveAccount(t);
+    await ownerTexts(t, "help");
+    expect(lastText(t)).toContain('"closed Dec 25" to change hours, or LINK for your review link');
+    expect(smsSegments(lastText(t))).toBe(2);
   });
 });
 

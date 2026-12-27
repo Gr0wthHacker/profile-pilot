@@ -77,7 +77,7 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
   if (HELP_WORDS.has(keyword)) {
     await sendToOwner(ctx, account, {
       kind: "help",
-      body: `Profile Pilot posts your Google review replies and job photos by text. Reply YES to approve a draft, SKIP to skip it. Text a photo to post it, "closed Dec 25" to change hours, or LINK for your review link. Account: ${ctx.config.PUBLIC_BASE_URL}/history. Help: ${ctx.config.SUPPORT_EMAIL}. Reply STOP to cancel.`,
+      body: `Profile Pilot posts your Google review replies and job photos. Reply YES to approve a draft, SKIP to skip it. Text a photo to post it, "closed Dec 25" to change hours, or LINK for your review link. Account: ${ctx.config.PUBLIC_BASE_URL}/history. Help: ${ctx.config.SUPPORT_EMAIL}. Reply STOP to cancel.`,
     });
     return "help";
   }

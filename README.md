@@ -7,6 +7,7 @@ Profile Pilot looks after a local business's Google Business Profile by text. Th
 - **First two weeks.** Day 3: if reviews came in since setup, a text saying how many and how many replies went up; if not, a nudge to text a first job photo. Day 12 (two days before the trial ends, never at night): the trial-ending text with replies and photos posted so far and how to cancel.
 - **Auto-replies (optional).** A box on the consent screen, or `AUTO ON` / `AUTO OFF` by text: 4 and 5 star reviews with no written comment get a short thank-you straight away, and the owner is texted what was posted. Everything else still waits for `YES`.
 - **Job photos.** A photo texted to the line is checked against Google's limits, stored, added to the profile's gallery and posted as a local post with a short caption. The owner gets the caption and a link back. Words texted on their own just after a photo become its caption (the photo waits a minute for them). Neither the gallery photo nor the post is made twice, even if Google's response is lost: before trying again we look for the one the last attempt may have made.
+- **Owner tools by text.** `LINK` sends the owner's Google review link and a text to forward, `closed Friday` changes special hours after a YES, and a daily check tells them when something on the profile changed or Google stopped showing it. See "Owner tools" below.
 - **Monday summary** by text and email, from the Business Profile Performance API (call taps, website clicks, direction requests, new reviews).
 - **One shared texting line** for all customers. Texts are matched to an account by the owner's mobile; texts from anyone else get no reply.
 - **Email copies** of every text sent to the owner.
@@ -89,7 +90,7 @@ None of these exist yet. Each one unlocks one `*_MODE=live`.
 1. **Google Cloud project** (one project for all customers)
    - OAuth consent screen and a Web OAuth client. Scopes: `openid email profile` and `https://www.googleapis.com/auth/business.manage`. Redirect URI: `{PUBLIC_BASE_URL}/auth/google/callback`. → `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
    - Apply for **Business Profile API access** (Basic API Access form). Until it's approved, quota is 0 and every call fails.
-   - Enable: My Business Account Management, Business Information, Notifications, Business Profile Performance, and the v4 My Business API (reviews, media, local posts).
+   - Enable: My Business Account Management, Business Information, Verifications, Notifications, Business Profile Performance, and the v4 My Business API (reviews, media, local posts).
    - A Pub/Sub topic. Grant `mybusiness-api-pubsub@system.gserviceaccount.com` the Publisher role on it. → `GOOGLE_PUBSUB_TOPIC`
    - A push subscription to `{PUBLIC_BASE_URL}/webhooks/google-pubsub` with authentication on, using a service account you create. → `GOOGLE_PUBSUB_SERVICE_ACCOUNT`, and the audience you set → `GOOGLE_PUBSUB_AUDIENCE`
 2. **Telnyx**: an account, 10DLC brand and a campaign (Mixed use case, with the opt-in flow from the onboarding page), a number on that campaign, a messaging profile with its webhook at `{PUBLIC_BASE_URL}/webhooks/telnyx`. → `TELNYX_API_KEY`, `TELNYX_PUBLIC_KEY`, `TELNYX_MESSAGING_PROFILE_ID`, `TELNYX_FROM_NUMBERS`
@@ -100,6 +101,23 @@ None of these exist yet. Each one unlocks one `*_MODE=live`.
 7. **Alerts (optional)**: a Slack incoming webhook or similar. → `ALERT_WEBHOOK_URL`
 8. **A lawyer's read of the terms and privacy pages** (`src/web/legal.ts`). The wording is a starting draft, and the 10DLC campaign reviewers will look at both pages and the sign-up disclosure.
 9. **A host and Postgres** (any Node host plus managed Postgres). → `DATABASE_URL`, `PUBLIC_BASE_URL`, and generate `TOKEN_ENCRYPTION_KEY` and `SESSION_SECRET` with `openssl rand -base64 32`.
+
+## Owner tools
+
+**LINK** (also "review link", "my link", "QR code"). Two texts to the owner: their own Google review link, and a short message with it to forward from their own phone. We never text a customer. The wording asks for an honest review and tells the owner to ask everyone and offer nothing, because Google bars incentives and asking only happy customers (and the FTC warns about the second). The link is read live from `metadata.newReviewUri` and passed on only if it is https on a Google host. `/card` (signed in, linked from the history page) prints it as a QR code for a business card, an invoice and a van sticker. The encoder is `src/lib/qr.ts`, so there is no package. After a photo post, one line mentions LINK at most once every 30 days, not on the first photo and not to someone who used LINK in that time.
+
+**Hours.** `closed Friday`, `closed Dec 24 to 26`, `open Dec 24 8-12`; `open Friday` on its own goes back to the usual hours. We read the profile, text back the change with real dates, and send it only on YES. The exact question goes into `consent_records` (kind `hours_edit`).
+
+- The whole text has to be a command (`src/lib/hours-parse.ts`), so "Closed deals fast, thanks!" is never one. Anything ambiguous is asked about: today's own weekday, "next Friday", a weekday that doesn't match its date, a date that has just passed, 5 without AM or PM.
+- Google replaces the whole list of special hours on an update, so the current list is read again at YES and every other day goes back unchanged. Changes to one profile are posted one at a time.
+- Google's limits: special hours need regular hours first, up to 6 closed days in a row, less than 24 hours a day, no overlaps with hours that run past midnight. Each has its own answer.
+- An hour after posting (and a day later if Google is still reviewing it) we check that customers see the change, and tell the owner if they don't.
+
+**One YES, two questions.** An hours question and a review draft can both be waiting. YES, NO and SKIP answer the last question we texted. The older one is asked again before it can be answered, a YES that crosses with a newer question gets a "just checking", and each confirmation says what was done and what is still waiting. A text that isn't an answer or a command is the owner's own wording for the review, as before.
+
+**Holidays.** From 10 days before New Year's Day, Memorial Day, July 4, Labor Day, Thanksgiving and Christmas, one text asks whether they're closed: only if that day has no special hours and is a day they normally open, and once per holiday. It waits while a review draft is pending, until 5 days before. `HOLIDAYS OFF` and `HOLIDAYS ON` switch them.
+
+**Profile check.** Once a day per account, at its own minute between 8:30 a.m. and 8 p.m. the owner's time, and straight away on a `GOOGLE_UPDATE` or `VOICE_OF_MERCHANT_UPDATED` notification (in the morning if it comes at night). Name, phone, website, main category, regular hours and open status are compared with the last ones seen, and with what Google shows customers instead (`getGoogleUpdated`). A change has to look the same an hour later before we text about it, except being marked closed. Formatting alone doesn't count, and a value that flips back and forth is told once in 14 days. If Google suspends or disables the profile, wants it verified or calls it a duplicate, the owner is told at once with the next step, and again when it's cleared. We never put a value back: Google's policy bars reverting its changes automatically. The last values are in `api_content` (kind `profile`): rewritten daily, purged after 30 days, deleted on closing.
 
 ## Calls tier ($39), behind a flag
 
@@ -137,6 +155,7 @@ Calls tier. Checked against the Telnyx and Deepgram API references in Dec 2026: 
 - Fields marked `VERIFY` in `src/adapters/google-live.ts`, notably the 2026 review-reply moderation state, should be checked against a real response.
 - The Pub/Sub handler reads `type` and `review` (or `reviewName`) from the notification payload. Confirm the key names against a real notification.
 - Performance numbers lag a few days, so the Monday summary covers the 7 days ending 5 days earlier. A metric with a missing day reads "Google is still counting" instead of a wrong comparison.
+- Owner tools: that `updateMask=specialHours` with an empty list clears them (undoing the only closure on a profile), that Google accepts past special hours sent back unchanged, and which key names the location in `GOOGLE_UPDATE` and `VOICE_OF_MERCHANT_UPDATED` notifications (we read `location` or `locationName`; without them the daily check still catches the change).
 - `TELNYX_MEDIA_HOSTS`: confirm the hosts Telnyx serves texted photos from.
 - Turning off notifications when an account closes (`disableNotifications`) is marked `VERIFY`.
 - `listMedia` (`src/adapters/google-live.ts`, marked `VERIFY`): a retried photo looks for its gallery copy by the `sourceUrl` Google reports back. If Google doesn't echo it, a retry after a lost response adds the photo a second time (never fewer).

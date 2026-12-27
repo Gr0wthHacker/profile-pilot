@@ -94,6 +94,7 @@ const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 /** "phone is now X, it was Y". Hours name the first day that differs and how many more. */
 function difference(f: Field, from: Value, to: Value, link: "is now" | "as"): string {
   const was = link === "is now" ? "it was" : "your profile has";
+  if (f === "open") return link === "is now" ? `it's now marked ${to.text}, it was ${from.text}` : `you as ${to.text}, your profile says ${from.text}`;
   if (f !== "hours") return link === "is now" ? `${LABEL[f]} is now ${to.text}, ${was} ${from.text}` : `your ${LABEL[f]} as ${to.text}, ${was} ${from.text}`;
   if (!to.key || !from.key) return link === "is now" ? `hours are ${to.key ? "now filled in" : "now blank"}` : `${to.key ? "hours your profile doesn't have" : "no hours"}`;
   const [a, b] = [from.key.split("|"), to.key.split("|")];
@@ -227,7 +228,7 @@ function standingNotice(s: Snapshot, standing: ProfileStanding, now: Date): stri
     case "disabled":
       return say(`Google has disabled your business profile, so customers can't find it. ${APPEAL}`);
     case "unverified":
-      return say("Google needs you to verify your business profile, and until then changes to it won't show to customers. Open your profile in the Google Maps app and tap Get verified.");
+      return say("Google needs you to verify your business profile. Until then, changes won't show to customers. Open it in the Google Maps app and tap Get verified.");
     case "duplicate":
       return say("Google thinks your business profile is a duplicate of another one, so changes to it won't show. Open your profile in the Google Maps app to see the other profile and request access to it.");
     default:
@@ -235,8 +236,8 @@ function standingNotice(s: Snapshot, standing: ProfileStanding, now: Date): stri
       if (now.getTime() - Date.parse(s.standingSince) < REVIEW_WORTH_TELLING_MS) return null;
       return say(
         standing === "verifying"
-          ? "Your business profile still isn't verified, so changes to it won't show to customers yet. Open your profile in the Google Maps app to finish verifying."
-          : "Google has been reviewing your business profile for a couple of days, so changes to it may not show yet. There's nothing you need to do. I'll tell you when it clears.",
+          ? "Your business profile still isn't verified, so changes won't show to customers yet. Open it in the Google Maps app to finish verifying."
+          : "Google has been reviewing your business profile for a couple of days, so changes may not show yet. Nothing for you to do. I'll tell you when it clears.",
       );
   }
 }

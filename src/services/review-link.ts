@@ -56,7 +56,7 @@ export async function sendReviewLink(ctx: AppContext, accountId: string, job: Jo
     await sendToOwner(ctx, account, { kind: "review_link", body: "Google isn't giving a review link for your profile right now. Check in the Google Maps app that it's verified and showing, then text LINK again." });
     return;
   }
-  const mine = `Your Google review link: ${link}\n\nI'm also sending a text you can forward to customers from your own phone. Ask everyone, and don't offer anything for a review: Google doesn't allow it.\n\nQR code to print: ${ctx.config.PUBLIC_BASE_URL}/card`;
+  const mine = `Your Google review link: ${link}\n\nThe other text is one to forward to customers. Ask everyone, and offer nothing for a review: Google doesn't allow it.\n\nQR code to print: ${ctx.config.PUBLIC_BASE_URL}/card`;
   const forward = `Hi, it's ${firstName(account.owner_name)} from ${businessName(account)}. Thanks for having us out. Would you leave us an honest Google review? ${link}`;
   await inTx(ctx, async (tc) => {
     await sendToOwner(tc, account, { kind: "review_link", body: mine, containsApiContent: true });

@@ -82,7 +82,7 @@ describe("changing hours by text", () => {
       { startDate: d(12, 24), openTime: { hours: 13 }, closeTime: { hours: 15 } },
     ];
     await ownerTexts(t, "open Dec 24 8-12");
-    expect(lastText(t)).toBe("Open Thursday, Dec 24, 8 AM to noon. This replaces the special hours set for that day now. Post this to Google? Reply YES, or NO to leave your hours as they are.");
+    expect(lastText(t)).toBe("Open Thursday, Dec 24, 8 AM to noon. This replaces the special hours set for that day. Post this to Google? Reply YES, or NO to leave your hours as they are.");
     await ownerTexts(t, "yes");
     expect(t.mocks.google.profile.specialHours).toEqual([{ startDate: d(12, 24), endDate: d(12, 24), openTime: { hours: 8 }, closeTime: { hours: 12 } }]);
     await ownerTexts(t, "open Dec 31 6:30pm-2am");
@@ -111,6 +111,27 @@ describe("changing hours by text", () => {
     await ownerTexts(t, "open Dec 25");
     await ownerTexts(t, "yes");
     expect(t.mocks.google.specialHoursUpdates.at(-1)).toEqual([]);
+  });
+
+  it("the undo it offers works, also on days they never open", async () => {
+    const { t } = await setup();
+    const undo = () => /To undo it, text: (.+)\.$/.exec(lastText(t))?.[1];
+    for (const [text, back, left] of [
+      ["closed Dec 24 to 26", "open Dec 24 to Dec 26", 0], // the 26th is a Saturday
+      ["open Dec 26 8-12", "closed Dec 26", 1],
+      ["open Dec 24 8-12", "open Dec 24", 1],
+    ] as const) {
+      await ownerTexts(t, text);
+      await ownerTexts(t, "yes");
+      expect(undo(), text).toBe(back);
+      await ownerTexts(t, back);
+      await ownerTexts(t, "yes");
+      expect(t.mocks.google.profile.specialHours, text).toHaveLength(left);
+      expect(t.mocks.google.profile.specialHours.every((p) => p.closed)).toBe(true);
+    }
+    await ownerTexts(t, "closed Dec 27");
+    await ownerTexts(t, "yes");
+    expect(undo()).toBeUndefined(); // closed on a day they're closed anyway: nothing to go back to
   });
 
   it("explains what Google won't take: no regular hours, marked closed, hours running into the next day's", async () => {
@@ -186,7 +207,7 @@ describe("hours when Google misbehaves", () => {
   it("a refused change is explained at once and not retried", async () => {
     const { t } = await setup();
     for (const [reason, says] of [
-      ["OVERLAPPED_SPECIAL_HOURS", "overlap with other special hours"],
+      ["OVERLAPPED_SPECIAL_HOURS", "overlap with others on your profile"],
       ["THROTTLED", "isn't taking changes to your hours right now"],
       ["SPECIAL_HOURS_SET_WITHOUT_REGULAR_HOURS", "no regular hours yet"],
       ["SOMETHING_NEW", "Google didn't accept that change, so your hours are as they were"],

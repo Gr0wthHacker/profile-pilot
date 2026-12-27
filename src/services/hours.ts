@@ -238,7 +238,7 @@ export async function askHours(ctx: AppContext, requestId: string, job: Job): Pr
   if ("problem" in plan) return finish(ctx, account, req, "failed", plan.problem, "not asked");
 
   const waiting = await waitingDraft(ctx, account.id);
-  const replaces = plan.replaces ? ` This replaces the special hours set for ${req.change.dates.length > 1 ? "those days" : "that day"} now.` : "";
+  const replaces = plan.replaces ? ` This replaces the special hours set for ${req.change.dates.length > 1 ? "those days" : "that day"}.` : "";
   const body = `${capital(changeText(req.change, today))}.${req.change.kind === "usual" ? "" : replaces} Post this to Google? Reply YES, or NO to leave your hours as they are.${waiting ? " We'll come back to your review draft after." : ""}`;
   await ask(ctx, account, req.id, body, "checking");
 }
@@ -361,14 +361,14 @@ function planChange(profile: GoogleProfile, change: HoursChange, today: LocalDat
   if (!profile.regularHours.length) return { problem: NO_REGULAR };
   if (profile.openStatus?.startsWith("CLOSED_")) {
     const how = profile.openStatus === "CLOSED_PERMANENTLY" ? "permanently" : "temporarily";
-    return { problem: `Google has your profile marked ${how} closed, so single days don't show. Reopen it in the Google Maps app (Edit profile, then Hours), then text me this again.` };
+    return { problem: `Google has your profile marked ${how} closed, so single days don't show. Reopen it in the Google Maps app (Edit profile, then Hours), then text me again.` };
   }
   const existing = profile.specialHours;
   const had = change.dates.filter((d) => existing.some(on(d)));
   const periods = mergeSpecialHours(existing, change, today);
   if (change.kind === "usual") {
-    const shut = change.dates.find((d) => !opensOn(profile, d));
-    if (shut) return { problem: `${dayText(shut, today)} is a day you're normally closed, so tell me the hours too, like: open ${shortDate(shut)} 8am-12pm.` };
+    const shut = change.dates[0]!;
+    if (change.dates.every((d) => !opensOn(profile, d))) return { problem: `${dayText(shut, today)} is a day you're normally closed, so tell me the hours too, like: open ${shortDate(shut)} 8am-12pm.` };
     if (!had.length) return { problem: `You're already on your usual hours ${change.dates.length > 1 ? "those days" : `on ${dayText(change.dates[0]!, today)}`}, so there's nothing to change. For different hours, text them like: open ${shortDate(change.dates[0]!)} 8am-12pm.` };
   } else if (same(existing, periods)) {
     return { problem: `Google already has you ${changeText(change, today)}, so there's nothing to change.` };
@@ -390,9 +390,16 @@ function refusal(e: unknown): string | null {
   const { status, body = "" } = e as { status?: number; body?: string };
   if (!status || status < 400 || status >= 500 || [401, 408, 409, 429].includes(status)) return null;
   if (body.includes("SPECIAL_HOURS_SET_WITHOUT_REGULAR_HOURS")) return NO_REGULAR;
-  if (body.includes("OVERLAPPED_SPECIAL_HOURS")) return "Google says those hours overlap with other special hours on your profile, so nothing was changed. You can sort them out in the Google Maps app: Edit profile, then Hours.";
+  if (body.includes("OVERLAPPED_SPECIAL_HOURS")) return "Google says those hours overlap with others on your profile, so nothing was changed. You can sort it out in the Google Maps app: Edit profile, then Hours.";
   if (body.includes("THROTTLED")) return "Google isn't taking changes to your hours right now, so nothing was changed. Text me the days again tomorrow.";
   return "Google didn't accept that change, so your hours are as they were. You can set it in the Google Maps app: Edit profile, then Hours.";
+}
+
+/** How to take a change back. "open Saturday" means the usual hours, so on days they never open the way back is "closed". */
+function undoLine(profile: GoogleProfile, c: HoursChange, today: LocalDate): string {
+  const neverOpen = c.dates.every((d) => !opensOn(profile, d));
+  if (c.kind === "usual" || (neverOpen && c.kind === "closed")) return "";
+  return ` To undo it, text: ${neverOpen ? "closed" : "open"} ${commandDates(c.dates, today)}.`;
 }
 
 export async function postHours(ctx: AppContext, requestId: string, job: Job): Promise<void> {
@@ -415,11 +422,13 @@ export async function postHours(ctx: AppContext, requestId: string, job: Job): P
   });
   if (!claimed) throw new RetryAfterError("another hours change is being posted", job.attempts === 1 ? 10_000 : 60_000);
 
+  let undo: string;
   try {
     const token = await googleAccessToken(ctx, account);
     const profile = await ctx.adapters.google.getProfile(token, account.google_location_id!);
     if (!profile.regularHours.length) return await finish(ctx, account, req, "failed", NO_REGULAR, "no regular hours");
     const periods = mergeSpecialHours(profile.specialHours, req.change, today);
+    undo = undoLine(profile, req.change, today);
     // Already so: an earlier attempt got through and we lost the answer. Nothing to send twice.
     if (!same(profile.specialHours, periods)) await ctx.adapters.google.updateSpecialHours(token, account.google_location_id!, periods);
   } catch (e) {
@@ -432,7 +441,6 @@ export async function postHours(ctx: AppContext, requestId: string, job: Job): P
     return finish(ctx, account, req, "failed", refused ?? "Google kept returning an error, so I couldn't change your hours. You can set them in the Google Maps app: Edit profile, then Hours.", (e as Error).message);
   }
 
-  const undo = req.change.kind === "usual" ? "" : ` To undo it, text: open ${commandDates(req.change.dates, today)}.`;
   const reminder = await draftReminder(ctx, account.id);
   const now = ctx.clock.now();
   await inTx(ctx, async (tc) => {
@@ -491,7 +499,7 @@ export async function askAboutHoliday(ctx: AppContext, account: Account, profile
     if (days > ASK_REGARDLESS_DAYS && (await waitingDraft(ctx, account.id))) return false;
     const change: HoursChange = { kind: "closed", dates: [date] };
     const which = holiday.key === "july_4" ? `July 4 is a ${dayText(date, today).split(",")[0]}` : `${holiday.name} is ${dayText(date, today)}`;
-    const body = `${which}. Are you closed? Reply YES and I'll show you as closed on Google that day, or NO if you're open. Text HOLIDAYS OFF to stop these.`;
+    const body = `${which}. Are you closed? Reply YES and I'll show you closed on Google that day, or NO if you're open. Text HOLIDAYS OFF to stop these.`;
     const now = ctx.clock.now();
     return inTx(ctx, async (tc) => {
       await tc.db.query(`SELECT id FROM accounts WHERE id = $1 FOR UPDATE`, [account.id]);
