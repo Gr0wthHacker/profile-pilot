@@ -728,6 +728,7 @@ export function unavailable(ctx: AppContext, a: Account, action: Action): string
       if (a.sms_opted_out_at) return "They opted out of texts.";
       if (closing) return "This account is closing.";
       if (a.sms_opt_in_at) return "They already answered YES.";
+      if (!a.sms_consent_at) return "They left the texting box unticked, so we can't text first. Their setup page asks them to text START.";
       if (onboardingStep(a, true) !== "texting") return "They haven't reached that step. The setup text goes out once they tick the permission box.";
       if (!billingLive(a) || onBillingHold(a)) return "Billing isn't in order, so nothing can be texted.";
       if (a.opt_in_prompted_at && now.getTime() - a.opt_in_prompted_at.getTime() < 2 * 60_000) return "It was sent less than two minutes ago.";

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { DAY, HOUR } from "../src/lib/time.js";
 import { schedulerTick } from "../src/queue/worker.js";
 import { handleBillingEvent } from "../src/services/billing.js";
+import { runAction } from "../src/services/operator.js";
 import type { Account } from "../src/services/accounts.js";
 import { createTestEnv, drain, lastText, OWNER_MOBILE, ownerTexts, type TestEnv, textsTo } from "./helpers.js";
 import { field, plain, toTexting } from "./review1-web.js";
@@ -85,5 +86,16 @@ describe("a YES that comes after the subscription ended", () => {
     await drain(t.ctx);
     expect(textsTo(t).some((x) => x.includes("subscription is running again"))).toBe(true);
     expect((await only(t)).offboard_at).toBeNull();
+  });
+});
+
+describe("an operator and someone who left the texting box unticked", () => {
+  it("is told why no setup text can go, instead of that it is on its way", async () => {
+    const t = await createTestEnv();
+    await toTexting(t, false);
+    const r = await runAction(t.ctx, (await only(t)).id, "resend-setup", { operator: "op@pilot.test", reason: "they asked for it" });
+    await drain(t.ctx);
+    expect(r).toEqual({ ok: false, message: "They left the texting box unticked, so we can't text first. Their setup page asks them to text START." });
+    expect(textsTo(t)).toEqual([]);
   });
 });
