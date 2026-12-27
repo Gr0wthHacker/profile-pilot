@@ -8,7 +8,9 @@ import type { Account } from "./accounts.js";
  * One free trial per person and per business. When a trial starts, and when an account is
  * closed, keyed hashes of its mobile, email, Google account and profile are kept (not the
  * values themselves, so closing still deletes the data). A new sign-up that matches one of
- * them goes to checkout without a trial.
+ * them goes to checkout without a trial. An account that closes without ever finishing setup leaves
+ * none: that person got nothing, so the trial is still theirs. While it is open its hashes count, or
+ * two sign-ups side by side would both be free.
  */
 
 /**
@@ -34,6 +36,11 @@ export async function recordTrialUse(ctx: AppContext, a: Account, db: Db = ctx.d
   for (const k of keys(a, peppers(ctx)[0])) {
     await db.query(`INSERT INTO trials_used (hash, account_id, used_at) VALUES ($1, $2, $3) ON CONFLICT (hash) DO NOTHING`, [k, a.id, ctx.clock.now()]);
   }
+}
+
+/** They never got any service on this account, so it doesn't use up their trial. Only what this account itself had recorded goes. */
+export async function forgetTrialUse(accountId: string, db: Db): Promise<void> {
+  await db.query(`DELETE FROM trials_used WHERE account_id = $1`, [accountId]);
 }
 
 /** Whether this person or business already had a trial on another account. */

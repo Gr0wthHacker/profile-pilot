@@ -16,6 +16,8 @@ const MAX_LINES_PER_SECTION = 10;
 const SECTIONS: Array<[NeedsYou["kind"], string]> = [
   ["closing", "Closings near Google's deadline"],
   ["dispute", "Card disputes"],
+  ["refund", "Refunds"],
+  ["notice", "Notices that didn't arrive"],
   ["job", "Jobs that gave up"],
   ["post", "Not posted to Google"],
   ["text", "Texts not delivered"],
@@ -61,7 +63,7 @@ export async function buildDigest(ctx: AppContext): Promise<{ subject: string; t
     const mine = items.filter((i) => i.kind === kind);
     if (!mine.length) continue;
     lines.push(title);
-    for (const i of mine.slice(0, MAX_LINES_PER_SECTION)) lines.push(`- ${scrub(i.text)}${i.accountId ? `\n  ${base}/customers/${i.accountId}` : kind === "job" ? `\n  ${base}/jobs` : ""}`);
+    for (const i of mine.slice(0, MAX_LINES_PER_SECTION)) lines.push(`- ${scrub(i.text)}${i.accountId ? `\n  ${base}/customers/${i.accountId}` : kind === "job" ? `\n  ${base}/jobs` : i.link ? `\n  ${ctx.config.PUBLIC_BASE_URL}${i.link}` : ""}`);
     if (mine.length > MAX_LINES_PER_SECTION) lines.push(`- and ${mine.length - MAX_LINES_PER_SECTION} more`);
     lines.push("");
   }
@@ -78,7 +80,7 @@ export async function buildDigest(ctx: AppContext): Promise<{ subject: string; t
       `- ${n("trialing")} in trial, ${o.trialsEnding.length} ending in the next 7 days`,
       `- ${n("setup")} in setup${setupSteps(o.states)}`,
       `- ${o.newCustomers30d} new and ${o.lostCustomers30d} lost in 30 days`,
-      `- ${o.trials90d.ended ? `${o.trials90d.paid} of ${o.trials90d.ended} trials that ended in the last 90 days paid` : "No trials have ended yet"}`,
+      `- ${o.trials90d.ended ? `${o.trials90d.paid} of ${o.trials90d.ended} trials that ended in the last 90 days paid${o.trials90d.unfinished ? `, ${o.trials90d.unfinished} never finished setup` : ""}` : "No trials have ended yet"}`,
       `- Estimated spend: ${usd(o.spend30d.total)} in 30 days, ${usd(o.spend30d.perCustomer)} a customer`,
       `- Estimated spend yesterday: ${usd(spent.total)}`,
       "",

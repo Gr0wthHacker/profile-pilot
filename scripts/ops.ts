@@ -5,8 +5,10 @@
  *   npm run ops -- customer <name, business, mobile, email or id>
  *   npm run ops -- failed-jobs
  *   npm run ops -- retry <job id> [why]
+ *   npm run ops -- notices, and "notice" to write, test and send one (README, "Telling customers about a change")
  * In the production image (no tsx there): node dist/scripts/ops.js status
  */
+import { readFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { pathToFileURL } from "node:url";
 import { buildAdapters } from "../src/adapters/index.js";
@@ -16,6 +18,7 @@ import { createPgDb } from "../src/db/db.js";
 import { formatUsPhone } from "../src/lib/phone.js";
 import { systemClock } from "../src/lib/time.js";
 import { businessName, getAccount } from "../src/services/accounts.js";
+import { announcementEmail, AUDIENCES, confirmWords, getAnnouncement, listAnnouncements, people, progress, sendProblem, waitingFor } from "../src/services/announcements.js";
 import { workerHealth } from "../src/services/health.js";
 import {
   audit,
@@ -32,12 +35,16 @@ import {
   retryProblem,
   scrub,
   scrubError,
+  sendNotice,
   shortList,
   STATES,
   stateOf,
+  testNotice,
   timeline,
   when,
+  writeNotice,
 } from "../src/services/operator.js";
+import { cancelsUnfinished } from "../src/services/unfinished.js";
 
 const USAGE = [
   "Usage: npm run ops -- <command>",
@@ -45,6 +52,11 @@ const USAGE = [
   "  customer <query>      find by name, business, mobile, email or id; one match shows its history",
   "  failed-jobs           jobs that gave up in the last 7 days",
   "  retry <job id> [why]  run a failed job again",
+  "  notices               notices to customers about a price or terms change",
+  '  notice new <all|pilot|calls> <YYYY-MM-DD> "<subject>" <file with the message>',
+  "  notice show <id>      the email, how many get it, and how it went",
+  "  notice test <id> <your email>",
+  "  notice send <id> SEND <number of customers>",
 ].join("\n");
 
 /** Runs one command. Returns the exit code. */
@@ -59,8 +71,60 @@ export async function runOps(ctx: AppContext, argv: string[], print: (line: stri
     print(r.message);
     return r.ok ? 0 : 1;
   }
+  if (command === "notices") return notices(ctx, print);
+  if (command === "notice") return notice(ctx, rest, print, who);
   print(USAGE);
   return 2;
+}
+
+async function notices(ctx: AppContext, print: (line: string) => void): Promise<number> {
+  const all = await listAnnouncements(ctx);
+  if (!all.length) print("None.");
+  for (const n of all) print(`${n.id}  ${n.sent_at ? `sent ${when(n.sent_at)}` : "not sent"}, starts ${n.effective_on}  ${n.subject}`);
+  return 0;
+}
+
+/** The same steps as in the console. The worker sends the emails, so nothing leaves from this machine. */
+async function notice(ctx: AppContext, args: string[], print: (line: string) => void, who: string): Promise<number> {
+  const [step, id = "", ...more] = args;
+  const say = (r: { ok: boolean; message: string }) => {
+    print(r.message);
+    return r.ok ? 0 : 1;
+  };
+  if (step === "new" && more.length === 3) {
+    const [effectiveOn, subject, file] = more as [string, string, string];
+    let body: string;
+    try {
+      body = readFileSync(file, "utf8");
+    } catch {
+      return say({ ok: false, message: `Can't read ${file}.` });
+    }
+    const r = await writeNotice(ctx, who, { audience: id, effectiveOn, subject, body });
+    return say(r.id ? { ok: true, message: `Saved as ${r.id}. Next: notice show ${r.id}, then notice test ${r.id} <your email>.` } : r);
+  }
+  const n = isUuid(id) ? await getAnnouncement(ctx, id) : null;
+  if (!n || !["show", "test", "send"].includes(step ?? "")) {
+    print(isUuid(id) && !n ? "There is no such notice." : USAGE);
+    return isUuid(id) && !n ? 1 : 2;
+  }
+  if (step === "test") return say(await testNotice(ctx, n.id, who, more[0] ?? ""));
+  if (step === "send") return say(await sendNotice(ctx, n.id, who, more.join(" ")));
+  const mail = announcementEmail(ctx, n, "Maria");
+  const count = (await waitingFor(ctx, n)).length;
+  print(`To: ${AUDIENCES[n.audience]}`);
+  print(`Subject: ${mail.subject}`);
+  print("");
+  print(mail.text);
+  print("");
+  print(n.sent_at ? `Sent ${when(n.sent_at)} by ${n.sent_by}.` : n.tested_at ? `Tested ${when(n.tested_at)}.` : "Not tested yet.");
+  if (n.sent_at) {
+    const p = await progress(ctx, n.id);
+    print(`${p.sent} sent, ${p.waiting} waiting, ${p.left} left before it went, ${p.unreached.length} not reached.`);
+    for (const u of p.unreached) print(`  - ${u.name}, ${u.email}: ${u.why} (${u.account_id})`);
+  }
+  const problem = sendProblem(ctx, n, count);
+  print(problem ?? `To send it to ${people(count)}: notice send ${n.id} ${confirmWords(count)}`);
+  return 0;
 }
 
 async function status(ctx: AppContext, print: (line: string) => void): Promise<number> {
@@ -105,7 +169,7 @@ async function customer(ctx: AppContext, query: string, print: (line: string) =>
   print(`${businessName(a)} (${a.id})`);
   print(`${a.owner_name}, ${formatUsPhone(a.mobile)}, ${a.email}`);
   print(`${STATES[state]}. ${headline(a, state, now)}`);
-  for (const b of blockers(a, now)) print(`  - ${b}`);
+  for (const b of blockers(a, now, { cancelsUnfinished: cancelsUnfinished(ctx) })) print(`  - ${b}`);
   const { items } = await timeline(ctx, a);
   for (const i of items.slice(0, 40)) print(`${when(i.at)}  ${i.what}${i.note ? ` (${i.note})` : ""}${i.body ? `: ${i.body.replace(/\s+/g, " ")}` : ""}`);
   return 0;
@@ -131,8 +195,9 @@ async function main(): Promise<number> {
     return 2;
   }
   // The commands only read and write the database. Every outside service stays a mock, so running this from a
-  // laptop needs no other key and can't text, post or charge anything.
-  const config = loadConfig({ DATABASE_URL: url, DATABASE_SSL: process.env.DATABASE_SSL, API_CONTENT_RETENTION_DAYS: process.env.API_CONTENT_RETENTION_DAYS, ADAPTER_MODE: "mock" });
+  // laptop needs no other key and can't text, post or charge anything. The rest only decides what is shown.
+  const shown = ["DATABASE_SSL", "API_CONTENT_RETENTION_DAYS", "UNFINISHED_SETUP", "OPERATOR_EMAILS", "PUBLIC_BASE_URL", "SUPPORT_EMAIL", "SUPPORT_HOURS_TEXT", "COMPANY_NAME", "COMPANY_POSTAL_ADDRESS"];
+  const config = loadConfig({ DATABASE_URL: url, ...Object.fromEntries(shown.map((k) => [k, process.env[k]])), ADAPTER_MODE: "mock" });
   const db = createPgDb(url, { ssl: config.DATABASE_SSL, max: 2 });
   const ctx = createContext({ config, db, adapters: buildAdapters(config), clock: systemClock, log: silentLogger });
   try {

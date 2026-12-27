@@ -193,6 +193,12 @@ export async function handleOptIn(ctx: AppContext, account: Account, inboundMess
   const now = ctx.clock.now();
   // The opt-in and the welcome it triggers commit together.
   await inTx(ctx, async (tc) => {
+    // Under the row's lock: an unfinished setup may be closing at this very moment (services/unfinished.ts), and whichever came first stands.
+    const open = await tc.db.query<{ status: string }>(`SELECT status FROM accounts WHERE id = $1 FOR NO KEY UPDATE`, [account.id]);
+    if (!["pending", "active"].includes(open.rows[0]?.status ?? "deleted")) {
+      await sendToOwner(tc, account, { kind: "info", body: `Profile Pilot: this account is being closed, so there's nothing left to set up. You can sign up again in a few minutes at ${tc.config.PUBLIC_BASE_URL}`, once: `too_late:${account.id}` });
+      return;
+    }
     const seen = account.sms_consent_at ? OPT_IN_TEXT : `${smsConsentText(tc.config.CALLS_TIER_ENABLED)}\n\n${startByTextLine(formatUsPhone(account.texting_line))}`;
     await recordConsent(tc, account.id, "sms_opt_in", true, seen, inboundMessageId ? `message:${inboundMessageId}` : "sms");
     await tc.db.query(`UPDATE accounts SET sms_opt_in_at = $2, sms_consent_at = COALESCE(sms_consent_at, $2), status = CASE WHEN status = 'pending' THEN 'active' ELSE status END WHERE id = $1`, [account.id, now]);

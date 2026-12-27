@@ -169,9 +169,14 @@ export class WebhookAuthError extends Error {}
 
 // ---------- Email ----------
 
+/** `notice`: one of the same email to every customer. It goes apart from everyday mail, and `ref` finds it again. */
+export type OutboundEmail = { to: string; subject: string; text: string; notice?: { ref: string } };
+
 export interface EmailAdapter {
   /** Throws SendRejectedError when the address is dead or has been suppressed. */
-  send(input: { to: string; subject: string; text: string }): Promise<{ providerId?: string }>;
+  send(input: OutboundEmail): Promise<{ providerId?: string }>;
+  /** Whether a notice with this `ref` was accepted before. Asked only when an earlier try was cut off and we can't tell. */
+  noticeWasSent(ref: string): Promise<boolean>;
 }
 
 // ---------- Object storage ----------
@@ -284,10 +289,14 @@ export type Plan = "pilot" | "calls";
 /** Monthly or yearly. Yearly is ten times monthly: Pilot $240, Pilot + Calls $390. */
 export type BillingInterval = "month" | "year";
 
+export type SubscriptionNow = { status: string; trialEnd: Date | null; lastPayment: { cents: number; at: Date } | null };
+
 export interface BillingAdapter {
   createCheckout(input: { accountId: string; email: string; customerId?: string; plan: Plan; interval: BillingInterval; successUrl: string; cancelUrl: string; trialDays: number }): Promise<{ url: string }>;
   createPortal(input: { customerId: string; returnUrl: string }): Promise<{ url: string }>;
   cancelSubscription(subscriptionId: string): Promise<void>;
+  /** The subscription as Stripe has it this minute, and the last money it took (a free trial's $0 invoice isn't money). Null if Stripe has no such subscription. */
+  subscriptionNow(subscriptionId: string): Promise<SubscriptionNow | null>;
   /** Move the end of a running trial. Fails if the subscription isn't in its trial any more. */
   extendTrial(subscriptionId: string, trialEnd: Date): Promise<void>;
   /** The Stripe customer a charge belongs to (a dispute event only names the charge). Null if the charge has none. */

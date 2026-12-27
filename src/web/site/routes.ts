@@ -7,9 +7,6 @@ import { assetUrl, compressHtml, encodingFor, siteAssets } from "./assets.js";
 import type { SiteFacts } from "./content.js";
 import { callsPage, guidePage, howPage, plainPage, pricingPage, questionsPage, sitemap } from "./pages.js";
 
-/** What the code does when someone leaves: it ends the subscription in Stripe and refunds nothing. REFUND_POLICY_TEXT replaces this. */
-const defaultRefundPolicy = (support: string) => `When you cancel, nothing is refunded automatically for the month or year you've already paid for. If you think you're owed a refund, write to ${support}.`;
-
 /** What the public pages may promise, taken from the running configuration so they can't drift from it. */
 export function siteFacts(ctx: AppContext): SiteFacts {
   const c = ctx.config;
@@ -30,7 +27,9 @@ export function siteFacts(ctx: AppContext): SiteFacts {
     billingGraceDays: c.BILLING_GRACE_DAYS,
     consentYears: c.CONSENT_RETENTION_YEARS,
     salesTax: c.BILLING_AUTOMATIC_TAX,
-    refundPolicy: c.REFUND_POLICY_TEXT ?? defaultRefundPolicy(c.SUPPORT_EMAIL),
+    refundPolicy: c.REFUND_POLICY_TEXT,
+    unfinishedCancelled: c.UNFINISHED_SETUP === "cancel",
+    supportHours: c.SUPPORT_HOURS_TEXT,
     legalDate: longDate({ year: Number(y), month: Number(m), day: Number(d) }),
     inviteOnly: Boolean(c.SIGNUP_INVITE_CODE),
     companyName: c.COMPANY_NAME,

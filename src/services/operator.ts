@@ -8,7 +8,9 @@ import { PLAN_PRICE, PLAN_YEARLY_PRICE, TRIAL_TEXT_DAYS_BEFORE } from "./billing
 import { businessDaysBetween, REMOVAL_ALERT_BUSINESS_DAYS, REMOVAL_DEADLINE_BUSINESS_DAYS, requestCancellation } from "./offboarding.js";
 import { onboardingStep, sendOptInPrompt } from "./onboarding.js";
 import { emailIsDead } from "./delivery.js";
+import { type AnnouncementInput, checkInput, queueTest, saveAnnouncement, sendToCustomers, unreachedNotices } from "./announcements.js";
 import { hitRateLimit } from "./ratelimit.js";
+import { CANCEL_LEAD_MS, cancelsUnfinished } from "./unfinished.js";
 import { createResumeToken, EMAILS_PER_DAY } from "./signup.js";
 
 /**
@@ -188,7 +190,8 @@ export type Overview = {
   trialsEnding: Array<{ id: string; name: string; trialEndsAt: Date; setupDone: boolean }>;
   newCustomers30d: number;
   lostCustomers30d: number;
-  trials90d: { ended: number; paid: number };
+  /** unfinished: of those that ended, the ones cancelled because setup was never finished. */
+  trials90d: { ended: number; paid: number; unfinished: number };
   textsToday: { sent: number; failed: number };
   queue: { due: number; later: number; oldestDueSeconds: number };
   failedJobs7d: Array<{ type: string; n: number }>;
@@ -225,12 +228,13 @@ export async function overview(ctx: AppContext): Promise<Overview> {
   const sum = (statuses: string[]) => money.rows.filter((r) => statuses.includes(r.billing_status)).reduce((t, r) => t + num(r.n) * monthlyPrice(r.plan, r.billing_interval), 0);
 
   const people = (
-    await ctx.db.query<{ closed_month: number; fresh: number; lost: number; ended: number; paid: number; disconnected: number }>(
+    await ctx.db.query<{ closed_month: number; fresh: number; lost: number; ended: number; paid: number; unfinished: number; disconnected: number }>(
       `SELECT count(*) FILTER (WHERE status = 'deleted' AND deleted_at >= $1)::int AS closed_month,
          count(*) FILTER (WHERE billing_status <> 'none' AND created_at >= $2)::int AS fresh,
          count(*) FILTER (WHERE billing_status <> 'none' AND COALESCE(deletion_requested_at, deleted_at) >= $2 AND COALESCE(deletion_requested_at, deleted_at) <= $5)::int AS lost,
          count(*) FILTER (WHERE trial_ends_at >= $3 AND trial_ends_at < $4)::int AS ended,
          count(*) FILTER (WHERE trial_ends_at >= $3 AND trial_ends_at < $4 AND first_paid_at IS NOT NULL)::int AS paid,
+         count(*) FILTER (WHERE trial_ends_at >= $3 AND trial_ends_at < $4 AND setup_cancelled_at IS NOT NULL)::int AS unfinished,
          count(*) FILTER (WHERE status = 'active' AND google_disconnected_at IS NOT NULL AND offboard_at IS NULL)::int AS disconnected
        FROM accounts`,
       [monthStart, ago(30), ago(90), ago(1), now], // a lapsed account's closing is still ahead of it
@@ -290,7 +294,7 @@ export async function overview(ctx: AppContext): Promise<Overview> {
     trialsEnding: trials.rows.map((r) => ({ id: r.id, name: r.name, trialEndsAt: r.trial_ends_at, setupDone: r.done })),
     newCustomers30d: num(people.fresh),
     lostCustomers30d: num(people.lost),
-    trials90d: { ended: num(people.ended), paid: num(people.paid) },
+    trials90d: { ended: num(people.ended), paid: num(people.paid), unfinished: num(people.unfinished) },
     textsToday: { sent: num(texts.sent), failed: num(texts.failed) },
     queue: { due: num(queue.due), later: num(queue.later), oldestDueSeconds: queue.oldest ? Math.round((now.getTime() - queue.oldest.getTime()) / 1000) : 0 },
     failedJobs7d: failed.rows.map((r) => ({ type: r.type, n: num(r.n) })),
@@ -356,9 +360,11 @@ export async function spend(ctx: AppContext, from: Date, to: Date): Promise<Spen
 // ---------- What needs a person ----------
 
 export type NeedsYou = {
-  kind: "setup" | "job" | "post" | "dispute" | "payment" | "text" | "email" | "closing" | "google";
+  kind: "refund" | "notice" | "setup" | "job" | "post" | "dispute" | "payment" | "text" | "email" | "closing" | "google";
   text: string;
   accountId?: string;
+  /** A console page about it, for something that isn't one customer's. */
+  link?: string;
   /** News since yesterday, or urgent enough to say every day. The morning email goes out only when something is. */
   daily: boolean;
 };
@@ -443,6 +449,22 @@ export async function needsYou(ctx: AppContext): Promise<NeedsYou[]> {
     out.push({ kind: "payment", accountId: l.id, daily: l.billing_ended_at >= ago(1) || last, text: `${l.name}: subscription ended ${shortDate(localParts(l.billing_ended_at, OPERATOR_TZ))}.${l.offboard_at ? ` The account closes ${shortDate(localParts(l.offboard_at, OPERATOR_TZ))} unless they restart it.` : ""} They have been told.` });
   }
 
+  // Money someone is waiting for. The app only notices it: refunds are made in Stripe.
+  const owed = await ctx.db.query<{ id: string; name: string; setup_cancelled_at: Date; setup_charged_cents: number }>(
+    `SELECT a.id, ${NAME_SQL} AS name, a.setup_cancelled_at, a.setup_charged_cents FROM accounts a WHERE a.setup_charged_cents IS NOT NULL AND a.setup_cancelled_at >= $1 ORDER BY a.setup_cancelled_at`,
+    [ago(14)],
+  );
+  for (const o of owed.rows) out.push({ kind: "refund", accountId: o.id, daily: o.setup_cancelled_at >= ago(3), text: `${o.name}: charged $${(num(o.setup_charged_cents) / 100).toFixed(2)} without ever finishing setup. We told them it is being refunded, so refund it in Stripe if you haven't.` });
+  const asked = await ctx.db.query<{ id: string; name: string; at: Date }>(
+    `SELECT a.id, ${NAME_SQL} AS name, max(m.created_at) AS at FROM messages m JOIN accounts a ON a.id = m.account_id WHERE m.kind = 'refund_request' AND m.created_at >= $1 GROUP BY a.id ORDER BY 3`,
+    [ago(7)],
+  );
+  for (const r of asked.rows) out.push({ kind: "refund", accountId: r.id, daily: r.at >= ago(1), text: `${r.name}: asked for a refund by text ${when(r.at)}. Answer them by email.` });
+
+  for (const n of await unreachedNotices(ctx)) {
+    out.push({ kind: "notice", link: `/ops/notices/${n.id}`, daily: n.sent_at >= ago(3), text: `Your notice "${n.subject}" didn't reach ${n.n} ${n.n === 1 ? "customer" : "customers"}. It starts ${n.starts}: reach them another way before then.` });
+  }
+
   // Setups with a card on file: the trial is running and they are getting nothing. Without a card they are only counted.
   const stuck = await ctx.db.query<{ id: string; name: string; state: State; created_at: Date; trial_ends_at: Date | null }>(
     `SELECT * FROM (SELECT a.id, ${NAME_SQL} AS name, ${STATE_SQL} AS state, a.created_at, a.trial_ends_at FROM accounts a WHERE a.status = 'pending' AND a.billing_status <> 'none' AND a.created_at < $1) s
@@ -453,7 +475,13 @@ export async function needsYou(ctx: AppContext): Promise<NeedsYou[]> {
     // Every day from three days before the first charge until the day after it. Later than that, Mondays only.
     const left = s.trial_ends_at ? s.trial_ends_at.getTime() - now.getTime() : null;
     const chargeSoon = left !== null && left < 3 * DAY && left > -DAY;
-    const charge = !s.trial_ends_at ? "" : left! > 0 ? `, and the first charge is ${shortDate(localParts(s.trial_ends_at, OPERATOR_TZ))}` : ", and the trial is over, so they may be paying for nothing";
+    const charge = !s.trial_ends_at
+      ? ""
+      : cancelsUnfinished(ctx)
+        ? left! > 0
+          ? `. The trial is cancelled ${when(new Date(s.trial_ends_at.getTime() - CANCEL_LEAD_MS))} unless they finish`
+          : ", and the trial is over. It should have been cancelled: look at it in Stripe"
+        : left! > 0 ? `, and the first charge is ${shortDate(localParts(s.trial_ends_at, OPERATOR_TZ))}` : ", and the trial is over, so they may be paying for nothing";
     out.push({ kind: "setup", accountId: s.id, daily: chargeSoon || s.created_at >= ago(2), text: `${s.name}: ${STATES[s.state].replace("Setup: ", "setup stopped, ")}. Signed up ${shortDate(localParts(s.created_at, OPERATOR_TZ))}${charge}.` });
   }
 
@@ -519,11 +547,13 @@ export async function stateOf(ctx: AppContext, accountId: string): Promise<State
 }
 
 /** Why this customer isn't getting the service right now, in plain words. Empty when everything is working. */
-export function blockers(a: Account, now: Date): string[] {
+export function blockers(a: Account, now: Date, opts: { cancelsUnfinished?: boolean } = {}): string[] {
   const day = (d: Date) => shortDate(localParts(d, OPERATOR_TZ));
-  if (a.status === "deleted") return [`Closed ${a.deleted_at ? day(a.deleted_at) : ""}. Their Google access, photos, texts and drafts are gone.`];
-  const out: string[] = [];
-  if (a.status === "cancelled") out.push(`Being closed now, asked for ${a.deletion_requested_at ? when(a.deletion_requested_at) : "recently"}.`);
+  const charged = a.setup_charged_cents ? [`Stripe charged them $${(a.setup_charged_cents / 100).toFixed(2)} before we cancelled. They were told it is being refunded: do it in Stripe if you haven't.`] : [];
+  if (a.status === "deleted") return [`Closed ${a.deleted_at ? day(a.deleted_at) : ""}${a.setup_cancelled_at ? " because they never finished setup" : ""}. Their Google access, photos, texts and drafts are gone.`, ...charged];
+  const out: string[] = [...charged];
+  if (a.status === "cancelled" && a.setup_cancelled_at) out.push("Being closed now: they never finished setup.");
+  else if (a.status === "cancelled") out.push(`Being closed now, asked for ${a.deletion_requested_at ? when(a.deletion_requested_at) : "recently"}.`);
   else if (a.offboard_at && a.sms_opted_out_at) out.push(`They texted STOP. The account closes ${when(a.offboard_at)} unless they text START first.`);
   else if (a.billing_ended_at) out.push(`Their subscription ended on ${day(a.billing_ended_at)}.${a.offboard_at ? ` The account closes ${when(a.offboard_at)} unless they restart it on their account page.` : ""}`);
   else if (a.offboard_at) out.push(`The account closes ${when(a.offboard_at)}.`);
@@ -538,7 +568,9 @@ export function blockers(a: Account, now: Date): string[] {
     if (step === "location") out.push("They connected Google but haven't picked their business profile.");
     if (step === "consent") out.push("They haven't ticked the permission box.");
     if (step === "texting") out.push(a.opt_in_prompted_at ? `They haven't answered YES to the setup text sent ${when(a.opt_in_prompted_at)}.` : "They haven't been sent the setup text.");
-    if (step !== "billing" && a.trial_ends_at && a.trial_ends_at > now) out.push(`Their trial is running and the first charge is ${day(a.trial_ends_at)}.`);
+    if (step !== "billing" && a.trial_ends_at && a.trial_ends_at > now) {
+      out.push(opts.cancelsUnfinished ? `Their trial is running. If they haven't finished by ${when(new Date(a.trial_ends_at.getTime() - CANCEL_LEAD_MS))}, it is cancelled and they aren't charged.` : `Their trial is running and the first charge is ${day(a.trial_ends_at)}.`);
+    }
   } else if (a.google_disconnected_at || !a.google_refresh_token_enc) {
     out.push(`We lost access to their Google profile${a.google_disconnected_at ? ` on ${day(a.google_disconnected_at)}` : ""}. They have to reconnect it themselves at the setup page.`);
   } else if (!a.google_location_id) out.push("Google is connected but no business profile is picked.");
@@ -646,12 +678,17 @@ export async function timeline(ctx: AppContext, a: Account, before?: Date): Prom
   const acts = await q<AuditRow>(`SELECT * FROM operator_audit WHERE account_id = $1 AND at < $2 AND action NOT IN ('viewed') ORDER BY at DESC LIMIT ${TIMELINE_LIMIT}`);
   add(acts, acts.map((o) => ({ at: o.at, what: `Operator: ${ACTION_NAMES[o.action] ?? o.action}`, body: o.reason ? scrub(o.reason) : undefined, note: [o.operator, o.detail, o.result].filter(Boolean).join(", ") })));
 
+  const notices = await q<{ at: Date; subject: string; status: string }>(
+    `SELECT COALESCE(s.sent_at, s.queued_at) AS at, n.subject, s.status FROM announcement_sends s JOIN announcements n ON n.id = s.announcement_id WHERE s.account_id = $1 AND COALESCE(s.sent_at, s.queued_at) < $2 ORDER BY 1 DESC LIMIT ${TIMELINE_LIMIT}`,
+  );
+  add(notices, notices.map((n) => ({ at: n.at, what: "Notice emailed", body: n.subject, note: n.status === "sent" ? "Sent" : n.status === "queued" || n.status === "sending" ? "Waiting to go out" : n.status === "left" ? "Not sent: they were leaving" : "Didn't reach them" })));
+
   items.push({ at: a.created_at, what: "Signed up" });
   if (a.first_paid_at) items.push({ at: a.first_paid_at, what: "First seen paying" });
   if (a.trial_ends_at && a.trial_ends_at <= ctx.clock.now()) items.push({ at: a.trial_ends_at, what: "Trial ended" });
   if (a.billing_ended_at) items.push({ at: a.billing_ended_at, what: "Subscription ended" });
   // A lapsed account carries its closing date here, which nobody asked for.
-  if (a.deletion_requested_at && !(a.billing_ended_at && !a.sms_opted_out_at)) items.push({ at: a.deletion_requested_at, what: "Asked to close the account" });
+  if (a.deletion_requested_at && !(a.billing_ended_at && !a.sms_opted_out_at)) items.push({ at: a.deletion_requested_at, what: a.setup_cancelled_at ? "Cancelled by us: setup was never finished" : "Asked to close the account" });
   if (a.deleted_at) items.push({ at: a.deleted_at, what: "Account closed and data deleted" });
   const shown = items.filter((i) => i.at >= cut && i.at < until).sort((x, y) => y.at.getTime() - x.at.getTime());
   return { items: shown, more: full ? cut : null };
@@ -710,6 +747,9 @@ export const ACTION_NAMES: Record<string, string> = {
   "retry-job": "Retry a failed job",
   signed_in: "Signed in",
   signed_out: "Signed out",
+  "notice-write": "Wrote a notice",
+  "notice-test": "Tested a notice",
+  "notice-send": "Sent a notice",
   viewed: "Viewed a customer",
   searched: "Searched customers",
 };
@@ -862,6 +902,30 @@ async function extendTrial(ctx: AppContext, a: Account, end: Date): Promise<Outc
   return { ok: true, message: `The trial now ends ${when(end)}.` };
 }
 
+// ---------- Notices to customers ----------
+// The three steps, each written to the log. The rules (30 days, a test first, one each) are in announcements.ts.
+
+export async function writeNotice(ctx: AppContext, operator: string, input: AnnouncementInput, id?: string): Promise<Outcome & { id?: string }> {
+  const c = checkInput(ctx, input);
+  if ("problem" in c) return { ok: false, message: c.problem };
+  const saved = await saveAnnouncement(ctx, operator, c.clean, id);
+  if (!saved) return { ok: false, message: "It has been sent, so its words can't change. Write a new one." };
+  await audit(ctx, { operator, action: "notice-write", detail: `${c.clean.subject} (${saved})` });
+  return { ok: true, message: "Saved. Read it below, then send yourself a test.", id: saved };
+}
+
+export async function testNotice(ctx: AppContext, id: string, operator: string, to: string): Promise<Outcome> {
+  const r = await queueTest(ctx, id, to);
+  if (r.ok) await audit(ctx, { operator, action: "notice-test", detail: id });
+  return r;
+}
+
+export async function sendNotice(ctx: AppContext, id: string, operator: string, typed: string): Promise<Outcome> {
+  const r = await sendToCustomers(ctx, id, operator, typed);
+  if (r.ok) await audit(ctx, { operator, action: "notice-send", detail: `${typed.trim()} (${id})` });
+  return r;
+}
+
 // ---------- Failed jobs ----------
 
 export type FailedJob = { id: string; type: string; payload: Record<string, unknown>; last_error: string | null; attempts: number; created_at: Date; finished_at: Date | null; priority: number };
@@ -886,6 +950,9 @@ const JOB_LABELS: Record<JobType, string> = {
   "billing.trial_ending": "Trial ending text",
   "billing.notice": "Emailing a trial or renewal notice",
   "billing.checkout_reminder": "Unfinished checkout email",
+  "billing.cancel_unfinished": "Cancelling a trial nobody finished setting up",
+  "announcement.send": "Emailing a notice to a customer",
+  "announcement.test": "Emailing you a test of a notice",
   "nudge.no_post": "Photo reminder",
   "account.offboard": "Closing an account",
   "retention.purge": "Daily deletion of old data",
@@ -955,7 +1022,7 @@ export async function jobAccount(ctx: AppContext, job: Pick<FailedJob, "payload"
 /** Jobs that text the owner at a set time: a retry at night waits for the morning. */
 const TEXTS_THE_OWNER = new Set(["message.deliver", "summary.send", "onboarding.after_opt_in", "onboarding.day3", "billing.trial_ending", "billing.ended_notice", "review.rejected_notice", "link.send", "hours.ask", "hours.remind", "calls.mobile_changed"]);
 /** Jobs that come round again by themselves, so a retry adds nothing. */
-const COMES_ROUND = new Set(["scheduler.tick", "review.reconcile", "calls.check", "call.test_timeout", "nudge.no_post", "ops.digest", "billing.checkout_reminder", "review.expire", "profile.watch", "photo.check_post", "message.receipt", "account.texts_failing", "hours.remind"]);
+const COMES_ROUND = new Set(["scheduler.tick", "billing.cancel_unfinished", "review.reconcile", "calls.check", "call.test_timeout", "nudge.no_post", "ops.digest", "billing.checkout_reminder", "review.expire", "profile.watch", "photo.check_post", "message.receipt", "account.texts_failing", "hours.remind"]);
 /** Carrier-required answers, which go even after STOP. */
 const REQUIRED_TEXTS = new Set(["stop_confirm", "help"]);
 

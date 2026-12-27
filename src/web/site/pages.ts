@@ -446,7 +446,7 @@ export function questionsPage(f: SiteFacts): string {
   const body = html`
 <section class="band canary page-top"><div class="wrap">
 <h1>Questions</h1>
-<p class="lead">Straight answers. If yours isn't here, write to <a href="mailto:${f.supportEmail}">${f.supportEmail}</a>.</p>
+<p class="lead">Straight answers. If yours isn't here, write to <a href="mailto:${f.supportEmail}">${f.supportEmail}</a>. ${f.supportHours}</p>
 <nav class="jump" aria-label="Question groups">${groups.map((g) => html`<a href="#${g.id}">${g.title}</a>`)}</nav>
 </div></section>
 <section class="band white"><div class="wrap narrow">

@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { VoicemailInput, VoicemailSummary } from "../calls/types.js";
 import type {
+  OutboundEmail,
+  SubscriptionNow,
   AlertAdapter,
   BillingAdapter,
   Plan,
@@ -259,10 +261,13 @@ export class MockSms implements SmsAdapter {
 }
 
 export class MockEmail implements EmailAdapter {
-  sent: Array<{ to: string; subject: string; text: string }> = [];
-  async send(input: { to: string; subject: string; text: string }) {
+  sent: OutboundEmail[] = [];
+  async send(input: OutboundEmail) {
     this.sent.push(input);
     return { providerId: `mock-email-${this.sent.length}` };
+  }
+  async noticeWasSent(ref: string) {
+    return this.sent.some((m) => m.notice?.ref === ref);
   }
 }
 
@@ -336,6 +341,11 @@ export class MockBilling implements BillingAdapter {
   }
   async cancelSubscription(id: string) {
     this.cancelled.push(id);
+  }
+  /** What Stripe would answer about a subscription. Nothing set: it knows no more than we do. */
+  live = new Map<string, SubscriptionNow>();
+  async subscriptionNow(subscriptionId: string) {
+    return this.live.get(subscriptionId) ?? null;
   }
   trialsExtended: Array<{ subscriptionId: string; trialEnd: Date }> = [];
   failNextExtend = false;

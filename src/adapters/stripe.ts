@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import Stripe from "stripe";
-import type { BillingAdapter, BillingEvent, BillingInterval, Plan } from "./types.js";
+import type { BillingAdapter, BillingEvent, BillingInterval, Plan, SubscriptionNow } from "./types.js";
 import { WebhookAuthError } from "./types.js";
 
 /** Shown beside the pay button. The same sentence goes in the invoice footer, which is a Stripe dashboard setting (see README). */
@@ -67,6 +67,22 @@ export class StripeBilling implements BillingAdapter {
       // Already cancelled is fine.
       if ((e as { code?: string }).code !== "resource_missing") throw e;
     }
+  }
+
+  async subscriptionNow(subscriptionId: string): Promise<SubscriptionNow | null> {
+    let s: Stripe.Subscription;
+    try {
+      s = await this.stripe.subscriptions.retrieve(subscriptionId, { expand: ["latest_invoice"] });
+    } catch (e) {
+      if ((e as { code?: string }).code === "resource_missing") return null;
+      throw e;
+    }
+    const inv = s.latest_invoice && typeof s.latest_invoice !== "string" ? s.latest_invoice : null;
+    return {
+      status: s.status,
+      trialEnd: s.trial_end ? new Date(s.trial_end * 1000) : null,
+      lastPayment: inv && inv.amount_paid > 0 ? { cents: inv.amount_paid, at: new Date((inv.status_transitions?.paid_at ?? inv.created) * 1000) } : null,
+    };
   }
 
   async extendTrial(subscriptionId: string, trialEnd: Date) {

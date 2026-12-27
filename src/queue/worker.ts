@@ -4,6 +4,8 @@ import { randomUUID } from "node:crypto";
 import { SendRejectedError } from "../adapters/types.js";
 import { type AppContext, withLogFields } from "../context.js";
 import { offboard, purgeExpired, sendClosedEmail, sweepOffboarding } from "../services/offboarding.js";
+import { sendAnnouncement, sendTestAnnouncement } from "../services/announcements.js";
+import { cancelUnfinished, queueUnfinishedSetups } from "../services/unfinished.js";
 import { sendBillingEndedNotice, sendCheckoutReminder, sendTrialEndingText, syncStripeCustomer } from "../services/billing.js";
 import { accountsDueForNoPostNudge, afterOptIn, dayThreeCheckIn, enableReviewNotifications, sendNoPostNudge } from "../services/onboarding.js";
 import { alertOnce } from "../services/alerting.js";
@@ -89,6 +91,9 @@ const handlers: { [T in JobType]: Handler<T> } = {
   "billing.sync_customer": (ctx, p) => syncStripeCustomer(ctx, p.accountId),
   "ops.digest": (ctx, p) => sendDigest(ctx, p.to, p.day),
   "billing.notice": (ctx, p) => sendBillingNotice(ctx, p.accountId, p.key),
+  "billing.cancel_unfinished": (ctx, p) => cancelUnfinished(ctx, p.accountId),
+  "announcement.send": (ctx, p, job) => sendAnnouncement(ctx, p.announcementId, p.accountId, job),
+  "announcement.test": (ctx, p) => sendTestAnnouncement(ctx, p.announcementId, p.to),
 };
 
 /** Recurring work, run every few minutes: Monday summaries, expired drafts, daily per-account checks, the daily purge. */
@@ -99,6 +104,7 @@ export async function schedulerTick(ctx: AppContext): Promise<void> {
     ["expire", () => expireOverdue(ctx)],
     ["purge", () => enqueue(ctx, "retention.purge", {}, { dedupeKey: `purge:${day}`, reviveFailed: false })],
     ["closings", () => enqueue(ctx, "retention.offboard_sweep", {}, { dedupeKey: `offboard_sweep:${day}`, reviveFailed: false })],
+    ["unfinished setups", () => queueUnfinishedSetups(ctx)],
     ["billing notices", () => queueBillingNotices(ctx)],
     ["summaries", () => queueDueSummaries(ctx)],
     ["daily checks", () => queueDailyAccountChecks(ctx, day)],
@@ -142,6 +148,7 @@ async function queueDailyAccountChecks(ctx: AppContext, day: string): Promise<vo
 export const ALERT_ON_FAILURE: ReadonlySet<JobType> = new Set<JobType>([
   "account.offboard",
   "billing.notice", // announces a charge: the law and the card networks expect it
+  "announcement.send", // a price or terms change someone has to hear about first
   "billing.ended_notice", // the one warning before a lapsed account's data is deleted
   "review.post_reply",
   "photo.process",

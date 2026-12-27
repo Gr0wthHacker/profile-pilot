@@ -34,6 +34,11 @@ envVarGroups:
       - { key: CALLS_MINUTES_MAX, value: "1500" } # past this, callers hear a short notice and the owner is told who called
       - { key: BILLING_GRACE_DAYS, value: "14" } # how long an account is kept after its subscription lapses
       - { key: CONSENT_RETENTION_YEARS, value: "5" }
+      - { key: UNFINISHED_SETUP, value: cancel } # someone who never finishes setup isn't charged. "charge" charges them at the end of the trial
+      # The refund rule as every page states it. {support} becomes SUPPORT_EMAIL. Changing it changes a promise: tell customers first (README)
+      - { key: REFUND_POLICY_TEXT, value: "If Profile Pilot isn't for you, write to {support} within 30 days of your first payment and we'll refund that payment in full, whether it was for a month or a year. Later payments aren't refunded, and cancelling doesn't refund anything by itself." }
+      - { key: SUPPORT_HOURS_TEXT, value: We answer within one business day. }
+      - { key: POSTMARK_NOTICES_STREAM, value: broadcasts } # the ID of the broadcast stream in Postmark
 
 services:
   - type: web
@@ -60,7 +65,6 @@ services:
       - { key: SUPPORT_EMAIL, sync: false }
       - { key: COMPANY_NAME, sync: false }
       - { key: COMPANY_POSTAL_ADDRESS, sync: false }
-      - { key: REFUND_POLICY_TEXT, sync: false }
       - { key: LEGAL_EFFECTIVE_DATE, sync: false }
       - { key: SIGNUP_INVITE_CODE, sync: false } # blank: open to everyone
       - { key: ALERT_WEBHOOK_URL, sync: false }
@@ -111,6 +115,7 @@ services:
       - { key: SUPPORT_EMAIL, fromService: { type: web, name: profile-pilot-web, envVarKey: SUPPORT_EMAIL } }
       - { key: COMPANY_NAME, fromService: { type: web, name: profile-pilot-web, envVarKey: COMPANY_NAME } }
       - { key: COMPANY_POSTAL_ADDRESS, fromService: { type: web, name: profile-pilot-web, envVarKey: COMPANY_POSTAL_ADDRESS } }
+      - { key: SIGNUP_INVITE_CODE, fromService: { type: web, name: profile-pilot-web, envVarKey: SIGNUP_INVITE_CODE } }
       - { key: ALERT_WEBHOOK_URL, fromService: { type: web, name: profile-pilot-web, envVarKey: ALERT_WEBHOOK_URL } }
       - { key: OPERATOR_EMAILS, fromService: { type: web, name: profile-pilot-web, envVarKey: OPERATOR_EMAILS } }
       - { key: GOOGLE_CLIENT_ID, fromService: { type: web, name: profile-pilot-web, envVarKey: GOOGLE_CLIENT_ID } }

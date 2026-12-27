@@ -8,7 +8,7 @@ Profile Pilot looks after a local business's Google Business Profile by text. Th
 - **If Google's notifications fail**, each profile is also read every 3 hours, so a review reaches the owner the same day. If Google refuses a profile for a whole day (no longer a manager, suspended), we are alerted at once and the owner is told once.
 - **Paging and edits.** Google's review list is paged, so a review is never missed behind recently edited ones, and a reviewer's edit keeps the owner's own wording if they sent one.
 - **Setup ends with a tone check.** After the owner texts YES, they get a welcome and one sample draft written in the voice of their last 10 replies on the profile (every draft uses the same live read of those replies). If a review is still unanswered, the sample is a real draft they can post with YES; if every review has a reply, the sample is for the newest one and nothing is posted.
-- **First two weeks.** Day 3: if reviews came in since setup, a text saying how many and how many replies went up; if not, a nudge to text a first job photo. Day 12 (two days before the trial ends, never at night): the trial-ending text with replies and photos posted so far and how to cancel. Someone who added a card but never finished setting up gets it by email, with how to finish or cancel.
+- **First two weeks.** Day 3: if reviews came in since setup, a text saying how many and how many replies went up; if not, a nudge to text a first job photo. Day 12 (two days before the trial ends, never at night): the trial-ending text with replies and photos posted so far and how to cancel. Someone who added a card but never finished setting up is told by email instead (see "Setup never finished").
 - **Auto-replies (optional).** A box on the consent screen, or `AUTO ON` / `AUTO OFF` by text: 4 and 5 star reviews with no written comment get a short thank-you straight away, and the owner is texted what was posted. Everything else still waits for `YES`.
 - **Job photos.** A photo texted to the line has its location and other hidden data removed, is checked against Google's limits, stored, added to the profile's gallery and posted as a local post with a short caption. The owner gets the caption and a link back. Words texted on their own just after a photo become its caption (the photo waits a minute for them). Neither the gallery photo nor the post is made twice, even if Google's response is lost: before trying again we look for the one the last attempt may have made. With several photos in one text (up to 10), the first gets the post and the rest go to the gallery. The model holds back a photo that shows a document, an ID or a person's details until the owner sends it again with POST ANYWAY, and addresses and phone numbers never go in a caption. If Google turns the post down later, the owner is told.
 - **Owner tools by text.** `LINK` sends the owner's Google review link and a text to forward, `closed Friday` changes special hours after a YES, and a daily check tells them when something on the profile changed or Google stopped showing it. See "Owner tools" below.
@@ -20,6 +20,8 @@ Profile Pilot looks after a local business's Google Business Profile by text. Th
 - **Sign-up by emailed link.** The sign-up form always answers "check your email", whether or not the mobile number already has an account, and does the same work either way (the email goes from a job). A new number gets a link to confirm the email typed; that link is the way into setup. A number whose sign-up was never confirmed is replaced by the new one. Any other existing account gets a one-time sign-in link at the email already on file, never the one typed. Rate limits: 5 sign-ups an hour per network, 3 a day per number, 3 emails a day per account. With mock email, `/dev/outbox` shows what was sent.
 - **Stripe trial and billing** (14 days, then $24 a month or $240 a year; Checkout and the customer portal). One trial per mobile, email, Google account and profile; someone who has had theirs is told the card is charged today. An abandoned checkout gets one reminder email.
 - **A subscription that lapses** (Stripe gave up on the card, or the trial ended with none) puts work on hold and keeps the account for `BILLING_GRACE_DAYS` (14): one notice at once, one 3 days before the end, and a Restart button on the history page (charged that day, no second trial). Then the account closes. Cancelling on purpose, in Stripe's portal or on our site, still closes it straight away. Either way a closing is confirmed by email.
+- **Setup never finished.** Nobody is charged for it: the trial is cancelled before the charge, and they can come back for it later. See "Setup never finished" below.
+- **Refunds.** The first payment, monthly or yearly, is refunded in full if the owner asks within 30 days (`REFUND_POLICY_TEXT`). A text like "refund" or "I want my money back" gets one answer, alerts us, and is never read as a review reply. A person gives the refund, in Stripe (RUNBOOK.md).
 - **Quiet hours.** Between 9 p.m. and 8 a.m. the owner's time only missed calls, keyword answers and replies to an owner who texted in the last hour go out. Everything else waits for the morning (`AT_NIGHT` in `src/services/messaging.ts` lists every kind).
 - **Billing holds.** A card dispute (`charge.dispute.created`) stops all drafting and posting for the account, as if it were unpaid, and alerts us; the owner isn't texted (the cardholder may not be them), but the history page and any text they send explain the hold. When every dispute on the account closes as `won` or `warning_closed`, work resumes. A `lost` (or `prevented`) dispute keeps the hold until a person clears it or closes the account in the operator console (see "Running it day to day"). A subscription with Stripe's `pause_collection` set is held the same way: the owner gets one text when it pauses and one when it resumes, and reviews that came in meanwhile are picked up on resume.
 - **A public site**: home (with a phone demo you can answer), how it works, missed calls, pricing, questions, a guide to replying to Google reviews, and sign-up. See "Public site" below.
@@ -121,7 +123,7 @@ One person can run this in about ten minutes a day. Set `OPERATOR_EMAILS` to you
 | Close the account | They asked, or you decided to. Can't be undone |
 | Retry a failed job | From the failed jobs page, once the cause is fixed. It says when a retry would do nothing |
 
-Every action asks for a reason and is written to `operator_audit` with who, when and how it ended. So is every customer page opened and every search. Nothing in the console can text someone who opted out, and there is no way to write a text to an owner. Refunds, dispute evidence and pausing a subscription are done in Stripe.
+Every action asks for a reason and is written to `operator_audit` with who, when and how it ended. So is every customer page opened and every search. Nothing in the console can text someone who opted out, and there is no way to write a text to an owner. The one thing you can write is an email about a price or terms change (see "Telling customers about a change"). Refunds, dispute evidence and pausing a subscription are done in Stripe.
 
 [RUNBOOK.md](RUNBOOK.md) has an entry for every alert the app sends.
 
@@ -134,6 +136,7 @@ npm run ops -- status
 npm run ops -- customer "rivera plumbing"
 npm run ops -- failed-jobs
 npm run ops -- retry <job id> "why"
+npm run ops -- notices
 ```
 
 In the production image, use `node dist/scripts/ops.js status`.
@@ -147,11 +150,34 @@ One scheduler step (`src/services/billing-notices.ts`) emails what a charge has 
 | Email | When |
 | --- | --- |
 | Your free trial has started | right after checkout: plan, price, first charge date, how to cancel. Someone with no trial left gets "your subscription has started" with what was charged |
-| Your free trial ends | 7 days before the first charge (not for trials under 8 days). The day-12 text, and the email to anyone who hasn't finished setup, still go |
+| Your free trial ends | 7 days before the first charge (not for trials under 8 days). The day-12 text still goes |
+| Finish setting up, or we'll cancel | in place of the one above for anyone who hasn't finished, and again 2 days before |
 | Your yearly plan renews | 35 and 10 days before each renewal |
 | Your yearly reminder | plans paid monthly, once, within 35 days before each 12-month mark |
 
 The cancel link works signed out: it asks for the email or mobile number and the emailed link opens the cancel page.
+
+## Setup never finished
+
+`UNFINISHED_SETUP=cancel` (the default): someone who adds a card and never answers YES or texts START isn't charged. "Finished" is the account turning active, nothing less. The code is `src/services/unfinished.ts`.
+
+- **What they are told.** When the trial starts, 7 days and 2 days before it ends: finish by a date, or we cancel and you aren't charged. The date is the last whole day before we cancel, in their time zone. Then one email that it is cancelled and how to start again.
+- **When.** From 6 hours before the charge. Stripe is asked first how the subscription stands, so an extended trial is left alone, and while Stripe doesn't answer nothing is decided and they can still finish. A YES that arrives first wins.
+- **Then** the account closes like any other: subscription, Google access and stored data go. Their free trial isn't used up, because they got nothing from it. It is used up if they (same mobile, email, Google account or profile) had one before.
+- **If it doesn't work.** It is tried every few minutes. 3 hours before the charge we are alerted. Stripe takes the money about an hour after a trial ends, so a late cancel usually still stops it. If the money went, the subscription is cancelled all the same, the owner is told it is being refunded, and we are alerted to refund it.
+- **Plans started without a trial** (a returning customer) were charged at checkout. If setup is never finished, they are cancelled before the next payment.
+
+`UNFINISHED_SETUP=charge` charges them when the trial ends, after the same warnings with the amount in them. The terms, the pricing answers and the emails follow the setting.
+
+## Telling customers about a change
+
+The terms promise an email at least 30 days before a price or terms change. In the console it is **Notices**: write a subject and a message, choose who (everyone with a running plan, or one plan), and give the day it starts. Read it, send yourself a test, then type `SEND` and the number of customers.
+
+- One email each, whether or not they take texts. A crash or an outage half way carries on where it stopped and never sends anyone two: before trying again, the app asks Postmark whether the first one went.
+- The page shows who got it, when and at which address, and lists the ones it didn't reach (bounced, or unsubscribed from notices). Call or write to those before the change starts. When an address works again, or someone new has joined, the same page offers to send it to just them.
+- It goes through a broadcast stream (`POSTMARK_NOTICES_STREAM`), because Postmark wants one-to-many mail apart from receipts and sign-in links. Postmark adds an unsubscribe link to it. Using that link stops only these notices.
+- From a terminal: `npm run ops -- notice` (see its usage). The worker does the sending.
+- To change a price: send the notice, make the new price in Stripe, and move existing subscriptions to it on the day. Change the price in the code and `LEGAL_EFFECTIVE_DATE` the same day.
 
 ## Texting consent
 
@@ -182,14 +208,14 @@ In order. Details for each account are in the next section.
 6. Create the Google Cloud project, the consent screen (published, not testing) and the OAuth client. Check that an outside Google account can finish sign-in with the `business.manage` scope before going further.
 7. In the same project, create the Pub/Sub topic and the push subscription. The app won't start with `GOOGLE_MODE=live` without them, even before Google approves API access.
 8. Create the Telnyx account, get it to the Verified level, buy the texting number and set up the messaging profile.
-9. Create the Postmark server, verify the sending domain (DKIM, Return-Path, DMARC) and add its webhook (below).
+9. Create the Postmark server, verify the sending domain (DKIM, Return-Path, DMARC), and add its webhook to the transactional and the broadcast stream (below). Send yourself a test notice from `/ops` once the site is up.
 10. Create the storage bucket, a key for that bucket only, and a rule that deletes files after 35 days.
 11. Create the Anthropic API key, with automatic top-up and a monthly spending limit. Run `npm run eval:drafts -- --live` and read every draft.
 12. In Stripe's test mode, create the $24 monthly and $240 yearly prices, turn on the customer portal, add the webhook, and set failed payments to cancel after the last retry.
 13. Set up the host with `render.yaml` and deploy, with Stripe still in test mode so nobody can be charged. Check that no value is empty on the worker, save the three generated keys in a password manager, read the "client address check" log line, and practice a database restore. Google and the carriers both look at the live site.
 14. Send the Google Basic API Access request, once.
 15. Register the 10DLC brand (needs the EIN) and the Mixed campaign, with a screenshot of the sign-up form with the box unticked. Put the number on the campaign when it's approved.
-16. Get a lawyer's read of the terms and privacy pages, the texting box and the billing emails (`src/services/billing-notices.ts`). Decide the refund policy (`REFUND_POLICY_TEXT`) and whether someone who never finishes setup is charged. Set `COMPANY_NAME`, `COMPANY_POSTAL_ADDRESS`, `SUPPORT_EMAIL` and `LEGAL_EFFECTIVE_DATE`.
+16. Get a lawyer's read of the terms and privacy pages, the texting box and the billing emails (`src/services/billing-notices.ts`). Confirm the two money rules as they are set now, or change them: a refund of the first payment within 30 days (`REFUND_POLICY_TEXT`), and no charge for someone who never finishes setup (`UNFINISHED_SETUP=cancel`). Set `COMPANY_NAME`, `COMPANY_POSTAL_ADDRESS`, `SUPPORT_EMAIL`, `SUPPORT_HOURS_TEXT` and `LEGAL_EFFECTIVE_DATE`.
 17. Add the alert webhook, `OPERATOR_EMAILS` and an outside monitor on `/readyz` and `/workerz`. Sign in at `/ops` and read `RUNBOOK.md` once.
 18. Take out business insurance, and write the one-page plan for a leak or break-in.
 19. Once Google approves: enable the APIs, including the v4 My Business API, and run the live test script on your own profile. Never post or ask for a test review: use real ones, or CATCHUP on older ones.
@@ -208,7 +234,7 @@ None of these exist yet. Each one unlocks one `*_MODE=live`.
    - A Pub/Sub topic. Grant `mybusiness-api-pubsub@system.gserviceaccount.com` the Publisher role on it. → `GOOGLE_PUBSUB_TOPIC`
    - A push subscription to `{PUBLIC_BASE_URL}/webhooks/google-pubsub` with authentication on, using a service account you create. → `GOOGLE_PUBSUB_SERVICE_ACCOUNT`, and the audience you set → `GOOGLE_PUBSUB_AUDIENCE`
 2. **Telnyx**: an account, 10DLC brand and a campaign (Mixed use case, with the opt-in flow from "Texting consent" above), a number on that campaign, a messaging profile set up as in "Telnyx messaging profile" above. → `TELNYX_API_KEY`, `TELNYX_PUBLIC_KEY`, `TELNYX_MESSAGING_PROFILE_ID`, `TELNYX_FROM_NUMBERS`
-3. **Postmark**: a server and a verified sending domain. → `POSTMARK_SERVER_TOKEN`, `EMAIL_FROM`. On the server's outbound stream add a webhook to `https://postmark:PASSWORD@your-host/webhooks/postmark` for Bounce, Spam complaint and Subscription change. → `POSTMARK_WEBHOOK_SECRET` is the PASSWORD
+3. **Postmark**: a server and a verified sending domain. → `POSTMARK_SERVER_TOKEN`, `EMAIL_FROM`. On the server's outbound stream add a webhook to `https://postmark:PASSWORD@your-host/webhooks/postmark` for Bounce, Spam complaint and Subscription change, and the same webhook for Bounce on the broadcast stream (its ID goes in `POSTMARK_NOTICES_STREAM`; Postmark makes one called `broadcasts`). → `POSTMARK_WEBHOOK_SECRET` is the PASSWORD
 4. **Object storage**: an S3-compatible bucket (Cloudflare R2 works) and a key that can read and write it. Photos are shared with Google through short-lived signed links. → `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`
 5. **Anthropic**: an API key. → `ANTHROPIC_API_KEY`. The code defaults to `LLM_MODEL=claude-haiku-5-5`, which fits the spec's per-customer budget.
 6. **Stripe**: a product with a $24 monthly price and a $240 yearly price, the customer portal turned on, and a webhook to `{PUBLIC_BASE_URL}/webhooks/stripe` sending `checkout.session.completed`, `checkout.session.expired`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `customer.subscription.trial_will_end`, `customer.subscription.paused`, `customer.subscription.resumed`, `invoice.payment_failed`, `invoice.payment_action_required`, `charge.dispute.created`, `charge.dispute.closed`. Create the webhook on API version `2026-11-18.endive`, the one the SDK is pinned to. In the portal, allow updating the card, cancelling at the end of the period and (optional) switching plans; leave changing the email off, because owners do that on our account page. Turn on Stripe's emails for receipts and failed payments. Leave its "upcoming renewal" and trial reminder emails off: the app sends its own (see "Billing emails" above). Under Settings > Billing > Invoice template, set the default footer to `Google Business Profile is free from Google. This invoice is for Profile Pilot's own service.` (Checkout shows the same sentence by the pay button, but invoices take theirs from this setting.) Checkout asks for a billing address. For sales tax, set up Stripe Tax and your registrations first, mark both prices as tax exclusive, then set `BILLING_AUTOMATIC_TAX=true`; the pages and emails then say tax is added. At startup the app compares each price with what our pages say and alerts on a mismatch. Under failed payments, set Stripe to cancel the subscription (or mark it unpaid) after its last retry: the app keeps a past-due account working until Stripe says otherwise. → `STRIPE_SECRET_KEY`, `STRIPE_PRICE_PILOT_MONTHLY`, `STRIPE_PRICE_PILOT_ANNUAL` (optional; without it only monthly is offered), `STRIPE_WEBHOOK_SECRET`
@@ -267,7 +293,7 @@ Accounts it needs on top of the Pilot list: a Telnyx Call Control application (`
 
 ## Environment variables
 
-See `.env.example` for the full list with comments. Defaults: `APPROVAL_WINDOW_HOURS=48`, `BILLING_GRACE_DAYS=14`, `CONSENT_RETENTION_YEARS=5`, `API_CONTENT_RETENTION_DAYS=30`, `SUMMARY_LOCAL_HOUR=8`, `TRIAL_DAYS=14`.
+See `.env.example` for the full list with comments. Defaults: `APPROVAL_WINDOW_HOURS=48`, `BILLING_GRACE_DAYS=14`, `CONSENT_RETENTION_YEARS=5`, `API_CONTENT_RETENTION_DAYS=30`, `SUMMARY_LOCAL_HOUR=8`, `TRIAL_DAYS=14`, `UNFINISHED_SETUP=cancel`.
 
 ## To check once live access is granted
 

@@ -47,6 +47,9 @@ export type JobPayloads = {
   "billing.ended_notice": { accountId: string; endedAt: string; paymentFailed: boolean; reminder: boolean };
   "billing.sync_customer": { accountId: string };
   "billing.notice": { accountId: string; key: string };
+  "billing.cancel_unfinished": { accountId: string };
+  "announcement.send": { accountId: string; announcementId: string };
+  "announcement.test": { announcementId: string; to: string };
   "message.receipt": { receipt: DeliveryReceipt };
   "account.texts_failing": { accountId: string; reason: TextFailure };
   "link.send": { accountId: string };

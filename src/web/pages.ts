@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { cancelsUnfinished } from "../services/unfinished.js";
 import { type AppContext, inTx } from "../context.js";
 import { randomToken, safeEqual } from "../lib/crypto.js";
 import { formatUsPhone, normalizeUsMobile } from "../lib/phone.js";
@@ -185,7 +186,7 @@ ${error ? html`<p class="error" role="alert" id="login_error">${error}</p>` : ""
       page(
         "Check your email",
         html`<h1>Check your email</h1><div class="card"><p>If that's on a Profile Pilot account, we've emailed a sign-in link to the address on it. It works once, for one hour.</p>
-<p class="muted">Nothing after a few minutes? Check your spam folder, or <a href="${next ? `/login?next=${next}` : "/login"}">try again</a>. If you can't get into that email any more, write to ${ctx.config.SUPPORT_EMAIL}.</p></div>`,
+<p class="muted">Nothing after a few minutes? Check your spam folder, or <a href="${next ? `/login?next=${next}` : "/login"}">try again</a>. If you can't get into that email any more, write to ${ctx.config.SUPPORT_EMAIL}. ${ctx.config.SUPPORT_HOURS_TEXT}</p></div>`,
       ),
     );
   });
@@ -206,6 +207,7 @@ ${error ? html`<p class="error" role="alert" id="login_error">${error}</p>` : ""
     const today = trial
       ? `${days} days free. You won't be charged today, and you can cancel any time by texting CANCEL.`
       : "You've already had your free trial, so your card is charged today. You can cancel any time by texting CANCEL.";
+    const finish = !cancelsUnfinished(ctx) ? "" : trial ? "If you don't finish setting up, we cancel your trial before it ends and you pay nothing." : a.status === "pending" ? "If you don't finish setting up, we cancel before your next payment." : "";
     const plans = ctx.config.CALLS_TIER_ENABLED ? (["pilot", "calls"] as const) : (["pilot"] as const);
     const what = {
       pilot: "Review replies you approve by text, photo posts, and a Monday report.",
@@ -213,7 +215,7 @@ ${error ? html`<p class="error" role="alert" id="login_error">${error}</p>` : ""
     };
     return page(
       title,
-      html`<h1>${title}</h1><div class="card"><p>${today}</p>
+      html`<h1>${title}</h1><div class="card"><p>${today}${finish ? ` ${finish}` : ""}</p>
 ${cancelled ? html`<p class="error" role="alert">Checkout was cancelled and nothing was charged. You can try again.</p>` : ""}
 ${plans.map((p) => {
   const name = p === "calls" ? "Pilot + Calls" : "Pilot";
@@ -221,7 +223,7 @@ ${plans.map((p) => {
   return html`<h2>${name}, ${priceLabel("month", p)}${annualOffered(ctx, p) ? ` or ${priceLabel("year", p)} (two months free)` : ""}</h2><p>${what[p]}</p>
 <a class="btn" href="/onboarding/billing?plan=${p}">${label("month")}</a>
 ${annualOffered(ctx, p) ? html`<p><a class="btn btn-quiet" href="/onboarding/billing?plan=${p}&interval=year">${label("year")}</a></p>` : ""}`;
-})}</div>`,
+})}<p class="muted">${ctx.config.REFUND_POLICY_TEXT}</p></div>`,
     );
   }
 
@@ -241,7 +243,7 @@ ${annualOffered(ctx, p) ? html`<p><a class="btn btn-quiet" href="/onboarding/bil
         "Finishing up",
         html`<h1>Finishing up</h1><div class="card"><p role="status">${tries < 20 ? "Your card went through. This page moves on by itself in a few seconds." : "This is taking longer than it should. You don't need to pay again."}</p>
 <a class="btn btn-quiet" href="${next}">Check now</a>
-${tries < 20 ? "" : html`<p class="muted">If this doesn't change in a few minutes, write to ${ctx.config.SUPPORT_EMAIL}.</p>`}</div>`,
+${tries < 20 ? "" : html`<p class="muted">If this doesn't change in a few minutes, write to ${ctx.config.SUPPORT_EMAIL}. ${ctx.config.SUPPORT_HOURS_TEXT}</p>`}</div>`,
       ),
     );
   }
@@ -249,7 +251,7 @@ ${tries < 20 ? "" : html`<p class="muted">If this doesn't change in a few minute
   const closingPage = () =>
     page(
       "Your account is closing",
-      html`<h1>Your account is closing</h1><div class="card"><p>We're ending your subscription, removing our access to your Google profile and deleting your data, and we'll email you when it's done, usually within a day.</p><p class="muted">Changed your mind? You can sign up again once it's closed. Questions: ${ctx.config.SUPPORT_EMAIL}</p></div>`,
+      html`<h1>Your account is closing</h1><div class="card"><p>We're ending your subscription, removing our access to your Google profile and deleting your data, and we'll email you when it's done, usually within a day.</p><p class="muted">Changed your mind? You can sign up again once it's closed. Questions: ${ctx.config.SUPPORT_EMAIL}. ${ctx.config.SUPPORT_HOURS_TEXT}</p></div>`,
     );
 
   const TEXTING_ERRORS: Record<string, string> = {
@@ -334,7 +336,7 @@ ${wrongNumber}</div>${leave(a)}`,
     if (!a) return reply.redirect("/");
     // One subscription per account: once checkout has completed, card changes go through the billing portal.
     if (!needsCheckout(a) || a.status === "cancelled") return reply.redirect("/onboarding");
-    if (a.disputed_at) return send(reply, errorPage(`A card payment on this account is disputed, so a new subscription can't start yet and nothing was charged. Please write to ${ctx.config.SUPPORT_EMAIL}.`), 409);
+    if (a.disputed_at) return send(reply, errorPage(`A card payment on this account is disputed, so a new subscription can't start yet and nothing was charged. Please write to ${ctx.config.SUPPORT_EMAIL}. ${ctx.config.SUPPORT_HOURS_TEXT}`), 409);
     const q = fields(req.query);
     const interval = q.interval === "year" ? "year" : "month";
     let url;
@@ -611,7 +613,7 @@ ${error ? html`<p class="error" role="alert">${error}</p>` : ""}
     }
     if (a.disputed_at) {
       out.push(
-        html`<div class="banner" role="status"><strong>A card payment on this account is disputed.</strong> Review replies and posts are on hold while it's looked into. Questions: <a href="mailto:${ctx.config.SUPPORT_EMAIL}">${ctx.config.SUPPORT_EMAIL}</a></div>`,
+        html`<div class="banner" role="status"><strong>A card payment on this account is disputed.</strong> Review replies and posts are on hold while it's looked into. Questions: <a href="mailto:${ctx.config.SUPPORT_EMAIL}">${ctx.config.SUPPORT_EMAIL}</a>. ${ctx.config.SUPPORT_HOURS_TEXT}</div>`,
       );
     } else if (a.billing_paused_at) {
       out.push(
@@ -620,7 +622,7 @@ ${error ? html`<p class="error" role="alert">${error}</p>` : ""}
     }
     if (a.operator_hold_at) {
       out.push(
-        html`<div class="banner" role="status"><strong>Your account is on hold.</strong> Review replies and posts are paused for now. Questions: <a href="mailto:${ctx.config.SUPPORT_EMAIL}">${ctx.config.SUPPORT_EMAIL}</a></div>`,
+        html`<div class="banner" role="status"><strong>Your account is on hold.</strong> Review replies and posts are paused for now. Questions: <a href="mailto:${ctx.config.SUPPORT_EMAIL}">${ctx.config.SUPPORT_EMAIL}</a>. ${ctx.config.SUPPORT_HOURS_TEXT}</div>`,
       );
     }
     if (a.payment_action_url && a.billing_status === "past_due") {
@@ -700,6 +702,7 @@ ${photos.rows.length ? html`<h2>Photos posted</h2><div class="card"><ul class="l
         "Cancel Profile Pilot",
         html`<h1>Cancel Profile Pilot?</h1><div class="card">
 <p>We'll stop texting you, cancel your subscription, remove our access to your Google profile, and delete the photos and review text we stored. Replies and photos already on Google stay there.</p>
+${a.billing_status === "none" || a.billing_status === "trialing" ? "" : html`<p>${ctx.config.REFUND_POLICY_TEXT}</p>`}
 <p>This happens straight away and can't be undone. If you want a copy of your data first, <a href="/account">download it</a>.</p>
 <p class="muted">We keep your name, mobile number, email and the record of what you agreed to for ${ctx.config.CONSENT_RETENTION_YEARS} years, as proof that we had your permission to text you. Then we delete those too.</p>
 <form method="post" action="/account/cancel"><input type="hidden" name="csrf" value="${csrfFor(a)}"><button class="btn danger btn-quiet" type="submit">Yes, cancel my account</button></form>

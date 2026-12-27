@@ -1,4 +1,5 @@
 import { PLAN_PRICE, PLAN_YEARLY_PRICE } from "../services/billing.js";
+import { NOTICE_DAYS } from "../services/announcements.js";
 import { smsConsentText } from "../services/onboarding.js";
 import type { SiteFacts } from "./site/content.js";
 import { type Html, html } from "./views.js";
@@ -21,7 +22,7 @@ const mail = (f: SiteFacts): Html => html`<a href="mailto:${f.supportEmail}">${f
 function contact(f: SiteFacts): Html {
   const who = [f.companyName, f.companyAddress].filter(Boolean).join(", ");
   return html`<h2>Contact</h2>
-<p>${who ? `${who}. ` : ""}Email ${mail(f)}.</p>`;
+<p>${who ? `${who}. ` : ""}Email ${mail(f)}. ${f.supportHours}</p>`;
 }
 
 export function termsPage(f: SiteFacts): Html {
@@ -36,11 +37,11 @@ ${f.calls ? html`<p>On Pilot + Calls, calls you forward to your Profile Pilot nu
 <p>We post a review reply only after you approve it by text, unless you turn on auto-replies. With auto-replies on, 4 and 5 star reviews that have no written comment get a short thank-you without waiting for you. You can turn them off by texting AUTO OFF. A photo you text us is posted to your profile as you asked. Your hours change only after we read the change back and you answer YES. After each post, reply or change we text you to confirm it.</p>
 <p>Drafts and captions are written by an AI model and can be wrong. Read each draft before you answer YES. What goes on your profile is posted in your business's name, and you're responsible for it. Send only photos you have the right to use.</p>
 <h2>Free trial</h2>
-<p>The first ${f.trialDays} days are free. A card is needed to start, and each person and business gets one trial. We email you when the trial starts${f.trialDays >= 8 ? " and again 7 days before it ends" : ""}, with the date and amount of the first charge. If you don't cancel before the trial ends, your card is charged that day, even if you haven't finished setting up.</p>
+<p>The first ${f.trialDays} days are free. A card is needed to start, and each person and business gets one trial. We email you when the trial starts${f.trialDays >= 8 ? " and again 7 days before it ends" : ""}, with the date and amount of the first charge. If you don't cancel before the trial ends, your card is charged that day${f.unfinishedCancelled ? ". If you haven't finished setting up by then, we don't charge you: we cancel the trial shortly before it ends and close the account. If you come back later, you can still have your free trial" : ", even if you haven't finished setting up"}.</p>
 <h2>Price and renewal</h2>
 <p>Pilot is ${price("pilot", f.pilotYearly)}${f.calls ? `, and Pilot + Calls is ${price("calls", f.callsYearly)}` : ""}.${f.salesTax ? " Sales tax is added where it applies." : ""} <strong>Your plan renews automatically at the end of each ${yearly ? "month or year" : "month"}, and your card is charged again, until you cancel.</strong> ${yearly ? "On a yearly plan we email you 35 days and 10 days before each renewal. On a monthly plan we email you a reminder once a year." : "We email you a reminder once a year."}</p>
 <p>If a payment fails, your card is tried again over the following days and we text you if you've turned texts on. If the subscription ends because it couldn't be paid, the work stops and you have ${f.billingGraceDays} days to restart it. After that we close your account.</p>
-<h2>Cancelling and refunds</h2>
+<h2 id="refunds">Cancelling and refunds</h2>
 <p>You can cancel any time. Text STOP or CANCEL, and the account closes ${f.stopGraceDays} days later, or just before your next charge if that's sooner. Or <a href="/account/cancel">cancel on the web</a>, which closes it right away. Closing your account ends the subscription, so you aren't charged again.</p>
 <p>${f.refundPolicy}</p>
 <h2>Text messages</h2>
@@ -48,7 +49,7 @@ ${f.calls ? html`<p>On Pilot + Calls, calls you forward to your Profile Pilot nu
 <h2>When you leave</h2>
 <p>When your account closes we remove our access to your Google profile and delete stored profile data within 7 business days, as Google's policy requires. Replies and photos already on Google stay there. You can <a href="/account">download a copy of your data</a> first.</p>
 <h2>Changes to these terms</h2>
-<p>If we change these terms or your price in a way that affects you, we'll email you before the change takes effect, and the date at the top of this page will change. If you don't agree, you can cancel before then.</p>
+<p>If we change these terms or your price in a way that affects you, we'll email you at least ${NOTICE_DAYS} days before the change takes effect, and the date at the top of this page will change. If you don't agree, you can cancel before then.</p>
 ${contact(f)}`;
 }
 

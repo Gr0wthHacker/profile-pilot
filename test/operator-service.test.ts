@@ -98,7 +98,7 @@ describe("where each customer stands", () => {
     expect(o.trialsEnding.map((x) => x.id)).toEqual([trial.id]);
     expect(o.newCustomers30d).toBe(3);
     expect(o.lostCustomers30d).toBe(1);
-    expect(o.trials90d).toEqual({ ended: 3, paid: 2 });
+    expect(o.trials90d).toEqual({ ended: 3, paid: 2, unfinished: 0 });
     expect(o.textsToday).toEqual({ sent: 1, failed: 1 });
     expect(o.queue).toEqual({ due: 1, later: 1, oldestDueSeconds: 90 });
     expect(o.failedJobs7d).toEqual([{ type: "retention.purge", n: 1 }]);

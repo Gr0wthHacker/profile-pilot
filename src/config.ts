@@ -7,6 +7,10 @@ import { z } from "zod";
  */
 const mode = z.enum(["mock", "live"]);
 
+/** The refund rule we promise: the first payment only, on request, within 30 days. Nothing in the code refunds by itself (RUNBOOK.md says how). */
+export const DEFAULT_REFUND_POLICY =
+  "If Profile Pilot isn't for you, write to {support} within 30 days of your first payment and we'll refund that payment in full, whether it was for a month or a year. Later payments aren't refunded, and cancelling doesn't refund anything by itself.";
+
 const schema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().default(3000),
@@ -52,6 +56,7 @@ const schema = z.object({
   POSTMARK_SERVER_TOKEN: z.string().optional(),
   POSTMARK_WEBHOOK_SECRET: z.string().optional(), // the password in the bounce webhook's URL
   EMAIL_FROM: z.string().default("Profile Pilot <pilot@example.com>"),
+  POSTMARK_NOTICES_STREAM: z.string().default("broadcasts"), // the broadcast stream for notices to every customer; Postmark wants those apart from everyday mail
 
   // Object storage (any S3-compatible store: S3, R2, B2...)
   S3_BUCKET: z.string().optional(),
@@ -79,7 +84,9 @@ const schema = z.object({
   // The company, on emails that need an address and on the terms and privacy pages
   COMPANY_NAME: z.string().optional(), // legal name, e.g. Profile Pilot LLC
   COMPANY_POSTAL_ADDRESS: z.string().optional(), // one line; a PO box is fine
-  REFUND_POLICY_TEXT: z.string().optional(), // replaces the refund sentence on the terms page and the pricing answers
+  REFUND_POLICY_TEXT: z.string().default(DEFAULT_REFUND_POLICY), // on the terms page, the pricing answers, checkout and the cancel page. {support} becomes SUPPORT_EMAIL
+  UNFINISHED_SETUP: z.enum(["cancel", "charge"]).default("cancel"), // someone who never finishes setup: cancel before the card is charged, or charge as agreed
+  SUPPORT_HOURS_TEXT: z.string().default("We answer within one business day."), // one sentence, shown beside the support address
   SIGNUP_INVITE_CODE: z.string().optional(), // set: only people with this code can sign up. Blank: sign-up is open to everyone
   LEGAL_EFFECTIVE_DATE: z
     .string()
@@ -162,6 +169,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     fromNumbers: list(parsed.TELNYX_FROM_NUMBERS),
     oldTokenKeys: list(parsed.TOKEN_ENCRYPTION_KEYS_OLD),
     oldSessionSecrets: list(parsed.SESSION_SECRETS_OLD),
+    REFUND_POLICY_TEXT: parsed.REFUND_POLICY_TEXT.replaceAll("{support}", parsed.SUPPORT_EMAIL),
     operatorEmails: [...new Set(list(parsed.OPERATOR_EMAILS).map((s) => s.toLowerCase()))],
   };
   validateLive(config);

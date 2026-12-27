@@ -20,7 +20,7 @@ export function buildAdapters(c: Config): Adapters {
     google: m.google === "live" ? new LiveGoogle(c.GOOGLE_CLIENT_ID!, c.GOOGLE_CLIENT_SECRET!, c.GOOGLE_PUBSUB_TOPIC!) : new MockGoogle(),
     pubsub: m.google === "live" ? new LivePubSubVerifier(c.GOOGLE_PUBSUB_AUDIENCE!, c.GOOGLE_PUBSUB_SERVICE_ACCOUNT!) : new MockPubSubVerifier(c.PUBSUB_MOCK_TOKEN),
     sms: m.sms === "live" ? new TelnyxSms(c.TELNYX_API_KEY!, c.TELNYX_PUBLIC_KEY!, c.TELNYX_MESSAGING_PROFILE_ID, undefined, undefined, c.TELNYX_MEDIA_HOSTS.split(",").map((h) => h.trim()).filter(Boolean)) : new MockSms(),
-    email: m.email === "live" ? new PostmarkEmail(c.POSTMARK_SERVER_TOKEN!, c.EMAIL_FROM) : new MockEmail(),
+    email: m.email === "live" ? new PostmarkEmail(c.POSTMARK_SERVER_TOKEN!, c.EMAIL_FROM, undefined, c.POSTMARK_NOTICES_STREAM) : new MockEmail(),
     storage:
       m.storage === "live"
         ? new S3Storage(c.S3_BUCKET!, { region: c.S3_REGION, endpoint: c.S3_ENDPOINT, accessKeyId: c.S3_ACCESS_KEY_ID!, secretAccessKey: c.S3_SECRET_ACCESS_KEY! })
