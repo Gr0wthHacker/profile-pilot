@@ -24,14 +24,22 @@ export type SiteFacts = {
   billingGraceDays: number;
   /** Years that consent records outlive the account. */
   consentYears: number;
+  /** Encrypted copies of the database are kept this long. Unset while none are made. */
+  copyDays?: number;
   /** Stripe Tax is on, so prices are before sales tax. */
   salesTax: boolean;
   /** What happens to money already paid when someone leaves, in one or two sentences. */
   refundPolicy: string;
+  /** Someone who never finishes setup has their trial cancelled instead of being charged. */
+  unfinishedCancelled: boolean;
+  /** "We answer within one business day." Shown beside the support address. */
+  supportHours: string;
   /** "December 26, 2026": when the terms and privacy pages took effect. */
   legalDate: string;
   /** Sign-up asks for an invite code (the beta, or a pause in new sign-ups). */
   inviteOnly?: boolean;
+  /** This visitor came with a personal invite: the form carries its token, and trialDays is what it promises. */
+  invited?: { token: string; name?: string };
   companyName?: string;
   companyAddress?: string;
 };
@@ -212,7 +220,7 @@ export const TRADES: Trade[] = [
 export const T = {
   review: (stars: number, who: string, text: string, draft: string) =>
     `New ${stars}-star review from ${who}: "${text}"\n\nDraft reply: "${draft}"\n\nReply YES to post it, SKIP to skip, or text your own reply.`,
-  posted: (who: string) => `Posted your reply to ${who}'s review on Google.`,
+  posted: (who: string) => `Posted your reply to ${who}'s review on Google. It usually shows within 10 minutes.`,
   skipped: "OK, skipped. That review won't get a reply from us.",
   readBack: (who: string, t: string) => `I'll post this as your reply to ${who}: "${t}"\n\nReply YES to post it, NO to keep the original draft, or text a different reply.`,
   notThat: (draft: string) => `OK, I won't post that. Reply YES to post this draft instead: "${draft}"\n\nOr reply SKIP to skip the review, or text a different reply.`,
@@ -300,10 +308,11 @@ export function faqs(f: SiteFacts): FaqGroup[] {
         },
         {
           id: "q-else",
+          home: true,
           q: "Do you change anything else on my profile?",
           a: [
             "Only your hours, and only when you ask. Text \"closed Dec 25\" and we read it back. Nothing changes until you answer YES. Before a holiday we may ask if you're closed.",
-            "We don't touch your services, phone number or address. We do look at your profile once a day, and text you if someone else has changed it or Google has taken it down.",
+            "We don't touch your services, phone number or address. We do look at your profile once a day. If the name, phone number, website, category or hours have changed, or Google has taken the profile down, we text you what's different. We never change it back ourselves.",
           ],
         },
         {
@@ -315,6 +324,11 @@ export function faqs(f: SiteFacts): FaqGroup[] {
           id: "q-many",
           q: "I have more than one location. Can you run them all?",
           a: ["Not yet. Each account runs one business profile, and needs its own Google sign-in and mobile number."],
+        },
+        {
+          id: "q-new-phone",
+          q: "What if I get a new phone number?",
+          a: ["Sign in on the website, with a link we email you or with Google, and move your account to the new number. It takes over once you reply YES from the new phone. This works even if the old phone is lost."],
         },
       ],
     },
@@ -347,6 +361,11 @@ export function faqs(f: SiteFacts): FaqGroup[] {
           a: ["It waits for you, like every written review. The AI is told to stay calm, not argue, not admit fault, and ask the customer to get in touch. You can post the draft, write your own, or skip it."],
         },
         {
+          id: "q-language",
+          q: "What if a review is in Spanish?",
+          a: ["You get the review in English, a reply written in Spanish, and what that reply says in English. YES posts the Spanish one. It works the same way for other languages."],
+        },
+        {
           id: "q-ignore",
           q: "What if I'm on a job and don't answer?",
           home: true,
@@ -360,7 +379,7 @@ export function faqs(f: SiteFacts): FaqGroup[] {
         {
           id: "q-reject",
           q: "Can Google reject a reply?",
-          a: ["It can, and Google may take up to 30 days to decide. We keep checking, and if yours is rejected we text you and ask for new wording."],
+          a: ["It can, and Google may take up to 30 days to decide. Most replies show within about 10 minutes. We keep checking, and if yours is rejected we text you and ask for new wording."],
         },
         {
           id: "q-old",
@@ -369,6 +388,7 @@ export function faqs(f: SiteFacts): FaqGroup[] {
         },
         {
           id: "q-ask",
+          home: true,
           q: "Do you ask my customers for reviews?",
           a: ["No. We never text, email or call your customers. We only ever text you.", "If you'd like to ask them yourself, text LINK. You get your Google review link, a message to forward and a QR code to print."],
         },
@@ -383,7 +403,7 @@ export function faqs(f: SiteFacts): FaqGroup[] {
           q: "What happens when I text a photo?",
           a: [
             "It goes into your profile's photos and up as a post with a Call button, with a short caption written from the picture and whatever you said about it. You get the caption back by text, and a link to the post when Google gives us one.",
-            "The photo goes up without waiting for a YES, because sending it is the yes. So only text pictures you're happy to have in public. If a caption isn't right, you can change the post in Google.",
+            "The photo goes up without waiting for a YES, because sending it is the yes. So only text pictures you're happy to have in public. If a caption isn't right, you can change the post in Google. If Google turns a post down, we text you.",
           ],
         },
         {
@@ -449,7 +469,7 @@ export function faqs(f: SiteFacts): FaqGroup[] {
         {
           id: "q-card",
           q: "Why do you need a card for a free trial?",
-          a: [`It lets the service carry on without a gap if you like it, and it helps stop fake sign-ups. You aren't charged for the first ${f.trialDays} days. The trial starts when you add the card, so finish setting up soon after. We email you a week before it ends and text you two days before, with the date and the price.`],
+          a: [`It lets the service carry on without a gap if you like it, and it helps stop fake sign-ups. You aren't charged for the first ${f.trialDays} days. The trial starts when you add the card, so finish setting up soon after.${f.unfinishedCancelled ? " If you never finish, we cancel the trial and don't charge you." : ""} We email you a week before it ends and text you two days before, with the date and the price.`],
         },
         {
           id: "q-cancel",
@@ -458,16 +478,21 @@ export function faqs(f: SiteFacts): FaqGroup[] {
           a: [
             `Text CANCEL or STOP, or use the cancel button on the website. By text, we stop texting and posting at once. The account closes ${f.stopGraceDays} days later, or just before your next charge if that's sooner. Text START before then to keep it.`,
             "On the website it closes right away.",
-            f.refundPolicy,
             "Replies and photos already on Google stay there. They're yours.",
           ],
+        },
+        {
+          id: "q-refund",
+          q: "Can I get my money back?",
+          home: true,
+          a: [f.refundPolicy],
         },
         {
           id: "q-data",
           q: "What happens to my data?",
           a: [
             `We delete our copy of each review after ${f.retentionDays} days. When you leave, we remove our access to your Google profile and delete your stored photos, review text and drafts. Your Google sign-in is stored encrypted, and we don't sell your data.`,
-            "After you leave we keep your name, contact details and the record of your permissions, plus a scrambled record that you've had a trial.",
+            `After you leave we keep your name, contact details and the record of your permissions for ${f.consentYears} years, plus a scrambled record that you've had a trial. Then we delete those too. While you're with us you can download everything we have on your account page.`,
           ],
         },
         {

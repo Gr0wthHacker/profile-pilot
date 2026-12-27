@@ -176,7 +176,7 @@ describe("forwarding codes", () => {
 describe("Calls plan and billing", () => {
   const on = { CALLS_TIER_ENABLED: "true", CALLS_TEST_FROM_NUMBER: "+15555550999" };
 
-  it("offers the $39 plan only while the flag is on", async () => {
+  it("offers the $59 plan only while the flag is on", async () => {
     const { buildServer } = await import("../src/web/server.js");
     const { allowedPlan } = await import("../src/services/billing.js");
     const off = await createTestEnv();
@@ -242,6 +242,6 @@ describe("Calls plan and billing", () => {
     await t2.ctx.db.query(`UPDATE accounts SET plan = 'calls' WHERE id = $1`, [b.id]);
     await sendTrialEndingText(t2.ctx, b.id, null);
     await drain(t2.ctx);
-    expect(lastText(t2)).toContain("then it's $39 a month");
+    expect(lastText(t2)).toContain("then it's $59 a month");
   });
 });

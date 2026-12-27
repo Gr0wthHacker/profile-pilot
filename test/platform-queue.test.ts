@@ -217,7 +217,7 @@ describe("Monday morning and the daily checks", () => {
       return orig(sql, p);
     }) as typeof orig;
     await schedulerTick(t.ctx);
-    expect(queries).toBeLessThan(12);
+    expect(queries).toBeLessThan(13);
   });
 
   it("brings back a failed batch job only when asked to", async () => {

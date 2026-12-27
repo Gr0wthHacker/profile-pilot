@@ -14,7 +14,7 @@ async function newReview(t: TestEnv, accountId: string, reviewer = "Sam Carter")
 }
 
 const dispute = (type: "dispute_opened" | "dispute_closed", id: string, status: string, eventId: string) =>
-  ({ type, disputeId: id, chargeId: "ch_1", status, reason: "fraudulent", amount: 2400, currency: "usd", eventId }) as const;
+  ({ type, disputeId: id, chargeId: "ch_1", status, reason: "fraudulent", amount: 3900, currency: "usd", eventId }) as const;
 
 describe("card disputes", () => {
   it("a dispute holds all work and alerts us without texting the owner; winning it picks the work back up", async () => {
@@ -132,7 +132,7 @@ describe("Stripe adapter: dispute and pause events", () => {
   };
 
   it("reads charge.dispute.created and charge.dispute.closed", () => {
-    const base = { object: "dispute", amount: 2400, currency: "usd", charge: "ch_9", payment_intent: "pi_9", reason: "fraudulent", metadata: {} };
+    const base = { object: "dispute", amount: 3900, currency: "usd", charge: "ch_9", payment_intent: "pi_9", reason: "fraudulent", metadata: {} };
     const opened = signed({ id: "evt_1", object: "event", type: "charge.dispute.created", created: 1_800_000_000, data: { object: { id: "dp_9", status: "needs_response", ...base } } });
     expect(adapter.parseWebhook(opened.payload, opened.header)).toMatchObject({
       type: "dispute_opened",
@@ -140,7 +140,7 @@ describe("Stripe adapter: dispute and pause events", () => {
       chargeId: "ch_9",
       status: "needs_response",
       reason: "fraudulent",
-      amount: 2400,
+      amount: 3900,
       currency: "usd",
       eventId: "evt_1",
     });

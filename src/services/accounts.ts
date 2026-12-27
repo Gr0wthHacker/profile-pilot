@@ -3,6 +3,7 @@ import type { AppContext } from "../context.js";
 import type { Db } from "../db/db.js";
 import { normalizeUsPhone, pickTextingLine } from "../lib/phone.js";
 import { stripContactsAndLinks } from "../lib/text.js";
+import { rememberTokenOwner } from "./google-retry.js";
 
 export type Account = {
   id: string;
@@ -64,6 +65,20 @@ export type Account = {
   link_mentioned_at: Date | null;
   operator_hold_at: Date | null;
   first_paid_at: Date | null;
+  /** We cancelled because setup was never finished. */
+  setup_cancelled_at: Date | null;
+  /** The charge that was cancelled for, or one whose date passed while setup was unfinished. */
+  setup_charge_at: Date | null;
+  /** What Stripe took before we got to cancel. A person refunds it. */
+  setup_charged_cents: number | null;
+  /** Unfinished in a database copy that was restored: they may have finished since. */
+  setup_unsure_at: Date | null;
+  /** Free days promised by a personal invite. Null: TRIAL_DAYS. */
+  trial_days: number | null;
+  /** When they last connected Google or picked a profile, for telling who is stuck in setup. */
+  setup_moved_at: Date | null;
+  /** The business had its free trial before, and this is what was decided about the one now running (services/repeat-trial.ts). */
+  repeat_trial: "paid" | "took_over" | "allowed" | null;
 };
 
 export class ValidationError extends Error {}
@@ -145,6 +160,17 @@ export function isValidTimeZone(tz: string): boolean {
   }
 }
 
+const US_ZONE =
+  /^(?:US\/.+|America\/(?:New_York|Detroit|Indiana\/.+|Indianapolis|Fort_Wayne|Kentucky\/.+|Louisville|Chicago|Menominee|North_Dakota\/.+|Denver|Boise|Shiprock|Phoenix|Los_Angeles|Anchorage|Juneau|Sitka|Metlakatla|Yakutat|Nome|Adak|Atka|Puerto_Rico|Virgin|St_Thomas)|Pacific\/(?:Honolulu|Johnston|Guam|Saipan|Pago_Pago|Samoa|Midway))$/;
+
+/**
+ * The time zone a browser gave at sign-up, if it can be a US trade's. A browser that hides it says UTC, and someone signing up
+ * on holiday gives another country's: either would have us text them in the middle of the night at home.
+ */
+export function isUsTimeZone(tz: string): boolean {
+  return US_ZONE.test(tz) && isValidTimeZone(tz);
+}
+
 /** A sign-up with no card and nothing connected: it holds its mobile number for nobody. */
 export function unfinishedSignup(a: Pick<Account, "status" | "billing_status" | "google_refresh_token_enc">): boolean {
   return a.status === "pending" && a.billing_status === "none" && a.google_refresh_token_enc === null;
@@ -215,7 +241,9 @@ export function waitingOnGoogle(a: Account): boolean {
 export async function googleAccessToken(ctx: AppContext, account: Account): Promise<string> {
   const now = ctx.clock.now();
   if (account.google_access_token_enc && account.google_token_expires_at && account.google_token_expires_at.getTime() > now.getTime() + 60_000) {
-    return ctx.cipher.decrypt(account.google_access_token_enc, `${account.id}:access`);
+    const token = ctx.cipher.decrypt(account.google_access_token_enc, `${account.id}:access`);
+    rememberTokenOwner(token, account.id);
+    return token;
   }
   if (!account.google_refresh_token_enc) throw new GoogleDisconnectedError();
   let tokens;
@@ -233,6 +261,7 @@ export async function googleAccessToken(ctx: AppContext, account: Account): Prom
        google_refresh_token_enc = COALESCE($4, google_refresh_token_enc) WHERE id = $1`,
     [account.id, ctx.cipher.encrypt(tokens.accessToken, `${account.id}:access`), tokens.expiresAt, tokens.refreshToken ? ctx.cipher.encrypt(tokens.refreshToken, `${account.id}:refresh`) : null],
   );
+  rememberTokenOwner(tokens.accessToken, account.id);
   return tokens.accessToken;
 }
 
@@ -261,11 +290,13 @@ export async function markGoogleDisconnected(ctx: AppContext, account: Account):
     if (!r.rowCount || account.status !== "active" || account.sms_opted_out_at) return;
     await sendToOwner(ctx, account, {
       kind: "google_disconnected",
-      body: `Profile Pilot lost access to your Google profile, so new reviews and photos are on hold. Reconnect here: ${ctx.config.PUBLIC_BASE_URL}/onboarding`,
+      body: googleLostText(ctx.config.PUBLIC_BASE_URL),
       db: t,
     });
   });
 }
+
+export const googleLostText = (base: string): string => `Profile Pilot lost access to your Google profile, so new reviews and photos are on hold. Reconnect here: ${base}/onboarding`;
 
 export async function recordConsent(ctx: AppContext, accountId: string, kind: string, granted: boolean, textShown: string, source?: string, db: Db = ctx.db, phone?: string): Promise<void> {
   // The number is stored with the record: consent is for that number, and the account's can change.

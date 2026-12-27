@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import Stripe from "stripe";
-import type { BillingAdapter, BillingEvent, BillingInterval, Plan } from "./types.js";
+import type { BillingAdapter, BillingEvent, BillingInterval, Plan, SubscriptionNow } from "./types.js";
 import { WebhookAuthError } from "./types.js";
 
 /** Shown beside the pay button. The same sentence goes in the invoice footer, which is a Stripe dashboard setting (see README). */
@@ -18,7 +18,7 @@ export class StripeBilling implements BillingAdapter {
   ) {
     // The version this file was written against. Upgrading the SDK makes this line fail to compile, on purpose:
     // read Stripe's changelog first. The default 80 second timeout is far too long for someone waiting on a page.
-    this.stripe = new Stripe(secretKey, { apiVersion: "2026-11-18.endive", timeout: 20_000, maxNetworkRetries: 2 });
+    this.stripe = new Stripe(secretKey, { apiVersion: "2026-12-16.endive", timeout: 20_000, maxNetworkRetries: 2 });
   }
 
   async createCheckout(input: { accountId: string; email: string; customerId?: string; plan: Plan; interval: BillingInterval; successUrl: string; cancelUrl: string; trialDays: number }) {
@@ -69,12 +69,44 @@ export class StripeBilling implements BillingAdapter {
     }
   }
 
+  async subscriptionNow(subscriptionId: string): Promise<SubscriptionNow | null> {
+    let s: Stripe.Subscription;
+    try {
+      s = await this.stripe.subscriptions.retrieve(subscriptionId, { expand: ["latest_invoice"] });
+    } catch (e) {
+      if ((e as { code?: string }).code === "resource_missing") return null;
+      throw e;
+    }
+    const inv = s.latest_invoice && typeof s.latest_invoice !== "string" ? s.latest_invoice : null;
+    return {
+      status: s.status,
+      trialEnd: s.trial_end ? new Date(s.trial_end * 1000) : null,
+      lastPayment: inv && inv.amount_paid > 0 ? { cents: inv.amount_paid, at: new Date((inv.status_transitions?.paid_at ?? inv.created) * 1000) } : null,
+    };
+  }
+
   async extendTrial(subscriptionId: string, trialEnd: Date) {
     // Setting trial_end on a paying subscription would put it back in a trial, so look first.
     const s = await this.stripe.subscriptions.retrieve(subscriptionId);
     if (s.status !== "trialing") throw new Error(`the subscription is ${s.status} in Stripe, not in its trial`);
     const at = Math.floor(trialEnd.getTime() / 1000);
     await this.stripe.subscriptions.update(subscriptionId, { trial_end: at, proration_behavior: "none" }, { idempotencyKey: `extend_trial:${subscriptionId}:${at}` });
+  }
+
+  async endTrialNow(subscriptionId: string): Promise<"paid" | "declined"> {
+    // On a subscription that isn't in its trial this would start a new period and charge again, so look first.
+    const s = await this.stripe.subscriptions.retrieve(subscriptionId);
+    if (s.status === "active") return "paid";
+    if (s.status !== "trialing") throw new Error(`the subscription is ${s.status} in Stripe, not in its trial`);
+    try {
+      // error_if_incomplete: if the card is refused, or the bank wants a confirmation, Stripe answers 402 and leaves the trial as it was.
+      // The key covers a double click. It changes every minute, because Stripe repeats its first answer to a key and a declined card can be replaced.
+      await this.stripe.subscriptions.update(subscriptionId, { trial_end: "now", proration_behavior: "none", payment_behavior: "error_if_incomplete" }, { idempotencyKey: `end_trial:${subscriptionId}:${Math.floor(Date.now() / 60_000)}` });
+      return "paid";
+    } catch (e) {
+      if ((e as { statusCode?: number }).statusCode === 402) return "declined";
+      throw e;
+    }
   }
 
   async customerForCharge(chargeId: string): Promise<string | null> {
@@ -113,6 +145,13 @@ export class StripeBilling implements BillingAdapter {
       }
     }
     return problems;
+  }
+
+  async *allSubscriptions(): AsyncIterable<BillingEvent> {
+    for await (const s of this.stripe.subscriptions.list({ status: "all", limit: 100 })) {
+      if (s.status === "canceled") yield { type: "subscription_deleted", accountId: s.metadata?.account_id, customerId: id(s.customer), subscriptionId: s.id, reason: s.cancellation_details?.reason ?? undefined };
+      else yield this.subscriptionState(s);
+    }
   }
 
   parseWebhook(rawBody: string, signature: string | undefined): BillingEvent {
@@ -171,7 +210,8 @@ export class StripeBilling implements BillingAdapter {
         return this.subscriptionState(event.data.object);
       case "customer.subscription.deleted": {
         const s = event.data.object;
-        return { type: "subscription_deleted", accountId: s.metadata?.account_id, customerId: id(s.customer), subscriptionId: s.id, reason: s.cancellation_details?.reason ?? undefined };
+        const why = s.cancellation_details;
+        return { type: "subscription_deleted", accountId: s.metadata?.account_id, customerId: id(s.customer), subscriptionId: s.id, reason: why?.reason ?? undefined, ...(why?.feedback ? { feedback: why.feedback } : {}), ...(why?.comment ? { comment: why.comment } : {}) };
       }
       case "customer.subscription.trial_will_end": {
         const s = event.data.object;

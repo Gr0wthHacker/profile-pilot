@@ -2,12 +2,14 @@ import type { InboundSms } from "../adapters/types.js";
 import { type AppContext, inTx } from "../context.js";
 import { normalizeUsPhone } from "../lib/phone.js";
 import { mentionsHours } from "../lib/hours-parse.js";
-import { catchUpWord, isLooseYes, isNo, isSkip, isStopPhrase, isTapback, isYes, mentionsOptOut } from "../lib/replies.js";
+import { catchUpWord, isLooseYes, isNo, isRefundRequest, isSkip, isStopPhrase, isTapback, isYes, mentionsOptOut, noticeAnswer } from "../lib/replies.js";
 import { DAY, localParts, shortDate } from "../lib/time.js";
 import { catchUpTrialReminder } from "./billing.js";
+import { alertOnce } from "./alerting.js";
 import { completeMobileChange, declineMobileChange, pendingMobileChange } from "./details.js";
 import { type Account, findByMobile, isServiceable, recordConsent } from "./accounts.js";
-import { logInbound, newestTextIfNotAQuestion, OPT_OUT_CHECK, sendHeldQuestion, sendToOwner } from "./messaging.js";
+import { logInbound, newestTextIfNotAQuestion, newestTextIsProfileNotice, OPT_OUT_CHECK, sendHeldQuestion, sendToOwner } from "./messaging.js";
+import { noteFeedback, takeFeedback } from "./feedback.js";
 import { hitRateLimit } from "./ratelimit.js";
 import { offboardScheduled, requestCancellation, scheduleCancellation, scheduleLapsedClosing, undoScheduledCancellation } from "./offboarding.js";
 import { AUTO_REPLY_TEXT, handleOptIn, OPT_IN_TEXT, sendOptInPrompt } from "./onboarding.js";
@@ -22,13 +24,13 @@ import { handleLinkText } from "./review-link.js";
  * by their own mobile number; texts from anyone else are dropped without a reply,
  * because we only ever text our own customers.
  */
-const STOP_WORDS = new Set(["STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT", "REVOKE", "OPTOUT"]);
-const HELP_WORDS = new Set(["HELP", "INFO"]);
+export const STOP_WORDS = new Set(["STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT", "REVOKE", "OPTOUT"]);
+export const HELP_WORDS = new Set(["HELP", "INFO"]);
 /**
  * Exactly the words that lift Telnyx's own block after a STOP. Taking any other word (YES, RESUME) as "keep my
  * account" would leave it open with every text to the owner refused by the carrier.
  */
-const RESUBSCRIBE_WORDS = new Set(["START", "UNSTOP"]);
+export const RESUBSCRIBE_WORDS = new Set(["START", "UNSTOP"]);
 
 export type InboundOutcome =
   | "ignored_unknown_sender"
@@ -45,6 +47,8 @@ export type InboundOutcome =
   | "decision"
   | "link"
   | "hours"
+  | "refund"
+  | "feedback"
   | "other";
 
 export async function handleInboundSms(ctx: AppContext, sms: InboundSms): Promise<InboundOutcome> {
@@ -101,7 +105,7 @@ function keywordOf(text: string): string {
   return text.toUpperCase().replace(/[^A-Z]/g, "");
 }
 
-function helpText(ctx: AppContext): string {
+export function helpText(ctx: { config: Pick<AppContext["config"], "PUBLIC_BASE_URL" | "SUPPORT_EMAIL"> }): string {
   return `Profile Pilot posts your Google review replies and job photos. Reply YES to approve a draft, SKIP to skip it. Text a photo to post it, "closed Dec 25" to change hours, or LINK for your review link. Account: ${ctx.config.PUBLIC_BASE_URL}/history. Help: ${ctx.config.SUPPORT_EMAIL}. Reply STOP to cancel.`;
 }
 
@@ -122,6 +126,8 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
   // Before they've opted in there is nothing else a "stop sending" could be about, so any mention counts.
   const optOut = isStopPhrase(text) || (!account.sms_opt_in_at && mentionsOptOut(text));
   if (STOP_WORDS.has(keyword) || (!sms.media.length && optOut)) {
+    // "Stop texting me so late" can be what they think of the service as well. It is still a STOP.
+    await noteFeedback(ctx, account, text);
     if (!account.sms_opted_out_at) await handleStop(ctx, account, messageId);
     // Already opted out: a STOP that half-failed earlier, or a second STOP after offboarding failed. Make sure it's scheduled.
     else await ensureStopScheduled(ctx, account);
@@ -134,7 +140,16 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
   }
   if (account.sms_opted_out_at) {
     if (RESUBSCRIBE_WORDS.has(keyword) && (await handleStart(ctx, account, messageId))) return "start";
+    // They left and want their money back: no text may go out, but someone here still has to answer.
+    if (!sms.media.length && isRefundRequest(text)) await handleRefundRequest(ctx, account, messageId);
     return "ignored_opted_out";
+  }
+
+  // Before anything that could take it for a caption or their reply to a review.
+  if (!sms.media.length && isRefundRequest(text)) {
+    await noteFeedback(ctx, account, text);
+    await handleRefundRequest(ctx, account, messageId);
+    return "refund";
   }
 
   // Opted in and never opted out, as far as we know: the carrier is blocking our texts and our email said START
@@ -168,6 +183,16 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
     return "other";
   }
 
+  // Their answer to "How is Profile Pilot working for you?". Before drafts, hours and captions, so praise is never read back as a reply to a customer.
+  let mayBeAnswer = false;
+  if (!sms.media.length && mentionsOptOut(text)) await noteFeedback(ctx, account, text);
+  else if (!sms.media.length) {
+    const said = await takeFeedback(ctx, account, text, messageId);
+    if (said === "taken") return "feedback";
+    if (said === "photo" || said === "decision") return said;
+    mayBeAnswer = said === "unsure";
+  }
+
   // "Stop sending" inside a longer text: with a draft waiting it is most likely their own reply, which is read
   // back before anything is posted (and says how to cancel). Otherwise ask, rather than close the account on a guess.
   if (!sms.media.length && mentionsOptOut(text) && !(isServiceable(account) && (await hasAwaitingDraft(ctx, account.id)))) {
@@ -178,7 +203,9 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
   }
 
   if (!isServiceable(account)) {
-    if (await mayAutoReply(ctx, account)) {
+    // A photo we can't post isn't kept, so whoever sends one is told each time (within reason), not only on the day's first text.
+    const photo = sms.media.length > 0;
+    if ((await mayAutoReply(ctx, account)) || (photo && !(await hitRateLimit(ctx, `photo_on_hold:${account.id}`, 3, DAY)))) {
       const base = ctx.config.PUBLIC_BASE_URL;
       const body = account.google_disconnected_at
         ? `Profile Pilot lost access to your Google profile. Reconnect here: ${base}/onboarding`
@@ -189,7 +216,7 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
             : account.operator_hold_at
               ? `Your Profile Pilot account is on hold right now. Questions: ${ctx.config.SUPPORT_EMAIL}`
               : `Your Profile Pilot account isn't active right now. Check billing at ${base}/history.`;
-      await sendToOwner(ctx, account, { kind: "info", body });
+      await sendToOwner(ctx, account, { kind: "info", body: photo ? `${body}\n\nThe photo you just sent wasn't posted. Send it again once that's sorted.` : body });
     }
     return "not_active";
   }
@@ -214,7 +241,16 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
     await sendToOwner(ctx, account, { kind: "info", body: "To stop these texts, reply STOP. That cancels your account too." });
     return "other";
   }
-  const unsure = after === "news" ? isLooseYes(text) : after !== null;
+  const unsure = mayBeAnswer || (after === "news" ? isLooseYes(text) : after !== null);
+  // "That was me" answers the notice that the profile changed. With a draft waiting it would be read back as their reply to a customer.
+  const whose = noticeAnswer(text);
+  if (whose && (await newestTextIsProfileNotice(ctx, account.id))) {
+    await sendToOwner(ctx, account, {
+      kind: "info",
+      body: whose === "mine" ? "Good, then there's nothing to do." : "Then open your profile in the Google Maps app, put it back under Edit profile, and check who has access to it. I can't change it back for you.",
+    });
+    return "other";
+  }
   // Owner tools come before captions and drafts: LINK or "closed Friday" is never a caption or a review reply.
   if (await handleLinkText(ctx, account, text)) return "link";
   const hours = await handleHoursText(ctx, account, text, messageId, unsure);
@@ -236,6 +272,28 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
     });
   }
   return "other";
+}
+
+/**
+ * "I want my money back": a person decides and refunds in Stripe (RUNBOOK.md). The owner hears how it goes on, in one
+ * text, and whatever was waiting on them still is.
+ */
+async function handleRefundRequest(ctx: AppContext, account: Account, messageId: string | null): Promise<void> {
+  if (messageId) await ctx.db.query(`UPDATE messages SET kind = 'refund_request' WHERE id = $1`, [messageId]);
+  const c = ctx.config;
+  const unpaid = account.billing_status === "none" || (account.billing_status === "trialing" && account.first_paid_at === null);
+  if (!account.sms_opted_out_at && !(await hitRateLimit(ctx, `refund_ask:${account.id}`, 3, DAY))) {
+    await sendToOwner(ctx, account, {
+      kind: "info",
+      body: unpaid
+        ? `Profile Pilot: you haven't been charged, so there's nothing to refund. To leave before you are, reply CANCEL. Charged anyway? Write to ${c.SUPPORT_EMAIL}`
+        : `Profile Pilot: we got your refund request and will email you. Our refund rule: ${c.PUBLIC_BASE_URL}/terms#refunds To end your plan too, reply CANCEL.`,
+    });
+  }
+  await alertOnce(ctx, `refund_ask:${account.id}`, DAY, {
+    title: "an owner asked for a refund by text",
+    detail: { accountId: account.id, plan: account.plan, billing: account.billing_status, every: account.billing_interval, firstCharge: (account.trial_ends_at ?? account.subscription_started_at)?.toISOString() ?? "unknown" },
+  });
 }
 
 /** START from a phone the carrier had blocked: say texts work again, and ask again about a draft whose text never arrived. */
@@ -276,6 +334,22 @@ async function mayAutoReply(ctx: AppContext, account: Account): Promise<boolean>
 /** Closing starts this long before a charge is due, so a retry or two still beats it. */
 const CLOSE_BEFORE_CHARGE_MS = 2 * 3600_000;
 
+/** How long after a trial's end or a renewal Stripe collects the payment. */
+const CHARGE_AFTER_MS = 3600_000;
+
+/** When the current period of a running plan began, if its payment comes later. Stripe tells us only when it ends. */
+function periodStart(a: Account): Date | null {
+  if (a.billing_status !== "active" || !a.current_period_ends_at) return null;
+  const end = a.current_period_ends_at;
+  const d = new Date(end);
+  d.setUTCDate(1);
+  d.setUTCMonth(d.getUTCMonth() - (a.billing_interval === "year" ? 12 : 1));
+  const lastDay = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+  d.setUTCDate(Math.min(end.getUTCDate(), lastDay));
+  // The first period of a plan without a trial was paid at checkout.
+  return a.subscription_started_at && d.getTime() - a.subscription_started_at.getTime() < CHARGE_AFTER_MS ? null : d;
+}
+
 /**
  * STOP (or CANCEL) means leaving. Texts stop at once and nothing more is posted; one
  * confirmation goes out; the account is closed (Google access revoked, data deleted)
@@ -292,6 +366,8 @@ function stopDeadline(ctx: AppContext, account: Account): Date {
   for (const charge of [trial, renewal]) {
     if (charge && charge.getTime() - CLOSE_BEFORE_CHARGE_MS < at.getTime()) at = new Date(Math.max(now.getTime(), charge.getTime() - CLOSE_BEFORE_CHARGE_MS));
   }
+  // A period that has just begun isn't paid for yet: Stripe takes the money about an hour in, and cancelling before that stops it.
+  if ([account.trial_ends_at, periodStart(account)].some((d) => d && d <= now && now.getTime() - d.getTime() < CHARGE_AFTER_MS)) at = now;
   // Already closing sooner, because the subscription lapsed: that date stands.
   if (account.offboard_at && account.offboard_at < at) at = new Date(Math.max(now.getTime(), account.offboard_at.getTime()));
   return at;

@@ -3,12 +3,10 @@ import type { AppContext } from "../../context.js";
 import { longDate } from "../../lib/time.js";
 import { annualOffered } from "../../services/billing.js";
 import { privacyPage, termsPage } from "../legal.js";
+import { inviteCode } from "../session.js";
 import { assetUrl, compressHtml, encodingFor, siteAssets } from "./assets.js";
 import type { SiteFacts } from "./content.js";
 import { callsPage, guidePage, howPage, plainPage, pricingPage, questionsPage, sitemap } from "./pages.js";
-
-/** What the code does when someone leaves: it ends the subscription in Stripe and refunds nothing. REFUND_POLICY_TEXT replaces this. */
-const defaultRefundPolicy = (support: string) => `When you cancel, nothing is refunded automatically for the month or year you've already paid for. If you think you're owed a refund, write to ${support}.`;
 
 /** What the public pages may promise, taken from the running configuration so they can't drift from it. */
 export function siteFacts(ctx: AppContext): SiteFacts {
@@ -29,8 +27,11 @@ export function siteFacts(ctx: AppContext): SiteFacts {
     baseUrl: c.PUBLIC_BASE_URL.replace(/\/+$/, ""),
     billingGraceDays: c.BILLING_GRACE_DAYS,
     consentYears: c.CONSENT_RETENTION_YEARS,
+    copyDays: c.BACKUP_PUBLIC_KEY ? c.BACKUP_KEEP_DAYS : undefined,
     salesTax: c.BILLING_AUTOMATIC_TAX,
-    refundPolicy: c.REFUND_POLICY_TEXT ?? defaultRefundPolicy(c.SUPPORT_EMAIL),
+    refundPolicy: c.REFUND_POLICY_TEXT,
+    unfinishedCancelled: c.UNFINISHED_SETUP === "cancel",
+    supportHours: c.SUPPORT_HOURS_TEXT,
     legalDate: longDate({ year: Number(y), month: Number(m), day: Number(d) }),
     inviteOnly: Boolean(c.SIGNUP_INVITE_CODE),
     companyName: c.COMPANY_NAME,
@@ -61,7 +62,11 @@ export function registerSite(app: FastifyInstance, ctx: AppContext): void {
   for (const [path, render] of Object.entries(pages)) {
     // Nothing on these pages depends on the visitor, so each is built once.
     let built: string | undefined;
-    app.get(path, async (req, reply) => sendSite(req, reply, (built ??= render()), "public, max-age=300"));
+    app.get(path, async (req, reply) => {
+      // An invite link can point at any page. The page is the same for everyone, the cookie it sets isn't.
+      const invited = (req.query as { invite?: unknown }).invite !== undefined && inviteCode(ctx, req, reply) !== undefined;
+      return sendSite(req, reply, (built ??= render()), invited ? "private, no-store" : "public, max-age=300");
+    });
   }
 
   app.get("/site/:file", async (req, reply) => {
@@ -79,7 +84,7 @@ export function registerSite(app: FastifyInstance, ctx: AppContext): void {
 
   app.get("/favicon.ico", async (_req, reply) => reply.redirect(assetUrl("apple-touch-icon.png")));
   app.get("/robots.txt", async (_req, reply) =>
-    reply.type("text/plain; charset=utf-8").send(["User-agent: *", ...["/onboarding", "/history", "/account", "/billing", "/calls", "/auth", "/login", "/resume", "/webhooks", "/dev"].map((p) => `Disallow: ${p}`), `Sitemap: ${f.baseUrl}/sitemap.xml`, ""].join("\n")),
+    reply.type("text/plain; charset=utf-8").send(["User-agent: *", ...["/onboarding", "/history", "/account", "/billing", "/calls", "/auth", "/login", "/resume", "/leaving", "/webhooks", "/dev"].map((p) => `Disallow: ${p}`), `Sitemap: ${f.baseUrl}/sitemap.xml`, ""].join("\n")),
   );
   app.get("/sitemap.xml", async (_req, reply) => reply.type("application/xml; charset=utf-8").send(sitemap(f)));
 }

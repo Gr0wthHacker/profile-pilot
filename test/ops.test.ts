@@ -186,7 +186,7 @@ describe("billing events", () => {
     t.clock.advance(DAY); // day 12: two days before the trial ends
     await drain(t.ctx);
     const t12 = textsTo(t).filter((m) => m.startsWith("Your Profile Pilot trial ends"));
-    expect(t12).toEqual(["Your Profile Pilot trial ends on Dec 5, then it's $24 a month. Text a job photo any time and I'll post it. To cancel, reply CANCEL."]);
+    expect(t12).toEqual(["Your Profile Pilot trial ends on Dec 5, then it's $39 a month. Text a job photo any time and I'll post it. To cancel, reply CANCEL."]);
   });
 });
 

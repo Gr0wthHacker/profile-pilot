@@ -4,6 +4,7 @@
  * talks to these interfaces, so switching a service to real credentials is a config change.
  */
 
+import type { Readable } from "node:stream";
 import type { TranscriptionAdapter, VoiceAdapter, VoicemailInput, VoicemailSummary } from "../calls/types.js";
 
 // ---------- Google Business Profile ----------
@@ -169,9 +170,14 @@ export class WebhookAuthError extends Error {}
 
 // ---------- Email ----------
 
+/** `notice`: one of the same email to every customer. It goes apart from everyday mail, and `ref` finds it again. */
+export type OutboundEmail = { to: string; subject: string; text: string; notice?: { ref: string } };
+
 export interface EmailAdapter {
   /** Throws SendRejectedError when the address is dead or has been suppressed. */
-  send(input: { to: string; subject: string; text: string }): Promise<{ providerId?: string }>;
+  send(input: OutboundEmail): Promise<{ providerId?: string }>;
+  /** Whether a notice with this `ref` was accepted before. Asked only when an earlier try was cut off and we can't tell. */
+  noticeWasSent(ref: string): Promise<boolean>;
 }
 
 // ---------- Object storage ----------
@@ -260,7 +266,7 @@ export type BillingEvent = (
       endsAt?: Date | null;
     }
   /** `reason` is Stripe's: cancellation_requested, payment_failed, payment_disputed... */
-  | { type: "subscription_deleted"; accountId?: string; customerId: string; subscriptionId: string; reason?: string }
+  | { type: "subscription_deleted"; accountId?: string; customerId: string; subscriptionId: string; reason?: string; /** What they answered when Stripe's portal asked why. */ feedback?: string; comment?: string }
   | { type: "trial_will_end"; accountId?: string; customerId: string; trialEnd: Date | null }
   | { type: "payment_failed"; customerId: string; subscriptionId?: string }
   /** The bank wants the owner to confirm the payment (3D Secure). `url` is Stripe's hosted page for it. */
@@ -278,18 +284,24 @@ export type BillingEvent = (
   created?: Date;
 };
 
-/** Pilot is $24 a month; Pilot + Calls is $39 (only offered while CALLS_TIER_ENABLED=true). */
+/** Pilot is $39 a month; Pilot + Calls is $59 (only offered while CALLS_TIER_ENABLED=true). */
 export type Plan = "pilot" | "calls";
 
-/** Monthly or yearly. Yearly is ten times monthly: Pilot $240, Pilot + Calls $390. */
+/** Monthly or yearly. Yearly is ten times monthly: Pilot $390, Pilot + Calls $590. */
 export type BillingInterval = "month" | "year";
+
+export type SubscriptionNow = { status: string; trialEnd: Date | null; lastPayment: { cents: number; at: Date } | null };
 
 export interface BillingAdapter {
   createCheckout(input: { accountId: string; email: string; customerId?: string; plan: Plan; interval: BillingInterval; successUrl: string; cancelUrl: string; trialDays: number }): Promise<{ url: string }>;
   createPortal(input: { customerId: string; returnUrl: string }): Promise<{ url: string }>;
   cancelSubscription(subscriptionId: string): Promise<void>;
+  /** The subscription as Stripe has it this minute, and the last money it took (a free trial's $0 invoice isn't money). Null if Stripe has no such subscription. */
+  subscriptionNow(subscriptionId: string): Promise<SubscriptionNow | null>;
   /** Move the end of a running trial. Fails if the subscription isn't in its trial any more. */
   extendTrial(subscriptionId: string, trialEnd: Date): Promise<void>;
+  /** End a running trial and charge the card on file now. "declined": the bank refused, so nothing changed. Does nothing to a subscription that is already paid for. */
+  endTrialNow(subscriptionId: string): Promise<"paid" | "declined">;
   /** The Stripe customer a charge belongs to (a dispute event only names the charge). Null if the charge has none. */
   customerForCharge(chargeId: string): Promise<string | null>;
   /** What a finished Checkout did, read straight from Stripe, for an owner who is back before the webhook. Null while it isn't complete. */
@@ -298,12 +310,24 @@ export interface BillingAdapter {
   updateCustomer(customerId: string, input: { email: string; name: string }): Promise<void>;
   /** Compare the configured prices with what our pages say. Returns one line per problem; empty when all is well. */
   checkPrices(expected: Record<Plan, Record<BillingInterval, number>>): Promise<string[]>;
+  /** Every subscription there is, ended ones too, as the event that would report how it stands now. For after a restore. */
+  allSubscriptions(): AsyncIterable<BillingEvent>;
   parseWebhook(rawBody: string, signature: string | undefined): BillingEvent;
 }
 
 // ---------- Alerts ----------
 
 /** Failures a person needs to look at: a job that gave up, an offboarding that couldn't finish. */
+/** Where the encrypted weekly copies of the database are kept, by name. */
+export interface BackupStore {
+  /** Uploads as it reads, never holding the whole copy. Returns its size. */
+  put(name: string, data: AsyncIterable<Buffer>): Promise<number>;
+  get(name: string): Promise<Readable>;
+  /** Every copy there is, oldest first (names start with the date). */
+  list(): Promise<string[]>;
+  delete(name: string): Promise<void>;
+}
+
 export interface AlertAdapter {
   send(input: { title: string; detail?: Record<string, unknown> }): Promise<void>;
 }
@@ -315,6 +339,8 @@ export type Adapters = {
   sms: SmsAdapter;
   email: EmailAdapter;
   storage: StorageAdapter;
+  /** Only when BACKUP_PUBLIC_KEY is set and storage is live. */
+  backups?: BackupStore;
   llm: LlmAdapter;
   billing: BillingAdapter;
   voice: VoiceAdapter;

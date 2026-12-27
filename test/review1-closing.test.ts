@@ -94,6 +94,6 @@ describe("START and a Stripe event at the same moment", () => {
       await new Promise((r) => setTimeout(r, 200));
       await event.query(`DELETE FROM jobs WHERE dedupe_key = $1 AND status = 'queued'`, [`offboard:${a.id}`]);
     });
-    expect(await start).toBe(false);
+    expect(await start).toBe(true); // the event took the closing off the schedule: the account stays open either way
   });
 });

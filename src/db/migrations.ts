@@ -519,4 +519,124 @@ CREATE INDEX jobs_failed ON jobs (finished_at) WHERE status = 'failed';
 CREATE INDEX jobs_ticks ON jobs (finished_at) WHERE type = 'scheduler.tick';
 `,
   },
+  {
+    id: "015_rules",
+    sql: `
+-- Setup never finished: cancelled before the card was charged (UNFINISHED_SETUP=cancel).
+ALTER TABLE accounts ADD COLUMN setup_cancelled_at timestamptz;
+ALTER TABLE accounts ADD COLUMN setup_charge_at timestamptz;    -- the charge it was cancelled for, or one whose date passed while setup was unfinished
+ALTER TABLE accounts ADD COLUMN setup_charged_cents int;        -- taken by Stripe before we cancelled: a person refunds it
+CREATE INDEX accounts_pending ON accounts (created_at) WHERE status = 'pending';
+
+-- A notice to customers about a change to the price or the terms, written by an operator.
+CREATE TABLE announcements (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  created_at timestamptz NOT NULL,
+  created_by text NOT NULL,
+  subject text NOT NULL,
+  body text NOT NULL,
+  audience text NOT NULL,         -- all | pilot | calls
+  effective_on date NOT NULL,     -- the day the change starts
+  tested_at timestamptz,          -- this wording went to an operator. Cleared by any edit
+  sent_at timestamptz,            -- confirmed. From here on the words can't change
+  sent_by text
+);
+-- Who got it, when and at which address. No foreign key to accounts: the record outlives them.
+CREATE TABLE announcement_sends (
+  announcement_id uuid NOT NULL REFERENCES announcements(id),
+  account_id uuid NOT NULL,
+  email text,
+  status text NOT NULL,           -- queued | sending | sent | bounced | failed | left
+  round int NOT NULL DEFAULT 1,   -- goes up when an operator tries again
+  queued_at timestamptz NOT NULL,
+  sent_at timestamptz,
+  error text,
+  PRIMARY KEY (announcement_id, account_id)
+);
+CREATE INDEX announcement_sends_account ON announcement_sends (account_id);
+CREATE INDEX messages_refund_asks ON messages (created_at) WHERE kind = 'refund_request';
+`,
+  },
+  {
+    id: "016_infra",
+    sql: `
+-- Every attempt at a copy of the database kept outside the host. Finished and without an error means it was read back and checked.
+CREATE TABLE backups (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  name text NOT NULL,
+  started_at timestamptz NOT NULL,
+  finished_at timestamptz,
+  bytes bigint,
+  row_count int,
+  error text,
+  deleted_at timestamptz
+);
+`,
+  },
+  {
+    id: "018_preflight",
+    sql: `
+-- Each run of the setup check started from /ops/setup, with what it found. Only the last few are kept.
+CREATE TABLE setup_checks (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  requested_at timestamptz NOT NULL,
+  requested_by text NOT NULL,
+  options jsonb NOT NULL,         -- the stage, whether to ask the AI, and what only the web service knows (fingerprints of settings, never values)
+  finished_at timestamptz,
+  findings jsonb
+);
+`,
+  },
+  {
+    id: "019_invites",
+    sql: `
+-- A personal invite to try the service: a single-use link with a longer free trial, made by an operator.
+CREATE TABLE invites (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  token text NOT NULL UNIQUE,     -- readable, so the message with the link can be copied again. It gives a longer trial and nothing else
+  created_at timestamptz NOT NULL,
+  created_by text NOT NULL,
+  first_name text,                -- these five are cleared once the trial starts, or the invite is withdrawn or runs out
+  business_name text,
+  mobile text,
+  email text,
+  note text,
+  free_days int NOT NULL,
+  expires_at timestamptz NOT NULL,
+  opened_at timestamptz,          -- first seen in a real browser, as far as we can tell
+  withdrawn_at timestamptz,
+  account_id uuid REFERENCES accounts(id) ON DELETE SET NULL, -- the sign-up it was used for. A sign-up that is deleted gives the invite back
+  signed_up_at timestamptz
+);
+CREATE INDEX invites_account ON invites (account_id);
+ALTER TABLE accounts ADD COLUMN trial_days int;               -- free days promised by an invite. Null: TRIAL_DAYS
+ALTER TABLE accounts ADD COLUMN setup_moved_at timestamptz;   -- last step forward in setup that no other column dates (Google connected, profile picked)
+-- The business had a free trial on an earlier account, found once Google was connected: what was decided. paid | took_over | allowed
+ALTER TABLE accounts ADD COLUMN repeat_trial text;
+
+-- What an owner said about the service: the one check-in question by text, and why they left.
+CREATE TABLE owner_feedback (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  account_id uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  kind text NOT NULL,             -- checkin | leaving
+  asked_at timestamptz NOT NULL,
+  message_id uuid,                -- checkin: the text that asked
+  answered_at timestamptz,
+  reason text,                    -- leaving: which of the choices
+  answer text,                    -- their own words. Cleared after a year
+  held_text text,                 -- a text that could be the answer or a reply to the review waiting. They were asked which
+  held_draft_id uuid,
+  held_at timestamptz,
+  UNIQUE (account_id, kind)
+);
+CREATE INDEX owner_feedback_answered ON owner_feedback (answered_at) WHERE answered_at IS NOT NULL;
+`,
+  },
+  {
+    id: "020_review3",
+    sql: `
+-- Setup was unfinished in a database copy we restored. They may have finished since, so nothing cancels them by itself.
+ALTER TABLE accounts ADD COLUMN setup_unsure_at timestamptz;
+`,
+  },
 ];

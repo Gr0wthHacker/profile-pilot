@@ -13,33 +13,36 @@
     "preview:site": "tsx scripts/preview-site.ts",
     "loadtest": "tsx scripts/loadtest.ts",
     "rotate-keys": "tsx scripts/rotate-keys.ts",
+    "texting-registration": "tsx scripts/texting-registration.ts",
     "eval:drafts": "tsx scripts/eval-drafts.ts",
-    "ops": "tsx scripts/ops.ts"
+    "ops": "tsx scripts/ops.ts",
+    "doctor": "tsx --env-file-if-exists=.env scripts/doctor.ts",
+    "backup": "tsx scripts/backup.ts"
   },
   "license": "UNLICENSED",
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.16.0",
-    "@aws-sdk/client-s3": "^3.1184.0",
-    "@aws-sdk/s3-request-presigner": "^3.1184.0",
-    "@fastify/cookie": "^11.1.5",
+    "@anthropic-ai/sdk": "^1.25.0",
+    "@aws-sdk/client-s3": "^3.1197.0",
+    "@aws-sdk/s3-request-presigner": "^3.1197.0",
+    "@fastify/cookie": "^11.1.6",
     "@fastify/formbody": "^9.0.2",
-    "fastify": "^5.12.8",
-    "jose": "^6.2.19",
+    "fastify": "^5.12.10",
+    "jose": "^6.3.1",
     "pg": "^8.23.1",
-    "stripe": "^23.2.0",
+    "stripe": "^23.4.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "^0.6.1",
-    "@types/node": "^26.6.11",
+    "@electric-sql/pglite": "^0.6.4",
+    "@types/node": "^24.0.0",
     "@types/pg": "^8.23.1",
-    "tsx": "^4.23.15",
-    "typescript": "^7.0.2",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   },
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=24"
   }
 }

@@ -35,7 +35,7 @@ export function registerCallsRoutes(app: FastifyInstance, ctx: AppContext): void
     if (!callsEnabled(ctx)) return reply.code(404).send("Not found");
     const a = await current(req);
     if (!a) return reply.redirect("/login");
-    if (a.plan !== "calls") return send(reply, page("Missed-call catching", html`<h1>Missed-call catching</h1><div class="card"><p>This is part of Pilot + Calls ($39 a month). Switch plans from the billing page.</p></div>`));
+    if (a.plan !== "calls") return send(reply, page("Missed-call catching", html`<h1>Missed-call catching</h1><div class="card"><p>This is part of Pilot + Calls ($59 a month). To switch plans, open Manage billing on <a href="/history">your history page</a>.</p></div>`));
     if (!a.voice_number) {
       return send(reply, page("Setting up your call line", html`<h1>Setting up your call line</h1><div class="card"><p>We're getting your Profile Pilot number. We'll text you when it's ready.</p><p class="muted">This page refreshes when you reload it.</p></div>`));
     }
@@ -78,7 +78,8 @@ ${s.tips.map((t) => html`<p class="muted">${t}</p>`)}
 ${status}
 <form method="post" action="/calls/test"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Place a test call</button></form>
 </div>
-<p class="muted">Callers hear a short greeting and three questions. The greeting starts by saying the call is recorded, and that an automated system writes the message down. We text and email you their name, the job and how urgent it is. We never text your callers.</p>`,
+<p class="muted">Callers hear a short greeting and three questions. The greeting starts by saying the call is recorded, and that an automated system writes the message down. We text and email you their name, the job and how urgent it is. We never text your callers.</p>
+<p class="muted"><a href="/history">Back to your history</a></p>`,
       ),
     );
   });

@@ -119,8 +119,8 @@ function plural(n: number, one: string, many = `${one}s`): string {
 const IDEAS = [
   "Text me a photo from today's job and I'll post it.",
   "Got a before and after? Text both photos together with a few words and I'll post them.",
-  "At your next job, ask the customer if they'd leave you a Google review. Asking in person works better than waiting.",
-  "Holidays or odd hours coming up? Check that the hours on your Google profile are right.",
+  "At your next job, ask the customer if they'd leave you a Google review. Asking in person works better than waiting. Text LINK for your review link.",
+  "Closing early or taking a day off soon? Text me something like \"closed Friday\" and I'll change your hours on Google.",
   "Text me a photo of your truck or your team. People like to see who's coming to the house.",
   "Search for your business on Google and check that the phone number and services are right.",
   "What are people calling about this season? Text me a photo of that kind of job.",

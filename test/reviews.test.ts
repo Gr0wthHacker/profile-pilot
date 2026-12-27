@@ -34,7 +34,7 @@ describe("review replies approved by text", () => {
 
     expect(await ownerTexts(t, "Yes")).toBe("decision");
     expect(t.mocks.google.replies).toEqual([{ reviewName: review.name, comment: "Thanks so much, Sam! We're glad we could help. - Maria" }]);
-    expect(lastText(t)).toBe("Posted your reply to Sam C.'s review on Google.");
+    expect(lastText(t)).toBe("Posted your reply to Sam C.'s review on Google. It usually shows within 10 minutes.");
     expect((await draftRow(t, review.name))?.status).toBe("posted");
 
     // every text has an email copy
@@ -214,7 +214,7 @@ describe("review replies approved by text", () => {
     await drain(t.ctx);
     expect(t.mocks.google.replies).toHaveLength(0); // not posted twice
     expect((await draftRow(t, review.name))?.status).toBe("posted");
-    expect(lastText(t)).toBe("Posted your reply to Sam C.'s review on Google.");
+    expect(lastText(t)).toBe("Posted your reply to Sam C.'s review on Google. It usually shows within 10 minutes.");
   });
 
   it("handles anonymous reviewers and strips links from what it texts", async () => {

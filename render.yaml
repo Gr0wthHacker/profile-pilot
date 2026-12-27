@@ -4,8 +4,9 @@
 # One web service (pages + webhooks) and one background worker, sharing a Postgres database.
 # - "sync: false" values are typed into the dashboard once, on the web service, when the blueprint is first created.
 #   Render doesn't allow them in an env group, so the worker reads each one from the web service (fromService).
-#   After the first deploy, open the worker's Environment page and check none is empty. The app refuses to
-#   start and names what is missing if one is.
+#   The exception is BACKUP_S3_...: those are the worker's own.
+#   The app refuses to start and names what is missing if one it can't do without is empty. For the rest, open
+#   /ops/setup after the first deploy: it compares the two services and checks every supplier (npm run doctor).
 # - Render ignores "sync: false" values added here later: type those in by hand.
 # - Leave a value blank to mean "not set".
 databases:
@@ -34,6 +35,12 @@ envVarGroups:
       - { key: CALLS_MINUTES_MAX, value: "1500" } # past this, callers hear a short notice and the owner is told who called
       - { key: BILLING_GRACE_DAYS, value: "14" } # how long an account is kept after its subscription lapses
       - { key: CONSENT_RETENTION_YEARS, value: "5" }
+      - { key: BACKUP_KEEP_DAYS, value: "28" } # weekly encrypted copies of the database are deleted after this
+      - { key: UNFINISHED_SETUP, value: cancel } # someone who never finishes setup isn't charged. "charge" charges them at the end of the trial
+      # The refund rule as every page states it. {support} becomes SUPPORT_EMAIL. Changing it changes a promise: tell customers first (README)
+      - { key: REFUND_POLICY_TEXT, value: "If Profile Pilot isn't for you, write to {support} within 30 days of your first payment and we'll refund that payment in full, whether it was for a month or a year. Later payments aren't refunded, and cancelling doesn't refund anything by itself." }
+      - { key: SUPPORT_HOURS_TEXT, value: We answer within one business day. }
+      - { key: POSTMARK_NOTICES_STREAM, value: broadcasts } # the ID of the broadcast stream in Postmark
 
 services:
   - type: web
@@ -53,17 +60,18 @@ services:
       - { key: RUN_WORKER, value: "false" }
       - { key: SHUTDOWN_GRACE_SECONDS, value: "25" }
       # Render only adds to X-Forwarded-For, so its first entry can be made up. Cloudflare, in front of Render, sets this
-      # header itself. The hop count is the fallback. Check with the "client address check" log line after deploying.
+      # header itself. The hop count is the fallback. /ops/setup checks it.
       - { key: CLIENT_IP_HEADER, value: cf-connecting-ip }
       - { key: TRUST_PROXY_HOPS, value: "2" }
       - { key: PUBLIC_BASE_URL, sync: false }
       - { key: SUPPORT_EMAIL, sync: false }
       - { key: COMPANY_NAME, sync: false }
       - { key: COMPANY_POSTAL_ADDRESS, sync: false }
-      - { key: REFUND_POLICY_TEXT, sync: false }
       - { key: LEGAL_EFFECTIVE_DATE, sync: false }
       - { key: SIGNUP_INVITE_CODE, sync: false } # blank: open to everyone
       - { key: ALERT_WEBHOOK_URL, sync: false }
+      - { key: SENTRY_DSN, sync: false } # blank: errors are only logged
+      - { key: BACKUP_PUBLIC_KEY, sync: false } # blank: no copies of the database outside Render
       - { key: OPERATOR_EMAILS, sync: false }
       - { key: GOOGLE_CLIENT_ID, sync: false }
       - { key: GOOGLE_CLIENT_SECRET, sync: false }
@@ -111,7 +119,17 @@ services:
       - { key: SUPPORT_EMAIL, fromService: { type: web, name: profile-pilot-web, envVarKey: SUPPORT_EMAIL } }
       - { key: COMPANY_NAME, fromService: { type: web, name: profile-pilot-web, envVarKey: COMPANY_NAME } }
       - { key: COMPANY_POSTAL_ADDRESS, fromService: { type: web, name: profile-pilot-web, envVarKey: COMPANY_POSTAL_ADDRESS } }
+      - { key: SIGNUP_INVITE_CODE, fromService: { type: web, name: profile-pilot-web, envVarKey: SIGNUP_INVITE_CODE } }
       - { key: ALERT_WEBHOOK_URL, fromService: { type: web, name: profile-pilot-web, envVarKey: ALERT_WEBHOOK_URL } }
+      - { key: SENTRY_DSN, fromService: { type: web, name: profile-pilot-web, envVarKey: SENTRY_DSN } }
+      - { key: BACKUP_PUBLIC_KEY, fromService: { type: web, name: profile-pilot-web, envVarKey: BACKUP_PUBLIC_KEY } }
+      # Typed in here and nowhere else: only the worker makes copies, and the web service faces the internet.
+      # Blank means the photo bucket's values below.
+      - { key: BACKUP_S3_BUCKET, sync: false }
+      - { key: BACKUP_S3_REGION, sync: false }
+      - { key: BACKUP_S3_ENDPOINT, sync: false }
+      - { key: BACKUP_S3_ACCESS_KEY_ID, sync: false }
+      - { key: BACKUP_S3_SECRET_ACCESS_KEY, sync: false }
       - { key: OPERATOR_EMAILS, fromService: { type: web, name: profile-pilot-web, envVarKey: OPERATOR_EMAILS } }
       - { key: GOOGLE_CLIENT_ID, fromService: { type: web, name: profile-pilot-web, envVarKey: GOOGLE_CLIENT_ID } }
       - { key: GOOGLE_CLIENT_SECRET, fromService: { type: web, name: profile-pilot-web, envVarKey: GOOGLE_CLIENT_SECRET } }

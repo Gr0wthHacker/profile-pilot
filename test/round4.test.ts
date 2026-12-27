@@ -141,7 +141,7 @@ describe("yearly billing and abandoned checkout", () => {
     expect((await requireAccount(t.ctx, a.id)).billing_interval).toBe("year");
     await sendTrialEndingText(t.ctx, a.id, new Date(t.clock.now().getTime() + 3 * DAY));
     await drain(t.ctx);
-    expect(lastText(t)).toContain("then it's $240 a year");
+    expect(lastText(t)).toContain("then it's $390 a year");
   });
 
   it("emails once after an abandoned checkout, and not after a finished one", async () => {
@@ -152,7 +152,7 @@ describe("yearly billing and abandoned checkout", () => {
     await handleBillingEvent(t.ctx, { type: "checkout_expired", accountId: a.id, eventId: "evt_exp2" });
     await drain(t.ctx);
     expect(t.mocks.email.sent.filter((e) => e.to === "lee@example.com")).toHaveLength(1);
-    expect(t.mocks.email.sent[0]?.text).toContain("sign up again");
+    expect(t.mocks.email.sent[0]?.text).toContain("https://pilot.test/login");
     expect(t.mocks.sms.sent).toHaveLength(0); // never texted before opt-in
 
     const b = await createActiveAccount(t);

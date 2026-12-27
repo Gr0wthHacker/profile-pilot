@@ -25,6 +25,7 @@ export type JobPayloads = {
   "summary.send": { accountId: string; weekKey: string };
   "onboarding.after_opt_in": { accountId: string };
   "onboarding.day3": { accountId: string };
+  "feedback.ask": { accountId: string };
   "billing.trial_ending": { accountId: string; trialEnd: string | null };
   "billing.checkout_reminder": { accountId: string };
   "nudge.no_post": { accountId: string };
@@ -47,6 +48,9 @@ export type JobPayloads = {
   "billing.ended_notice": { accountId: string; endedAt: string; paymentFailed: boolean; reminder: boolean };
   "billing.sync_customer": { accountId: string };
   "billing.notice": { accountId: string; key: string };
+  "billing.cancel_unfinished": { accountId: string };
+  "announcement.send": { accountId: string; announcementId: string };
+  "announcement.test": { announcementId: string; to: string };
   "message.receipt": { receipt: DeliveryReceipt };
   "account.texts_failing": { accountId: string; reason: TextFailure };
   "link.send": { accountId: string };
@@ -56,6 +60,9 @@ export type JobPayloads = {
   "hours.remind": { accountId: string; attempt: number };
   "profile.watch": { accountId: string; recheck?: boolean };
   "ops.digest": { day: string; to: string };
+  "backup.run": Record<string, never>;
+  "backup.tidy": Record<string, never>;
+  "ops.setup_check": { checkId: string };
 };
 
 export type JobType = keyof JobPayloads;
@@ -105,6 +112,14 @@ export async function enqueue<T extends JobType>(ctx: AppContext, type: T, paylo
     [type, JSON.stringify(payload), opts.runAt ?? now, opts.dedupeKey ?? null, opts.maxAttempts ?? 5, now, opts.reviveFailed ?? true, priority, lane],
   );
   return r.rows[0]?.id ?? null;
+}
+
+/**
+ * Jobs that ran and rightly did nothing (a STOP had come first, Stripe said paused), and are needed after all. A job
+ * that is done stays done for enqueue; from here on it counts as failed, so the next enqueue of its key starts it again.
+ */
+export async function reopenDone(ctx: AppContext, dedupeKeys: string[]): Promise<void> {
+  if (dedupeKeys.length) await ctx.db.query(`UPDATE jobs SET status = 'failed' WHERE dedupe_key = ANY($1::text[]) AND status = 'done'`, [dedupeKeys]);
 }
 
 /**

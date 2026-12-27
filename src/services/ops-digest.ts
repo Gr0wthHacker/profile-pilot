@@ -1,6 +1,9 @@
 import type { AppContext } from "../context.js";
-import { localParts, shortDate } from "../lib/time.js";
+import { DAY, localParts, shortDate } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
+import { backupHealth, copyLine } from "./backup.js";
+import { reasonLabel, recentFeedback } from "./feedback.js";
+import { inviteCounts, listInvites } from "./invite-console.js";
 import { type NeedsYou, needsYou, noteFirstPayments, OPERATOR_TZ, operatorDay, overview, scrub, spend, STATES, yesterday } from "./operator.js";
 
 /**
@@ -16,12 +19,16 @@ const MAX_LINES_PER_SECTION = 10;
 const SECTIONS: Array<[NeedsYou["kind"], string]> = [
   ["closing", "Closings near Google's deadline"],
   ["dispute", "Card disputes"],
+  ["backup", "Database copies"],
+  ["refund", "Refunds"],
+  ["notice", "Notices that didn't arrive"],
   ["job", "Jobs that gave up"],
   ["post", "Not posted to Google"],
   ["text", "Texts not delivered"],
   ["email", "Email addresses that stopped working"],
   ["payment", "Failed payments and ended subscriptions"],
   ["setup", "Stuck in setup"],
+  ["feedback", "What owners say"],
   ["google", "Google disconnected"],
 ];
 
@@ -61,7 +68,7 @@ export async function buildDigest(ctx: AppContext): Promise<{ subject: string; t
     const mine = items.filter((i) => i.kind === kind);
     if (!mine.length) continue;
     lines.push(title);
-    for (const i of mine.slice(0, MAX_LINES_PER_SECTION)) lines.push(`- ${scrub(i.text)}${i.accountId ? `\n  ${base}/customers/${i.accountId}` : kind === "job" ? `\n  ${base}/jobs` : ""}`);
+    for (const i of mine.slice(0, MAX_LINES_PER_SECTION)) lines.push(`- ${scrub(i.text)}${i.accountId ? `\n  ${base}/customers/${i.accountId}` : kind === "job" ? `\n  ${base}/jobs` : i.link ? `\n  ${ctx.config.PUBLIC_BASE_URL}${i.link}` : ""}`);
     if (mine.length > MAX_LINES_PER_SECTION) lines.push(`- and ${mine.length - MAX_LINES_PER_SECTION} more`);
     lines.push("");
   }
@@ -70,6 +77,9 @@ export async function buildDigest(ctx: AppContext): Promise<{ subject: string; t
   const y = yesterday(now);
   const spent = await spend(ctx, y.from, y.to);
   if (monday) {
+    const left = await recentFeedback(ctx, "leaving", new Date(now.getTime() - 7 * DAY));
+    if (left.length) lines.push("Why people left this week", ...left.map((x) => `- ${x.name}: ${reasonLabel(x.reason)}${x.answer ? `. "${scrub(x.answer)}"` : ""}`), "");
+    const invites = inviteCounts(await listInvites(ctx));
     const o = await overview(ctx);
     const n = (s: string) => o.states.filter((x) => x.state.startsWith(s)).reduce((t, x) => t + x.n, 0);
     lines.push(
@@ -77,10 +87,12 @@ export async function buildDigest(ctx: AppContext): Promise<{ subject: string; t
       `- ${usd(o.mrr)} a month from ${n("active")} paying customers${o.mrrOverdue ? `, plus ${usd(o.mrrOverdue)} overdue` : ""}`,
       `- ${n("trialing")} in trial, ${o.trialsEnding.length} ending in the next 7 days`,
       `- ${n("setup")} in setup${setupSteps(o.states)}`,
+      ...(invites ? [`- Invites: ${invites}`] : []),
       `- ${o.newCustomers30d} new and ${o.lostCustomers30d} lost in 30 days`,
-      `- ${o.trials90d.ended ? `${o.trials90d.paid} of ${o.trials90d.ended} trials that ended in the last 90 days paid` : "No trials have ended yet"}`,
+      `- ${o.trials90d.ended ? `${o.trials90d.paid} of ${o.trials90d.ended} trials that ended in the last 90 days paid${o.trials90d.unfinished ? `, ${o.trials90d.unfinished} never finished setup` : ""}` : "No trials have ended yet"}`,
       `- Estimated spend: ${usd(o.spend30d.total)} in 30 days, ${usd(o.spend30d.perCustomer)} a customer`,
       `- Estimated spend yesterday: ${usd(spent.total)}`,
+      `- Last copy of the database outside the host: ${copyLine(await backupHealth(ctx))}`,
       "",
     );
   } else {

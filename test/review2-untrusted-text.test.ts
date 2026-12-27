@@ -19,7 +19,7 @@ describe("links a stranger could smuggle into our texts", () => {
     await review(t, a.id, { reviewerName, comment: "Great work." });
     await ownerTexts(t, "YES");
     expect(textsTo(t).join("\n")).not.toMatch(/evil|0199/);
-    expect(lastText(t)).toBe("Posted your reply to a customer's review on Google.");
+    expect(lastText(t)).toBe("Posted your reply to a customer's review on Google. It usually shows within 10 minutes.");
   });
 
   it("ordinary names are still shortened", () => {

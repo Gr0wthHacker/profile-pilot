@@ -7,6 +7,7 @@ import { sendToOwner } from "./messaging.js";
 import { formatUsPhone } from "../lib/phone.js";
 import { reviewerShortName } from "../lib/text.js";
 import { photoJobKey } from "./photos.js";
+import { repeatTrial } from "./repeat-trial.js";
 import { draftForReview, draftOrEmpty } from "./reviews.js";
 
 /**
@@ -35,7 +36,12 @@ export const OPT_IN_TEXT =
  * name, what is sent, how often, rates, HELP, STOP, and that nobody has to agree in order to buy.
  */
 export function smsConsentText(calls: boolean): string {
-  return `I agree to receive account texts from Profile Pilot: review drafts, photo confirmations, questions about your hours, alerts about your Google profile, a weekly summary,${calls ? " missed-call alerts," : ""} and setup and billing notices. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to opt out. Consent is not a condition of purchase.`;
+  return `I agree to receive account texts from Profile Pilot: review drafts, photo confirmations, questions about your hours, alerts about your Google profile, a weekly summary,${calls ? " missed-call alerts," : ""} a question about how it's working for you, and setup and billing notices. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to opt out. Consent is not a condition of purchase.`;
+}
+
+/** The text that confirms the opt-in. Carriers want the program name, how often, rates, HELP and STOP in it, in 320 characters or fewer. */
+export function welcomeText(name: string): string {
+  return `Profile Pilot: you're all set, ${name}. New review? I'll text you a reply to approve. Every Monday you'll get your Google numbers.\n\nFirst win: text me a photo from a recent job and I'll post it to your profile.\n\nMsg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to cancel.`;
 }
 
 /** What the box is for, said beside it: without texts the service has no way to ask for an approval. */
@@ -82,9 +88,9 @@ export async function connectGoogle(ctx: AppContext, accountId: string, tokens: 
   try {
     await ctx.db.query(
       `UPDATE accounts SET google_sub = $2, google_email = $3, google_refresh_token_enc = $4, google_access_token_enc = $5, google_token_expires_at = $6,
-         google_disconnected_at = NULL, google_reconnect_texted_at = NULL
+         google_disconnected_at = NULL, google_reconnect_texted_at = NULL, setup_moved_at = $7
        WHERE id = $1`,
-      [accountId, sub, tokens.idToken?.email ?? null, ctx.cipher.encrypt(tokens.refreshToken, `${accountId}:refresh`), ctx.cipher.encrypt(tokens.accessToken, `${accountId}:access`), tokens.expiresAt],
+      [accountId, sub, tokens.idToken?.email ?? null, ctx.cipher.encrypt(tokens.refreshToken, `${accountId}:refresh`), ctx.cipher.encrypt(tokens.accessToken, `${accountId}:access`), tokens.expiresAt, ctx.clock.now()],
     );
   } catch (e) {
     // Two accounts connected the same Google login at the same moment: the database lets only one through.
@@ -141,8 +147,8 @@ export async function selectLocation(ctx: AppContext, accountId: string, loc: Go
   let r;
   try {
     r = await ctx.db.query<{ consent_at: Date | null }>(
-      `UPDATE accounts SET google_account_name = $2, google_location_id = $3, google_location_title = $4 WHERE id = $1 RETURNING consent_at`,
-      [accountId, loc.accountName, loc.locationId, loc.title],
+      `UPDATE accounts SET google_account_name = $2, google_location_id = $3, google_location_title = $4, setup_moved_at = $5 WHERE id = $1 RETURNING consent_at`,
+      [accountId, loc.accountName, loc.locationId, loc.title, ctx.clock.now()],
     );
   } catch (e) {
     // Two sign-ups picked the same profile at the same moment: the database lets only one through.
@@ -165,6 +171,8 @@ export async function giveConsent(ctx: AppContext, accountId: string, source: st
   if (!account.google_account_name) throw new Error("Connect a Google profile first.");
   // Without a card on file nothing may be texted: otherwise anyone could make us text any number.
   if (!billingLive(account)) throw new UserFacingError("Start your trial first.");
+  // The business had its free trial before: they choose how to go on first (the page at /onboarding/trial).
+  if (await repeatTrial(ctx, account)) throw new UserFacingError("One question about your free trial first. Go back to your setup page.");
   const now = ctx.clock.now();
   await recordConsent(ctx, accountId, "post_and_reply", true, `${CONSENT_TEXT}\n\n${FREE_NOTICE}`, source);
   await recordConsent(ctx, accountId, "auto_reply", Boolean(opts.autoReply), AUTO_REPLY_TEXT, source);
@@ -193,6 +201,12 @@ export async function handleOptIn(ctx: AppContext, account: Account, inboundMess
   const now = ctx.clock.now();
   // The opt-in and the welcome it triggers commit together.
   await inTx(ctx, async (tc) => {
+    // Under the row's lock: an unfinished setup may be closing at this very moment (services/unfinished.ts), and whichever came first stands.
+    const open = await tc.db.query<{ status: string }>(`SELECT status FROM accounts WHERE id = $1 FOR NO KEY UPDATE`, [account.id]);
+    if (!["pending", "active"].includes(open.rows[0]?.status ?? "deleted")) {
+      await sendToOwner(tc, account, { kind: "info", body: `Profile Pilot: this account is being closed, so there's nothing left to set up. You can sign up again in a few minutes at ${tc.config.PUBLIC_BASE_URL}`, once: `too_late:${account.id}` });
+      return;
+    }
     const seen = account.sms_consent_at ? OPT_IN_TEXT : `${smsConsentText(tc.config.CALLS_TIER_ENABLED)}\n\n${startByTextLine(formatUsPhone(account.texting_line))}`;
     await recordConsent(tc, account.id, "sms_opt_in", true, seen, inboundMessageId ? `message:${inboundMessageId}` : "sms");
     await tc.db.query(`UPDATE accounts SET sms_opt_in_at = $2, sms_consent_at = COALESCE(sms_consent_at, $2), status = CASE WHEN status = 'pending' THEN 'active' ELSE status END WHERE id = $1`, [account.id, now]);
@@ -219,7 +233,7 @@ export async function afterOptIn(ctx: AppContext, accountId: string): Promise<vo
   if (!welcomed.rowCount) await sendToOwner(ctx, account, {
     kind: "welcome",
     once: `welcome:${accountId}`,
-    body: `Profile Pilot: you're all set, ${name}. New review? I'll text you a reply to approve. Every Monday you'll get your Google numbers.\n\nFirst win: text me a photo from a recent job and I'll post it to your profile.\n\nMsg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to cancel.`,
+    body: welcomeText(name),
   });
   if (account.plan === "calls" && ctx.config.CALLS_TIER_ENABLED) await enqueue(ctx, "calls.provision", { accountId });
   // Tone check: one sample draft, written in the voice of the owner's last 10 replies on the profile.
@@ -257,7 +271,7 @@ export async function dayThreeCheckIn(ctx: AppContext, accountId: string): Promi
   const since = account.sms_opt_in_at;
   const d = await ctx.db.query<{ total: number; posted: number }>(
     `SELECT count(*)::int AS total, count(*) FILTER (WHERE status = 'posted')::int AS posted
-     FROM review_drafts WHERE account_id = $1 AND NOT onboarding_sample AND created_at >= $2`,
+     FROM review_drafts WHERE account_id = $1 AND NOT onboarding_sample AND NOT catch_up AND created_at >= $2`,
     [accountId, since],
   );
   const p = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM photos WHERE account_id = $1 AND status = 'posted'`, [accountId]);

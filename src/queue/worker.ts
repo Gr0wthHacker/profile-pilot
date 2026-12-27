@@ -3,18 +3,24 @@ import { checkForwarding, followUpCall, forwardingTestTimeout, onOwnerMobileChan
 import { randomUUID } from "node:crypto";
 import { SendRejectedError } from "../adapters/types.js";
 import { type AppContext, withLogFields } from "../context.js";
-import { offboard, purgeExpired, sendClosedEmail, sweepOffboarding } from "../services/offboarding.js";
+import { offboard, purgeExpired, queueDueClosings, sendClosedEmail, sweepOffboarding } from "../services/offboarding.js";
+import { queueBackups, runBackup, tidyBackups } from "../services/backup.js";
+import { sendAnnouncement, sendTestAnnouncement } from "../services/announcements.js";
+import { runSetupCheck } from "../services/setup-check.js";
+import { cancelUnfinished, queueUnfinishedSetups } from "../services/unfinished.js";
 import { sendBillingEndedNotice, sendCheckoutReminder, sendTrialEndingText, syncStripeCustomer } from "../services/billing.js";
 import { accountsDueForNoPostNudge, afterOptIn, dayThreeCheckIn, enableReviewNotifications, sendNoPostNudge } from "../services/onboarding.js";
 import { alertOnce } from "../services/alerting.js";
 import { recordReceipt, sendTextsFailingEmail } from "../services/delivery.js";
 import { checkIn, WORKER_CHECK_IN_MS } from "../services/health.js";
 import { askHours, checkHours, postHours, remindHours } from "../services/hours.js";
+import { askHowItsGoing, queueCheckinsHourly } from "../services/feedback.js";
 import { queueProfileWatch, watchProfile } from "../services/profile-watch.js";
 import { sendReviewLink } from "../services/review-link.js";
 import { deliverMessage, sendEmailCopy } from "../services/messaging.js";
 import { checkPostState, processPhoto } from "../services/photos.js";
 import { checkReplyState, expireDraft, expireOverdue, handleReviewNotification, postReply, promptNext, reconcileReviews, reviseDraft, sendRejectedNotice } from "../services/reviews.js";
+import { looksLikeABug } from "../lib/error-report.js";
 import { redact } from "../lib/redact.js";
 import { HOUR, nextSendableTime } from "../lib/time.js";
 import { queueDueSummaries, sendWeeklySummary } from "../services/summary.js";
@@ -44,6 +50,7 @@ const handlers: { [T in JobType]: Handler<T> } = {
   "photo.process": (ctx, p, job) => processPhoto(ctx, p.photoId, job),
   "summary.send": (ctx, p) => sendWeeklySummary(ctx, p.accountId, p.weekKey),
   "onboarding.after_opt_in": (ctx, p) => afterOptIn(ctx, p.accountId),
+  "feedback.ask": (ctx, p) => askHowItsGoing(ctx, p.accountId),
   "onboarding.day3": (ctx, p) => dayThreeCheckIn(ctx, p.accountId),
   "billing.trial_ending": (ctx, p) => sendTrialEndingText(ctx, p.accountId, p.trialEnd ? new Date(p.trialEnd) : null),
   "billing.checkout_reminder": (ctx, p) => sendCheckoutReminder(ctx, p.accountId),
@@ -89,6 +96,16 @@ const handlers: { [T in JobType]: Handler<T> } = {
   "billing.sync_customer": (ctx, p) => syncStripeCustomer(ctx, p.accountId),
   "ops.digest": (ctx, p) => sendDigest(ctx, p.to, p.day),
   "billing.notice": (ctx, p) => sendBillingNotice(ctx, p.accountId, p.key),
+  "backup.run": async (ctx) => {
+    await runBackup(ctx);
+  },
+  "backup.tidy": async (ctx) => {
+    await tidyBackups(ctx);
+  },
+  "billing.cancel_unfinished": (ctx, p) => cancelUnfinished(ctx, p.accountId),
+  "announcement.send": (ctx, p, job) => sendAnnouncement(ctx, p.announcementId, p.accountId, job),
+  "ops.setup_check": (ctx, p) => runSetupCheck(ctx, p.checkId),
+  "announcement.test": (ctx, p) => sendTestAnnouncement(ctx, p.announcementId, p.to),
 };
 
 /** Recurring work, run every few minutes: Monday summaries, expired drafts, daily per-account checks, the daily purge. */
@@ -99,11 +116,15 @@ export async function schedulerTick(ctx: AppContext): Promise<void> {
     ["expire", () => expireOverdue(ctx)],
     ["purge", () => enqueue(ctx, "retention.purge", {}, { dedupeKey: `purge:${day}`, reviveFailed: false })],
     ["closings", () => enqueue(ctx, "retention.offboard_sweep", {}, { dedupeKey: `offboard_sweep:${day}`, reviveFailed: false })],
+    ["closings that would be charged", () => queueDueClosings(ctx)],
+    ["unfinished setups", () => queueUnfinishedSetups(ctx)],
     ["billing notices", () => queueBillingNotices(ctx)],
     ["summaries", () => queueDueSummaries(ctx)],
     ["daily checks", () => queueDailyAccountChecks(ctx, day)],
     ["profile checks", () => queueProfileWatch(ctx)],
+    ["check-in questions", () => queueCheckinsHourly(ctx)],
     ["call forwarding checks", () => queueForwardingChecks(ctx)],
+    ["database copy", () => queueBackups(ctx, day)],
     ["operator email", () => queueOperatorWork(ctx)],
   ];
   for (const [name, run] of steps) {
@@ -111,6 +132,7 @@ export async function schedulerTick(ctx: AppContext): Promise<void> {
       await run();
     } catch (e) {
       ctx.log.error("scheduler step failed", { step: name, error: (e as Error).message });
+      ctx.errors.capture(e, { where: `scheduler: ${name}` });
       await alertOnce(ctx, `scheduler:${name}`, HOUR, { title: `scheduler step ${name} failed`, detail: { error: (e as Error).message } });
     }
   }
@@ -142,6 +164,7 @@ async function queueDailyAccountChecks(ctx: AppContext, day: string): Promise<vo
 export const ALERT_ON_FAILURE: ReadonlySet<JobType> = new Set<JobType>([
   "account.offboard",
   "billing.notice", // announces a charge: the law and the card networks expect it
+  "announcement.send", // a price or terms change someone has to hear about first
   "billing.ended_notice", // the one warning before a lapsed account's data is deleted
   "review.post_reply",
   "photo.process",
@@ -155,6 +178,8 @@ export const ALERT_ON_FAILURE: ReadonlySet<JobType> = new Set<JobType>([
   // Without these an owner can't sign in, or gets no copies: a wrong Postmark token fails every one of them.
   "account.signup_email",
   "message.email_copy",
+  "backup.run",
+  "backup.tidy", // copies kept too long hold people who left
 ]);
 /** Each of these is one customer's own emergency, so every one is reported, not one per quarter hour. */
 const ALERT_EACH: ReadonlySet<JobType> = new Set<JobType>(["account.offboard", "calls.release"]);
@@ -192,6 +217,8 @@ async function runClaimed(ctx: AppContext, job: Job, opts: { heartbeatMs?: numbe
     const outcome = await fail(ctx, job, e, wait);
     const error = (e as Error).message;
     ctx.log[outcome === "retry" ? "warn" : "error"]("job failed", { attempt: job.attempts, outcome, error, ...(wait ? { waitMs: wait } : {}) });
+    // A service that is down sorts itself out on a retry: report it once we give up. A bug won't, so report it the first time.
+    if (!disconnected && !refused && (outcome === "failed" || (outcome === "retry" && looksLikeABug(e)))) ctx.errors.capture(e, { where: job.type, tags: { jobId: job.id, attempt: String(job.attempts) } });
     if (outcome === "failed") await onFinalFailure(ctx, job, error, ALERT_ON_FAILURE.has(job.type) && !disconnected && !refused);
   } finally {
     if (beat) clearInterval(beat);
@@ -282,6 +309,7 @@ export function startWorker(ctx: AppContext, opts: { concurrency?: number } = {}
         else await pause(ctx.config.WORKER_POLL_MS);
       } catch (e) {
         ctx.log.error("worker loop error", { error: (e as Error).message });
+        ctx.errors.capture(e, { where: "worker loop" });
         await pause(ctx.config.WORKER_POLL_MS * 5);
       }
     }

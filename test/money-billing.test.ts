@@ -238,13 +238,13 @@ describe("Stripe states the owner sees", () => {
     const t = await createTestEnv();
     await verifyPrices(t.ctx);
     expect(t.mocks.alerts.sent).toEqual([]);
-    t.mocks.billing.priceProblems = ["STRIPE_PRICE_PILOT_MONTHLY is 240 usd per 1 month, but our pages say $24 per month"];
+    t.mocks.billing.priceProblems = ["STRIPE_PRICE_PILOT_MONTHLY is 390 usd per 1 month, but our pages say $39 per month"];
     await verifyPrices(t.ctx);
     expect(t.mocks.alerts.sent[0]?.title).toContain("prices don't match");
   });
 });
 
-describe("Stripe webhook shapes (API 2026-11-18)", () => {
+describe("Stripe webhook shapes (API 2026-12-16)", () => {
   const secret = "whsec_test";
   const adapter = new StripeBilling("sk_test_not_a_real_key", secret, { pilotMonthly: "price_m", pilotAnnual: "price_y" });
   const read = (type: string, object: Record<string, unknown>) => {

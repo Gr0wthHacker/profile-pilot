@@ -40,6 +40,10 @@ export async function exportAccount(ctx: AppContext, a: Account): Promise<Record
       `SELECT source, change, prompt_text AS "question", status, created_at AS "at", decided_at AS "answeredAt", finished_at AS "finishedAt" FROM hours_requests WHERE account_id = $1 ORDER BY created_at`,
     ),
     photos: await rows(`SELECT caption, owner_text AS "yourWords", status, post_url AS "link", created_at AS "at", posted_at AS "postedAt" FROM photos WHERE account_id = $1 ORDER BY created_at`),
+    whatYouToldUs: await rows(`SELECT kind, reason, answer AS "words", answered_at AS "at" FROM owner_feedback WHERE account_id = $1 AND answered_at IS NOT NULL`),
+    noticesEmailed: await rows(
+      `SELECT n.subject, n.body, s.email AS "sentTo", s.status, s.sent_at AS "sentAt" FROM announcement_sends s JOIN announcements n ON n.id = s.announcement_id WHERE s.account_id = $1 ORDER BY s.queued_at`,
+    ),
     missedCalls: await rows(
       `SELECT c.caller, c.caller_name AS "name", c.job, c.urgency, c.summary, c.started_at AS "at",
          (SELECT json_agg(json_build_object('question', r.prompt, 'answer', r.transcript) ORDER BY r.created_at) FROM call_recordings r WHERE r.call_id = c.id) AS "answers"

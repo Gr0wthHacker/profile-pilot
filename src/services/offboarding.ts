@@ -1,11 +1,14 @@
 import { carrierGroup, forwardingOff } from "../calls/forwarding.js";
 import { displayPhone, HOLD_AFTER_CLOSE_DAYS, holdNumber, purgeRecordings, releaseExpiredHolds } from "../calls/service.js";
 import type { AppContext } from "../context.js";
-import { DAY } from "../lib/time.js";
-import { enqueue } from "../queue/queue.js";
-import { deleteUnfinishedSignups, firstName, getAccount, requireAccount } from "./accounts.js";
+import { DAY, HOUR } from "../lib/time.js";
+import { enqueue, reopenDone } from "../queue/queue.js";
+import { type Account, deleteUnfinishedSignups, firstName, getAccount, requireAccount } from "./accounts.js";
+import { alertOnce } from "./alerting.js";
+import { noteAskedWhy, purgeFeedback, whyLine } from "./feedback.js";
+import { purgeInvites } from "./invites.js";
 import { sendToOwner } from "./messaging.js";
-import { recordTrialUse } from "./trials.js";
+import { forgetTrialUse, recordTrialUse, trialUsedBefore } from "./trials.js";
 
 /**
  * Leaving and data retention.
@@ -63,13 +66,21 @@ export async function offboardScheduled(ctx: AppContext, accountId: string): Pro
   return r.rowCount > 0;
 }
 
-/** START during the grace period: drop the scheduled offboarding. Returns false if it was too late. */
-export async function undoScheduledCancellation(ctx: AppContext, accountId: string): Promise<boolean> {
+/**
+ * START during the grace period: drop the scheduled offboarding. Returns false if it was too late: the closing has
+ * begun, and the first thing it does is end the subscription, so "your account stays open" would be untrue.
+ * Someone who has just paid again (`paid`) is kept even then, as long as it isn't running this second.
+ */
+export async function undoScheduledCancellation(ctx: AppContext, accountId: string, opts: { paid?: boolean } = {}): Promise<boolean> {
   return ctx.db.tx(async (t) => {
     // The account first, as everywhere else: a START and a Stripe event landing together would otherwise each hold what the other needs.
-    await t.query(`SELECT id FROM accounts WHERE id = $1 FOR NO KEY UPDATE`, [accountId]);
-    const del = await t.query(`DELETE FROM jobs WHERE dedupe_key = $1 AND status = 'queued'`, [offboardKey(accountId)]);
-    if (!del.rowCount) return false;
+    const a = (await t.query<{ offboard_at: Date | null; status: string }>(`SELECT offboard_at, status FROM accounts WHERE id = $1 FOR NO KEY UPDATE`, [accountId])).rows[0];
+    const del = await t.query(`DELETE FROM jobs WHERE dedupe_key = $1 AND ((status = 'queued' AND attempts = 0) OR ($2::boolean AND status IN ('queued', 'failed')))`, [offboardKey(accountId), Boolean(opts.paid)]);
+    if (!del.rowCount) {
+      // No job at all: a payment that landed first undid it, or the database came back from a copy, which leaves them out.
+      const begun = await t.query(`SELECT 1 FROM jobs WHERE dedupe_key = $1 AND status <> 'done'`, [offboardKey(accountId)]);
+      if (begun.rowCount || !a || !["pending", "active"].includes(a.status) || (!opts.paid && a.offboard_at && a.offboard_at <= ctx.clock.now())) return false;
+    }
     await t.query(`UPDATE accounts SET offboard_at = NULL, deletion_requested_at = NULL WHERE id = $1 AND status IN ('pending', 'active')`, [accountId]);
     return true;
   });
@@ -84,10 +95,13 @@ export async function offboard(ctx: AppContext, accountId: string): Promise<void
   // The money first: an outage at Google must not leave someone who cancelled with a live subscription.
   // And the other way round, so each is tried on every attempt and the first error is raised at the end.
   let stripeError: unknown;
-  if (a.stripe_subscription_id && !["canceled", "incomplete_expired"].includes(a.billing_status)) {
+  const running = !["canceled", "incomplete_expired"].includes(a.billing_status);
+  // Stripe's own event may have marked it cancelled between two tries: a late charge still has to be looked for.
+  if (a.stripe_subscription_id && (running || (a.setup_cancelled_at && a.setup_charged_cents === null))) {
     try {
-      await ctx.adapters.billing.cancelSubscription(a.stripe_subscription_id);
-      await ctx.db.query(`UPDATE accounts SET billing_status = 'canceled' WHERE id = $1 AND stripe_subscription_id = $2`, [a.id, a.stripe_subscription_id]);
+      if (running) await ctx.adapters.billing.cancelSubscription(a.stripe_subscription_id);
+      const charged = a.setup_cancelled_at ? await lateCharge(ctx, a) : null;
+      await ctx.db.query(`UPDATE accounts SET billing_status = 'canceled', setup_charged_cents = COALESCE($3, setup_charged_cents) WHERE id = $1 AND stripe_subscription_id = $2`, [a.id, a.stripe_subscription_id, charged]);
     } catch (e) {
       stripeError = e;
     }
@@ -140,9 +154,15 @@ export async function offboard(ctx: AppContext, accountId: string): Promise<void
   for (const p of photos.rows) await ctx.adapters.storage.delete(p.storage_key);
 
   const now = ctx.clock.now();
-  await ctx.db.tx(async (t) => {
+  // Someone who never finished setup got no service, so a trial they come back for is their first. Unless they had one before this account.
+  const trialStillTheirs = a.sms_opt_in_at === null && !(await trialUsedBefore(ctx, a));
+  const closed = await ctx.db.tx(async (t) => {
+    // They paid again in the seconds this took. The next try sees the new subscription and ends that one too.
+    const paying = await t.query<{ stripe_subscription_id: string | null }>(`SELECT stripe_subscription_id FROM accounts WHERE id = $1 FOR NO KEY UPDATE`, [a.id]);
+    if (paying.rows[0]?.stripe_subscription_id !== a.stripe_subscription_id) return false;
     // Remember (as keyed hashes) that this person and profile had their trial, before the values are cleared.
-    if (a.stripe_subscription_id || a.billing_status !== "none") await recordTrialUse(ctx, a, t);
+    if (trialStillTheirs) await forgetTrialUse(a.id, t);
+    else if (a.stripe_subscription_id || a.billing_status !== "none") await recordTrialUse(ctx, a, t);
     await t.query(`DELETE FROM api_content WHERE account_id = $1`, [accountId]);
     await t.query(`DELETE FROM hours_requests WHERE account_id = $1`, [accountId]);
     await t.query(`UPDATE photos SET storage_deleted_at = $2, storage_key = NULL, source_url = NULL, owner_text = NULL, caption = NULL WHERE account_id = $1`, [accountId, now]);
@@ -153,6 +173,7 @@ export async function offboard(ctx: AppContext, accountId: string): Promise<void
        WHERE account_id = $1`,
       [accountId],
     );
+    await t.query(`UPDATE announcement_sends SET status = 'left' WHERE account_id = $1 AND status IN ('queued', 'sending')`, [accountId]);
     await t.query(`DELETE FROM jobs WHERE status = 'queued' AND payload->>'accountId' = $1 AND type <> 'message.deliver'`, [accountId]);
     // Kept: the STOP confirmation, and the turn-off-forwarding notice (only our number and a dial code), which still has to go out.
     await t.query(`UPDATE messages SET body = '[removed: account closed]', email_text = NULL, redacted_at = $2 WHERE account_id = $1 AND redacted_at IS NULL AND kind NOT IN ('stop_confirm', 'calls_released')`, [
@@ -169,24 +190,72 @@ export async function offboard(ctx: AppContext, accountId: string): Promise<void
     );
     // In writing, however they left: it is done, and nothing more will be charged.
     await enqueue({ ...ctx, db: t }, "account.closed_email", { accountId }, { dedupeKey: `closed_email:${accountId}` });
+    return true;
   });
+  if (!closed) {
+    await alertOnce(ctx, `paid_while_closing:${a.id}`, DAY, { title: "someone paid again while their account was closing: refund them", detail: { accountId: a.id, customerId: a.stripe_customer_id } });
+    throw new Error("a new subscription started while the account was closing");
+  }
   // Kept for CONSENT_RETENTION_YEARS: the account row (owner's own name, mobile, email) and consent records, which prove opt-in/opt-out history.
+}
+
+/**
+ * We cancelled an unfinished setup: did Stripe take the money first? Only when we were late by more than an hour.
+ * A person refunds it, and the owner is told so in the email that says the account is closed.
+ */
+async function lateCharge(ctx: AppContext, a: Account): Promise<number | null> {
+  const paid = (await ctx.adapters.billing.subscriptionNow(a.stripe_subscription_id!))?.lastPayment;
+  // An earlier payment is one they agreed to: a plan started without a trial, charged that day.
+  if (!paid || !a.setup_charge_at || paid.at.getTime() < a.setup_charge_at.getTime() - HOUR) return null;
+  await alertOnce(ctx, `setup_charged:${a.id}`, DAY, {
+    title: "someone who never finished setup was charged: refund them",
+    detail: { accountId: a.id, customerId: a.stripe_customer_id, subscriptionId: a.stripe_subscription_id, amount: `$${(paid.cents / 100).toFixed(2)}`, chargedAt: paid.at.toISOString() },
+  });
+  return paid.cents;
+}
+
+/** We closed it because setup was never finished: what happened to their money, and how to start again. */
+async function sendSetupCancelledEmail(ctx: AppContext, a: Account): Promise<void> {
+  const c = ctx.config;
+  // Cancelled for the first charge, or for a later one? A subscription keeps the date of its trial for ever.
+  const trial = a.trial_ends_at !== null && (!a.setup_charge_at || a.setup_charge_at.getTime() <= a.trial_ends_at.getTime() + HOUR);
+  const again = trial && c.TRIAL_DAYS >= 1 && !(await trialUsedBefore(ctx, a));
+  // A personal invite works once, so while sign-up is closed its owner has no code to come back with.
+  const back = a.trial_days !== null && c.SIGNUP_INVITE_CODE
+    ? `Write to ${c.SUPPORT_EMAIL} and we'll send you a new invite.`
+    : `Sign up at ${c.PUBLIC_BASE_URL}/start any time with the same mobile number.${again ? ` You still get your ${c.TRIAL_DAYS} free days.` : ""}${c.SIGNUP_INVITE_CODE ? " You'll need your invite code." : ""}`;
+  const money = a.setup_charged_cents
+    ? `Your card was charged $${(a.setup_charged_cents / 100).toFixed(2)} before we got to it. We're sorry. We're refunding all of it, and your bank can take 5 to 10 business days to show it. You won't be charged again.`
+    : trial
+      ? "You haven't been charged."
+      : "You won't be charged again.";
+  await ctx.adapters.email.send({
+    to: a.email,
+    subject: `Profile Pilot: your ${trial ? "free trial" : "subscription"} is cancelled`,
+    text:
+      `Hi ${firstName(a.owner_name)},\n\nSetup wasn't finished, so we've cancelled your ${trial ? "free trial" : "subscription"} and closed your account. ${money}\n\n` +
+      `Want to start again? ${back}\n\n` +
+      `We've removed our access to your Google profile and deleted anything we stored from it. We keep your name, mobile number, email and the record of what you agreed to for ${c.CONSENT_RETENTION_YEARS} years.\n\nQuestions? Write to ${c.SUPPORT_EMAIL}.\n\nProfile Pilot`,
+  });
 }
 
 /** Written confirmation that the account is closed. */
 export async function sendClosedEmail(ctx: AppContext, accountId: string): Promise<void> {
   const a = await requireAccount(ctx, accountId);
   if (a.status !== "deleted" || !a.email) return;
+  if (a.setup_cancelled_at) return sendSetupCancelledEmail(ctx, a);
   const paid = a.billing_status !== "none";
+  const why = await whyLine(ctx, a);
   await ctx.adapters.email.send({
     to: a.email,
     subject: "Profile Pilot: your account is closed",
     text:
       `Hi ${firstName(a.owner_name)},\n\nYour Profile Pilot account is closed. ${paid ? "Your subscription is cancelled, so you won't be charged again. " : ""}` +
       `We've removed our access to your Google profile and deleted the photos, review text and drafts we stored. Replies and photos already on Google stay there.\n\n` +
-      `We keep your name, mobile number, email and the record of what you agreed to for ${ctx.config.CONSENT_RETENTION_YEARS} years, as proof that we had your permission to text you. Then we delete those too.\n\n` +
+      `We keep your name, mobile number, email and the record of what you agreed to for ${ctx.config.CONSENT_RETENTION_YEARS} years, as proof that we had your permission to text you. Then we delete those too.\n\n${why}` +
       `If you change your mind, you can sign up again any time at ${ctx.config.PUBLIC_BASE_URL}. Questions: ${ctx.config.SUPPORT_EMAIL}\n\nProfile Pilot`,
   });
+  if (why) await noteAskedWhy(ctx, a.id);
 }
 
 /** Google's limit for removing our access and the stored data after the owner asks to leave. */
@@ -206,6 +275,32 @@ export function businessDaysBetween(from: Date, to: Date): number {
   return n;
 }
 
+/** Someone who is leaving must not be charged meanwhile: this close to a charge, a closing that failed is tried at every look. */
+const PRESS_BEFORE_CHARGE_MS = 3 * HOUR;
+
+/**
+ * Every scheduler tick: closings that are due while Stripe still has the subscription. One whose job gave up or is
+ * missing is queued again now, not by tomorrow's sweep, and one waiting out its hourly retry goes at once when a charge is near.
+ */
+export async function queueDueClosings(ctx: AppContext): Promise<void> {
+  const now = ctx.clock.now();
+  const r = await ctx.db.query<{ id: string; waiting: boolean; near: boolean }>(
+    `SELECT a.id, EXISTS (SELECT 1 FROM jobs j WHERE j.dedupe_key = 'offboard:' || a.id AND j.status IN ('queued', 'running')) AS waiting,
+       COALESCE(a.setup_charge_at, CASE WHEN a.billing_status = 'trialing' THEN a.trial_ends_at ELSE a.current_period_ends_at END) BETWEEN $2 AND $3 AS near
+     FROM accounts a WHERE a.status <> 'deleted' AND a.offboard_at <= $1 AND a.stripe_subscription_id IS NOT NULL AND a.billing_status NOT IN ('canceled', 'incomplete_expired')`,
+    [now, new Date(now.getTime() - HOUR), new Date(now.getTime() + PRESS_BEFORE_CHARGE_MS)],
+  );
+  for (const a of r.rows) {
+    if (!a.waiting) await requeueClosing(ctx, a.id, "closing retried: the subscription is still running");
+    else if (a.near) await ctx.db.query(`UPDATE jobs SET run_at = $2 WHERE dedupe_key = $1 AND status = 'queued' AND attempts > 0 AND run_at > $2`, [offboardKey(a.id), now]);
+  }
+}
+
+async function requeueClosing(ctx: AppContext, accountId: string, reason: string): Promise<void> {
+  await reopenDone(ctx, [offboardKey(accountId)]);
+  await enqueue(ctx, "account.offboard", { accountId, reason }, { dedupeKey: offboardKey(accountId), maxAttempts: 10 });
+}
+
 /**
  * Daily: every account whose closing is due must have it queued or running. A closing that gave up
  * (Google or Stripe down for hours) is queued again, and one still unfinished after
@@ -221,7 +316,7 @@ export async function sweepOffboarding(ctx: AppContext): Promise<{ requeued: num
   let overdue = 0;
   for (const a of r.rows) {
     if (!(await offboardScheduled(ctx, a.id))) {
-      await enqueue(ctx, "account.offboard", { accountId: a.id, reason: "closing retried by the daily check" }, { dedupeKey: offboardKey(a.id), maxAttempts: 10 });
+      await requeueClosing(ctx, a.id, "closing retried by the daily check");
       requeued++;
     }
     const days = businessDaysBetween(a.deletion_requested_at, now);
@@ -271,6 +366,8 @@ export async function purgeExpired(ctx: AppContext): Promise<{ apiContent: numbe
   await ctx.db.query(`DELETE FROM jobs WHERE status = 'done' AND type IN ('review.reconcile', 'profile.watch') AND finished_at < $1`, [new Date(now.getTime() - 2 * DAY)]);
   await ctx.db.query(`DELETE FROM jobs WHERE status = 'failed' AND finished_at < $1`, [new Date(now.getTime() - 90 * DAY)]);
   await purgeUnfinishedSignups(ctx, new Date(now.getTime() - 7 * DAY));
+  await purgeInvites(ctx);
+  await purgeFeedback(ctx);
   await purgeOldIdentities(ctx);
   let photos = 0;
   for (const p of old.rows) {
@@ -315,6 +412,7 @@ async function purgeOldIdentities(ctx: AppContext): Promise<void> {
     );
     const ids = r.rows.map((x) => x.id);
     if (ids.length) {
+      await t.query(`UPDATE announcement_sends SET email = NULL WHERE account_id = ANY($1::uuid[])`, [ids]);
       await t.query(`UPDATE consent_records SET phone = NULL, source = NULL WHERE account_id = ANY($1::uuid[])`, [ids]);
       await t.query(`UPDATE messages SET to_mobile = NULL WHERE account_id = ANY($1::uuid[]) AND to_mobile IS NOT NULL`, [ids]);
     }

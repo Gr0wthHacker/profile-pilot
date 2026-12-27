@@ -250,10 +250,10 @@ describe("Calls tier with yearly billing", () => {
   });
 
   it("price words: yearly is ten times monthly", () => {
-    expect(priceLabel("year", "calls")).toBe("$390 a year");
-    expect(priceLabel("month", "calls")).toBe("$39 a month");
-    expect(priceLabel("year")).toBe("$240 a year");
-    expect(priceLabel("month")).toBe("$24 a month");
+    expect(priceLabel("year", "calls")).toBe("$590 a year");
+    expect(priceLabel("month", "calls")).toBe("$59 a month");
+    expect(priceLabel("year")).toBe("$390 a year");
+    expect(priceLabel("month")).toBe("$39 a month");
   });
 
   it("the trial-ending text quotes the plan's own price", async () => {
@@ -262,14 +262,14 @@ describe("Calls tier with yearly billing", () => {
     await t.ctx.db.query(`UPDATE accounts SET plan = 'calls', billing_interval = 'month' WHERE id = $1`, [a.id]);
     await sendTrialEndingText(t.ctx, a.id, null);
     await drain(t.ctx);
-    expect(lastText(t)).toContain("$39 a month");
+    expect(lastText(t)).toContain("$59 a month");
 
     const t2 = await createTestEnv(env);
     const b = await createActiveAccount(t2);
     await t2.ctx.db.query(`UPDATE accounts SET billing_interval = 'year' WHERE id = $1`, [b.id]);
     await sendTrialEndingText(t2.ctx, b.id, null);
     await drain(t2.ctx);
-    expect(lastText(t2)).toContain("$240 a year");
+    expect(lastText(t2)).toContain("$390 a year");
   });
 
   it("a portal switch to the Calls price sets the plan, and the interval comes from the price", async () => {

@@ -1,8 +1,9 @@
-import { type AppContext, signedByUs } from "../context.js";
+import { type AppContext, inTx, signedByUs } from "../context.js";
 import { hmac, randomToken, safeEqual } from "../lib/crypto.js";
-import { normalizeUsMobile, normalizeUsPhone, pickTextingLine } from "../lib/phone.js";
+import { normalizeUsMobile, normalizeUsPhone, pickTextingLine, timeZoneOfNumber } from "../lib/phone.js";
 import { enqueue } from "../queue/queue.js";
-import { type Account, cleanEmail, cleanName, findByMobile, firstName, getAccount, isValidTimeZone, recordConsent, ValidationError } from "./accounts.js";
+import { type Account, cleanEmail, cleanName, deleteUnfinishedSignups, findByMobile, firstName, getAccount, isUsTimeZone, recordConsent, ValidationError } from "./accounts.js";
+import type { Invite } from "./invites.js";
 import { maskPhone } from "./messaging.js";
 import { hitRateLimit } from "./ratelimit.js";
 
@@ -47,7 +48,8 @@ export function validateSignup(input: SignupInput): CleanSignup {
   if (!ownerName) throw new ValidationError("Please enter your name.");
   if (!mobile) throw new ValidationError("Please enter a US mobile number.");
   const email = cleanEmail(input.email);
-  const timezone = input.timezone && isValidTimeZone(input.timezone) ? input.timezone : "America/New_York";
+  // Without JavaScript the form can't say. They can change it on their account page.
+  const timezone = input.timezone && isUsTimeZone(input.timezone) ? input.timezone : timeZoneOfNumber(mobile);
   return { ownerName, businessName: businessName || null, mobile, email, timezone };
 }
 
@@ -56,8 +58,11 @@ export function unconfirmedSignup(a: Pick<Account, "status" | "email_confirmed_a
   return a.status === "pending" && a.email_confirmed_at === null && a.billing_status === "none" && a.google_sub === null;
 }
 
-/** Start or restart a sign-up. Throws ValidationError only for badly formed input, never because an account exists. */
-export async function startSignup(ctx: AppContext, input: SignupInput): Promise<void> {
+/**
+ * Start or restart a sign-up. Throws ValidationError only for badly formed input, never because an account exists.
+ * With an invite, returns false if someone else finished signing up with it at the same moment: then nothing was started.
+ */
+export async function startSignup(ctx: AppContext, input: SignupInput, invite?: Invite): Promise<boolean> {
   const v = validateSignup(input);
   const agreedAt = input.consent?.granted ? ctx.clock.now() : null;
   let existing = await findByMobile(ctx, v.mobile);
@@ -68,9 +73,14 @@ export async function startSignup(ctx: AppContext, input: SignupInput): Promise<
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
         [v.ownerName, v.businessName, v.mobile, v.email, v.timezone, pickTextingLine(ctx.config.fromNumbers, v.mobile), ctx.clock.now(), agreedAt],
       );
-      await recordSignupConsent(ctx, r.rows[0]!.id, input);
-      await enqueue(ctx, "account.signup_email", { accountId: r.rows[0]!.id, kind: "confirm" });
-      return;
+      const id = r.rows[0]!.id;
+      if (invite && !(await useInvite(ctx, invite, id))) {
+        await deleteUnfinishedSignups(ctx.db, [id]);
+        return false;
+      }
+      await recordSignupConsent(ctx, id, input);
+      await enqueue(ctx, "account.signup_email", { accountId: id, kind: "confirm" });
+      return true;
     } catch (e) {
       // Two sign-ups for one new number at the same moment: the other one won.
       if ((e as { code?: string }).code !== "23505") throw e;
@@ -78,6 +88,7 @@ export async function startSignup(ctx: AppContext, input: SignupInput): Promise<
       if (!existing) throw e;
     }
   }
+  if (invite && !(await useInvite(ctx, invite, existing.id))) return false;
   if (unconfirmedSignup(existing)) {
     const upd = await ctx.db.query(
       `UPDATE accounts SET owner_name = $2, business_name = $3, email = $4, timezone = $5, sms_consent_at = $6, resume_nonce = NULL
@@ -87,10 +98,32 @@ export async function startSignup(ctx: AppContext, input: SignupInput): Promise<
     if (upd.rowCount) {
       await recordSignupConsent(ctx, existing.id, input);
       await enqueue(ctx, "account.signup_email", { accountId: existing.id, kind: "confirm" });
-      return;
+      return true;
     }
   }
   await enqueue(ctx, "account.signup_email", { accountId: existing.id, kind: "existing" });
+  return true;
+}
+
+/**
+ * Tie an invite to a sign-up and give it the free days it promised. An earlier sign-up made with the same invite
+ * whose email link was never opened is replaced: it was a typo, or someone who only had a look. An account that already
+ * has a plan doesn't use the invite up. Returns false when it has been used by someone else, or ended.
+ */
+async function useInvite(ctx: AppContext, invite: Invite, accountId: string): Promise<boolean> {
+  const now = ctx.clock.now();
+  return inTx(ctx, async (tc) => {
+    const inv = (await tc.db.query<Invite>(`SELECT * FROM invites WHERE id = $1 FOR UPDATE`, [invite.id])).rows[0];
+    if (!inv || inv.withdrawn_at || inv.expires_at <= now) return false;
+    if (inv.account_id && inv.account_id !== accountId) {
+      const other = (await tc.db.query<Account>(`SELECT * FROM accounts WHERE id = $1 FOR UPDATE`, [inv.account_id])).rows[0];
+      if (other && !unconfirmedSignup(other)) return false;
+      if (other) await deleteUnfinishedSignups(tc.db, [other.id]);
+    }
+    const mine = await tc.db.query(`UPDATE accounts SET trial_days = $2 WHERE id = $1 AND status = 'pending' AND billing_status = 'none' AND stripe_subscription_id IS NULL`, [accountId, inv.free_days]);
+    if (mine.rowCount) await tc.db.query(`UPDATE invites SET account_id = $2, signed_up_at = $3, opened_at = COALESCE(opened_at, $3) WHERE id = $1`, [inv.id, accountId, now]);
+    return true;
+  });
 }
 
 /** The answer to the form's texting box, with its words. The YES (or START) by text is recorded separately. */

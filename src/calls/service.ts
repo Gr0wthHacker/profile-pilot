@@ -10,7 +10,7 @@ import { CallEndedError, type CallState, type VoiceEvent, type VoicemailInput, t
 import { maskSensitive, plainSummary, spokenNumber, urgencyOf } from "./words.js";
 
 /**
- * Missed-call catching (Calls tier, $39). The owner forwards unanswered calls to their own
+ * Missed-call catching (Calls tier, $59). The owner forwards unanswered calls to their own
  * Profile Pilot number. We answer with a short greeting and three recorded prompts (name,
  * job and address, how urgent), then transcribe, summarise and text plus email the owner.
  *

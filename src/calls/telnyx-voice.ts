@@ -1,6 +1,6 @@
-import { createPublicKey, verify } from "node:crypto";
 import { WebhookAuthError } from "../adapters/types.js";
 import { readCapped, withTimeout } from "../lib/http.js";
+import { signedByTelnyx, telnyxKeys } from "../lib/telnyx-signature.js";
 import { CallEndedError, type CallState, type NumberOrderStatus, type VoiceAdapter, type VoiceEvent, type VoiceEventType } from "./types.js";
 
 /** A caller is waiting in silence while a command runs, and Telnyx is waiting for our webhook answer: give up early, once more, then let its retry come. */
@@ -23,7 +23,7 @@ const MAX_RECORDING_BYTES = 25 * 1024 * 1024;
  * What's still marked VERIFY needs a live account to confirm.
  */
 export class TelnyxVoice implements VoiceAdapter {
-  private publicKey;
+  private publicKeys;
 
   constructor(
     private apiKey: string,
@@ -34,8 +34,7 @@ export class TelnyxVoice implements VoiceAdapter {
     /** Telnyx's speak command takes a `Provider.Model.VoiceId` voice; Polly voices ignore `language`. */
     private ttsVoice = DEFAULT_TTS_VOICE,
   ) {
-    const raw = Buffer.from(publicKeyBase64, "base64");
-    this.publicKey = createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), raw]), format: "der", type: "spki" });
+    this.publicKeys = telnyxKeys(publicKeyBase64);
   }
 
   parseEvent(rawBody: string, headers: Record<string, string | string[] | undefined>): VoiceEvent | null {
@@ -44,7 +43,7 @@ export class TelnyxVoice implements VoiceAdapter {
     if (!sig || !ts) throw new WebhookAuthError("missing Telnyx signature headers");
     const age = Math.abs(Date.now() / 1000 - Number(ts));
     if (!Number.isFinite(age) || age > this.maxSkewSeconds) throw new WebhookAuthError("stale Telnyx webhook");
-    if (!verify(null, Buffer.from(`${ts}|${rawBody}`), this.publicKey, Buffer.from(sig, "base64"))) throw new WebhookAuthError("bad Telnyx signature");
+    if (!signedByTelnyx(this.publicKeys, ts, rawBody, sig)) throw new WebhookAuthError("bad Telnyx signature");
 
     const j = JSON.parse(rawBody) as {
       data?: {

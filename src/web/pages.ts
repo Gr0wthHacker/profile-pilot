@@ -1,9 +1,10 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { cancelsUnfinished } from "../services/unfinished.js";
 import { type AppContext, inTx } from "../context.js";
 import { randomToken, safeEqual } from "../lib/crypto.js";
 import { formatUsPhone, normalizeUsMobile } from "../lib/phone.js";
 import { localParts, localTime, shortDate } from "../lib/time.js";
-import { type Account, getAccount, needsCheckout, recordConsent, releaseMobile, saidStop, ValidationError } from "../services/accounts.js";
+import { type Account, getAccount, isServiceable, needsCheckout, recordConsent, releaseMobile, saidStop, ValidationError } from "../services/accounts.js";
 import { checkResumeToken, SIGN_IN_NEXT, type SignInNext, signInNext, startSignIn, startSignup, useResumeToken, validateSignup } from "../services/signup.js";
 import { hitRateLimit } from "../services/ratelimit.js";
 import { allowedPlan, annualOffered, applyCheckoutReturn, handleBillingEvent, priceLabel, startCheckout, trialDaysFor } from "../services/billing.js";
@@ -20,14 +21,21 @@ import {
   currentAccount,
   fields,
   formToken,
+  inviteCode,
   oauthBindingMatches,
   setSession,
   startOAuthBinding,
 } from "./session.js";
+import { findInvite, noteInviteOpened } from "../services/invites.js";
+import { invitedFacts, invitedValues, inviteOverPage, looksLikeAPerson } from "./invite.js";
 import { checkEmailPage, homePage, startPage } from "./site/pages.js";
 import { sendSite, siteFacts } from "./site/routes.js";
 import { smsDisclosure } from "./legal.js";
+import { leavingToken, noteAskedWhy } from "../services/feedback.js";
+import { leavingForm, registerLeaving } from "./leaving.js";
 import { registerAccountPages } from "./account.js";
+import { repeatTrial } from "../services/repeat-trial.js";
+import { registerRepeatTrial } from "./repeat-trial.js";
 import { finishOperatorSignIn } from "./operator.js";
 import { errorPage, html, page } from "./views.js";
 
@@ -56,39 +64,60 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
   async function stripeProblem(reply: FastifyReply, what: string, a: Account, e: unknown): Promise<FastifyReply> {
     const error = (e as Error).message;
     ctx.log.error(`${what} failed`, { accountId: a.id, error });
+    ctx.errors.capture(e, { where: what });
     if (!(await hitRateLimit(ctx, `alert:${what}`, 1, 3600_000))) await ctx.adapters.alerts.send({ title: `${what} failed: customers may be unable to pay`, detail: { accountId: a.id, error } }).catch(() => undefined);
     return send(reply, errorPage(`We couldn't open the payment page just now, and nothing was charged. Please try again in a few minutes. If it keeps happening, write to ${ctx.config.SUPPORT_EMAIL}.`), 503);
   }
 
   // ---------- Landing and sign-up ----------
 
-  /** The code from an invite link (/start?invite=CODE), so whoever was sent one has nothing to type. */
-  const inviteFrom = (req: FastifyRequest) => fields(req.query).invite;
+  /** The code in this very link, not one remembered from an earlier visit. */
+  const inviteInLink = (req: FastifyRequest) => fields(req.query).invite;
 
   app.get("/", async (req, reply) => {
     if (await current(req)) return reply.redirect("/onboarding");
-    return sendSite(req, reply, homePage(siteFacts(ctx), formToken(ctx, req, reply), { invite: inviteFrom(req) }), "private, no-cache");
+    if (await findInvite(ctx, inviteInLink(req))) return reply.redirect(`/start?invite=${encodeURIComponent(inviteInLink(req)!)}`);
+    // A personal invite remembered from an earlier visit goes along with the form, unless it has been used or is over.
+    const token = formToken(ctx, req, reply);
+    const code = inviteCode(ctx, req, reply);
+    const personal = await findInvite(ctx, code);
+    if (personal?.state === "open") return sendSite(req, reply, homePage(invitedFacts(ctx, personal.invite), token, invitedValues(personal.invite)), "no-store");
+    return sendSite(req, reply, homePage(siteFacts(ctx), token, { invite: personal ? undefined : code }), "private, no-cache");
   });
 
   app.get("/start", async (req, reply) => {
     if (await current(req)) return reply.redirect("/onboarding");
-    return sendSite(req, reply, startPage(siteFacts(ctx), formToken(ctx, req, reply), undefined, { invite: inviteFrom(req) }), "private, no-cache");
+    // A personal invite. Opening the link changes nothing: previews, scanners and second thoughts must not use it up.
+    const token = formToken(ctx, req, reply);
+    const code = inviteCode(ctx, req, reply);
+    const personal = await findInvite(ctx, code);
+    if (personal && personal.state !== "open") {
+      // Only the link itself says it's over. One remembered from an earlier visit is simply forgotten.
+      if (inviteInLink(req)) return sendSite(req, reply.code(410), inviteOverPage(ctx, personal.state), "no-store");
+      return sendSite(req, reply, startPage(siteFacts(ctx), token), "private, no-cache");
+    }
+    if (personal) {
+      if (looksLikeAPerson(req)) await noteInviteOpened(ctx, personal.invite.id);
+      return sendSite(req, reply, startPage(invitedFacts(ctx, personal.invite), token, undefined, invitedValues(personal.invite)), "no-store");
+    }
+    return sendSite(req, reply, startPage(siteFacts(ctx), token, undefined, { invite: code }), "private, no-cache");
   });
 
   // Someone reloading the address after an error on the form.
   app.get("/signup", async (_req, reply) => reply.redirect("/start"));
 
-  /** The sign-up form again, with what went wrong and what they'd typed. */
-  const signupPage = (token: string, error: string, values: Body) => startPage(siteFacts(ctx), token, error, values);
-
   app.post("/signup", async (req, reply) => {
     const b = fields(req.body);
     const token = formToken(ctx, req, reply);
+    const personal = await findInvite(ctx, b.invite);
+    if (personal && personal.state !== "open") return send(reply, inviteOverPage(ctx, personal.state), 410);
+    /** The sign-up form again, with what went wrong and what they'd typed. */
+    const signupPage = (token: string, error: string, values: Body) => startPage(personal ? invitedFacts(ctx, personal.invite) : siteFacts(ctx), token, error, values);
     if (!checkFormToken(ctx, req, b.form_token)) return send(reply, signupPage(token, "Your session expired. Please try again.", b), 400);
     const input = { ownerName: b.owner_name ?? "", businessName: b.business_name, mobile: b.mobile ?? "", email: b.email ?? "", timezone: b.timezone, consent: { text: smsDisclosure(siteFacts(ctx)), source: `ip:${req.ip}`, granted: b.sms_consent === "yes" } };
     try {
       const code = ctx.config.SIGNUP_INVITE_CODE;
-      if (code) {
+      if (code && !personal) {
         if (await hitRateLimit(ctx, `invite:ip:${req.ip}`, 20, 3600_000)) return send(reply, signupPage(token, "Too many tries from this network. Please try again in an hour.", b), 429);
         if (!safeEqual((b.invite ?? "").trim().toLowerCase(), code.trim().toLowerCase())) throw new ValidationError("That invite code isn't right. Check it and try again.");
       }
@@ -97,14 +126,14 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
       if (await hitRateLimit(ctx, `signup:ip:${req.ip}`, 5, 3600_000)) return send(reply, signupPage(token, "Too many sign-ups from this network. Please try again in an hour.", b), 429);
       if (await hitRateLimit(ctx, `signup:mobile:${mobile}`, 3, 24 * 3600_000)) return send(reply, signupPage(token, "Please try again tomorrow.", b), 429);
       // Same answer whether or not the number already has an account: the emailed link is the way in.
-      await startSignup(ctx, input);
+      if (!(await startSignup(ctx, input, personal?.invite))) return send(reply, inviteOverPage(ctx, "used"), 410);
     } catch (e) {
       if (e instanceof ValidationError) return send(reply, signupPage(token, e.message, b), 400);
       throw e;
     }
     return send(
       reply,
-      checkEmailPage(siteFacts(ctx)),
+      checkEmailPage(siteFacts(ctx), personal ? `/start?invite=${personal.invite.token}` : undefined),
     );
   });
 
@@ -144,14 +173,14 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
 
   function loginPage(token: string, error?: string, typed = "", next?: SignInNext): string {
     return page(
-      "Sign in",
+      error ? "Error: Sign in" : "Sign in",
       html`<h1>Sign in</h1>
 ${next === "cancel" ? html`<p>Sign in to cancel your account. The link we email you opens the cancel page.</p>` : ""}
 <form class="card" method="post" action="/login">
 <input type="hidden" name="form_token" value="${token}">${next ? html`<input type="hidden" name="next" value="${next}">` : ""}
 ${error ? html`<p class="error" role="alert" id="login_error">${error}</p>` : ""}
 <label for="who">Email or mobile number on your account</label>
-<input id="who" name="who" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="254" required value="${typed}" ${error ? html`aria-invalid="true" aria-describedby="login_error"` : ""}>
+<input id="who" name="who" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="254" required value="${typed}" ${error ? html`aria-invalid="true" aria-describedby="login_error" autofocus` : ""}>
 <button type="submit">Email me a sign-in link</button>
 <p class="muted">New phone, or lost your old one? This works without it: the link goes to your email.</p>
 </form>
@@ -185,7 +214,7 @@ ${error ? html`<p class="error" role="alert" id="login_error">${error}</p>` : ""
       page(
         "Check your email",
         html`<h1>Check your email</h1><div class="card"><p>If that's on a Profile Pilot account, we've emailed a sign-in link to the address on it. It works once, for one hour.</p>
-<p class="muted">Nothing after a few minutes? Check your spam folder, or <a href="${next ? `/login?next=${next}` : "/login"}">try again</a>. If you can't get into that email any more, write to ${ctx.config.SUPPORT_EMAIL}.</p></div>`,
+<p class="muted">Nothing after a few minutes? Check your spam folder, or <a href="${next ? `/login?next=${next}` : "/login"}">try again</a>. If you can't get into that email any more, write to ${ctx.config.SUPPORT_EMAIL}. ${ctx.config.SUPPORT_HOURS_TEXT}</p></div>`,
       ),
     );
   });
@@ -196,16 +225,19 @@ ${error ? html`<p class="error" role="alert" id="login_error">${error}</p>` : ""
   const STEPS = ["billing", "google", "location", "consent", "texting", "done"] as const;
   const notYet = (a: Account, step: (typeof STEPS)[number]) => STEPS.indexOf(onboardingStep(a, billingRequired)) < STEPS.indexOf(step);
 
-  /** The way out for someone who added a card and hasn't finished setting up: the history page, with its cancel button, isn't open to them yet. */
-  const leave = (a: Account) => (a.billing_status === "none" ? "" : html`<p class="muted">Changed your mind? <a href="/account/cancel">Cancel your account</a></p>`);
+  /** The way out of a setup page. Someone who hasn't finished can't open the history page, with its cancel button, yet; an owner changing profile or reconnecting can. */
+  const leave = (a: Account) =>
+    a.status === "active" ? html`<p class="muted"><a href="/history">Back to your history</a></p>` : (a.billing_status === "none" ? "" : html`<p class="muted">Changed your mind? <a href="/account/cancel">Cancel your account</a></p>`);
   /** Pick a plan and go to Stripe. What it says about today's charge must be true for this owner: a second sign-up gets no free days. */
   async function billingPage(a: Account, cancelled: boolean): Promise<string> {
     const days = await trialDaysFor(ctx, a);
     const trial = days > 0;
     const title = trial ? "Start your free trial" : a.stripe_subscription_id ? "Restart your subscription" : "Start your subscription";
+    const cycle = annualOffered(ctx) || annualOffered(ctx, "calls") ? "month or year" : "month";
     const today = trial
-      ? `${days} days free. You won't be charged today, and you can cancel any time by texting CANCEL.`
-      : "You've already had your free trial, so your card is charged today. You can cancel any time by texting CANCEL.";
+      ? `${days} days free, and you won't be charged today. After that your card is charged for the plan you pick, and again every ${cycle} until you cancel. Cancel any time by texting CANCEL or on our website.`
+      : `You've already had your free trial, so your card is charged today, and again every ${cycle} until you cancel. Cancel any time by texting CANCEL or on our website.`;
+    const finish = !cancelsUnfinished(ctx) ? "" : trial ? "If you don't finish setting up, we cancel your trial before it ends and you pay nothing." : a.status === "pending" ? "If you don't finish setting up, we cancel before your next payment." : "";
     const plans = ctx.config.CALLS_TIER_ENABLED ? (["pilot", "calls"] as const) : (["pilot"] as const);
     const what = {
       pilot: "Review replies you approve by text, photo posts, and a Monday report.",
@@ -213,7 +245,7 @@ ${error ? html`<p class="error" role="alert" id="login_error">${error}</p>` : ""
     };
     return page(
       title,
-      html`<h1>${title}</h1><div class="card"><p>${today}</p>
+      html`<h1>${title}</h1><div class="card"><p>${today}${finish ? ` ${finish}` : ""}</p>
 ${cancelled ? html`<p class="error" role="alert">Checkout was cancelled and nothing was charged. You can try again.</p>` : ""}
 ${plans.map((p) => {
   const name = p === "calls" ? "Pilot + Calls" : "Pilot";
@@ -221,7 +253,7 @@ ${plans.map((p) => {
   return html`<h2>${name}, ${priceLabel("month", p)}${annualOffered(ctx, p) ? ` or ${priceLabel("year", p)} (two months free)` : ""}</h2><p>${what[p]}</p>
 <a class="btn" href="/onboarding/billing?plan=${p}">${label("month")}</a>
 ${annualOffered(ctx, p) ? html`<p><a class="btn btn-quiet" href="/onboarding/billing?plan=${p}&interval=year">${label("year")}</a></p>` : ""}`;
-})}</div>`,
+})}<p class="muted">${ctx.config.REFUND_POLICY_TEXT}</p><p class="muted">You pay on Stripe's page. By starting, you agree to our <a href="/terms">Terms of service</a>. Our <a href="/privacy">Privacy policy</a> says what we keep.</p></div>`,
     );
   }
 
@@ -241,7 +273,7 @@ ${annualOffered(ctx, p) ? html`<p><a class="btn btn-quiet" href="/onboarding/bil
         "Finishing up",
         html`<h1>Finishing up</h1><div class="card"><p role="status">${tries < 20 ? "Your card went through. This page moves on by itself in a few seconds." : "This is taking longer than it should. You don't need to pay again."}</p>
 <a class="btn btn-quiet" href="${next}">Check now</a>
-${tries < 20 ? "" : html`<p class="muted">If this doesn't change in a few minutes, write to ${ctx.config.SUPPORT_EMAIL}.</p>`}</div>`,
+${tries < 20 ? "" : html`<p class="muted">If this doesn't change in a few minutes, write to ${ctx.config.SUPPORT_EMAIL}. ${ctx.config.SUPPORT_HOURS_TEXT}</p>`}</div>`,
       ),
     );
   }
@@ -249,13 +281,13 @@ ${tries < 20 ? "" : html`<p class="muted">If this doesn't change in a few minute
   const closingPage = () =>
     page(
       "Your account is closing",
-      html`<h1>Your account is closing</h1><div class="card"><p>We're ending your subscription, removing our access to your Google profile and deleting your data, and we'll email you when it's done, usually within a day.</p><p class="muted">Changed your mind? You can sign up again once it's closed. Questions: ${ctx.config.SUPPORT_EMAIL}</p></div>`,
+      html`<h1>Your account is closing</h1><div class="card"><p>We're ending your subscription, removing our access to your Google profile and deleting your data, and we'll email you when it's done, usually within a day.</p><p class="muted">Changed your mind? You can sign up again once it's closed. Questions: ${ctx.config.SUPPORT_EMAIL}. ${ctx.config.SUPPORT_HOURS_TEXT}</p></div>`,
     );
 
   const TEXTING_ERRORS: Record<string, string> = {
     limit: "You've asked for a few texts already. Please try again later.",
     wait: "We just sent it. Texts can take a minute or two to arrive.",
-    taken: "That number already has an account.",
+    taken: "That number already has an account. Sign in to that one, or use another number.",
     agree: "Tick the texting box first, or text START from your phone.",
     closing: "This account is already being closed, so its number can't be changed.",
   };
@@ -293,6 +325,7 @@ ${q.sent === "1" ? html`<p role="status"><strong>Sent again.</strong></p>` : ""}
 <p>We texted ${maskPhone(a.mobile)} from ${line}. Reply <strong>YES</strong> to finish setup.</p>
 <p class="muted">Save ${line} as "Profile Pilot" so you know it's us.</p>
 <form method="post" action="/onboarding/resend"><input type="hidden" name="csrf" value="${csrfFor(a)}"><button class="btn btn-quiet" type="submit">Text me again</button></form>
+<p><a class="btn btn-quiet" href="/onboarding">I've answered, check now</a></p>
 ${wrongNumber}</div>${leave(a)}`,
     );
   }
@@ -305,6 +338,7 @@ ${wrongNumber}</div>${leave(a)}`,
     const q = fields(req.query);
     if (q.checkout === "done" && needsCheckout(a)) return backFromCheckout(a, q, reply);
     const step = onboardingStep(a, billingRequired);
+    const lost = a.status === "active" && a.google_disconnected_at !== null;
     switch (step) {
       case "billing":
         return send(reply, await billingPage(a, q.checkout === "cancelled"));
@@ -312,10 +346,11 @@ ${wrongNumber}</div>${leave(a)}`,
         return send(
           reply,
           page(
-            "Connect Google",
-            html`<h1>Connect your Google profile</h1><div class="card">
-<p>Sign in with the Google account that owns or manages your business profile, and allow Profile Pilot to manage it.</p>
-<a class="btn" href="/auth/google/start">Connect Google</a></div>${leave(a)}`,
+            lost ? "Reconnect Google" : "Connect Google",
+            html`<h1>${lost ? "Reconnect your Google profile" : "Connect your Google profile"}</h1><div class="card">
+${lost ? html`<p><strong>We've lost access to your Google profile</strong>, so new reviews and photos are on hold. This happens when our permission is removed in your Google account.</p>` : ""}
+<p>Sign in with the Google account that owns or manages your business profile, and allow Profile Pilot to manage it. Leave the box about your business profile ticked.</p>
+<a class="btn" href="/auth/google/start">${lost ? "Reconnect Google" : "Connect Google"}</a></div>${leave(a)}`,
           ),
         );
       case "location":
@@ -334,7 +369,7 @@ ${wrongNumber}</div>${leave(a)}`,
     if (!a) return reply.redirect("/");
     // One subscription per account: once checkout has completed, card changes go through the billing portal.
     if (!needsCheckout(a) || a.status === "cancelled") return reply.redirect("/onboarding");
-    if (a.disputed_at) return send(reply, errorPage(`A card payment on this account is disputed, so a new subscription can't start yet and nothing was charged. Please write to ${ctx.config.SUPPORT_EMAIL}.`), 409);
+    if (a.disputed_at) return send(reply, errorPage(`A card payment on this account is disputed, so a new subscription can't start yet and nothing was charged. Please write to ${ctx.config.SUPPORT_EMAIL}. ${ctx.config.SUPPORT_HOURS_TEXT}`), 409);
     const q = fields(req.query);
     const interval = q.interval === "year" ? "year" : "month";
     let url;
@@ -416,6 +451,7 @@ ${wrongNumber}</div>${leave(a)}`,
     } catch (e) {
       if (e instanceof UserFacingError) return send(reply, errorPage(e.message), 400);
       ctx.log.error("google connect failed", { error: (e as Error).message });
+      ctx.errors.capture(e, { where: "google connect" });
       return send(reply, errorPage("We couldn't connect your Google profile. Please try again in a minute."), 400);
     }
     return reply.redirect("/onboarding");
@@ -457,7 +493,8 @@ ${locations.map(
   (l, i) =>
     html`<label class="check"><input type="radio" name="location" value="${l.accountName}|${l.locationId}" ${(a.google_location_id ? l.locationId === a.google_location_id : i === 0) ? html`checked` : ""} required> ${l.title}</label>`,
 )}</fieldset>
-<button type="submit">Use this profile</button></form>${leave(a)}`,
+<button type="submit">Use this profile</button></form>
+<p class="muted">Your business isn't in the list? <a href="/auth/google/start">Use a different Google account</a></p>${leave(a)}`,
       ),
     );
   });
@@ -483,8 +520,11 @@ ${locations.map(
     const a = await current(req);
     if (!a) return reply.redirect("/");
     if (notYet(a, "consent")) return reply.redirect("/onboarding");
+    if (await repeatTrial(ctx, a)) return reply.redirect("/onboarding/trial");
     return send(reply, consentPage(a));
   });
+
+  registerRepeatTrial(app, ctx, { send, notYet: (a) => notYet(a, "consent") });
 
   function consentPage(a: Account, error?: string): string {
     return page(
@@ -494,6 +534,7 @@ ${locations.map(
 <input type="hidden" name="csrf" value="${csrfFor(a)}">
 ${error ? html`<p class="error" role="alert">${error}</p>` : ""}
 <p>Profile: <strong>${a.google_location_title ?? ""}</strong></p>
+<p class="muted">Not your business? <a href="/onboarding/location">Pick a different profile</a></p>
 <label class="check"><input type="checkbox" name="consent" value="yes" required> <span>${CONSENT_TEXT}</span></label>
 <label class="check"><input type="checkbox" name="auto_reply" value="yes"> <span>${AUTO_REPLY_TEXT} <em>(Optional.)</em></span></label>
 <p class="muted">${FREE_NOTICE}</p>
@@ -507,6 +548,7 @@ ${error ? html`<p class="error" role="alert">${error}</p>` : ""}
     const b = fields(req.body);
     if (!a || !csrfOk(a, b.csrf)) return reply.redirect("/");
     if (notYet(a, "consent")) return reply.redirect("/onboarding");
+    if (await repeatTrial(ctx, a)) return reply.redirect("/onboarding/trial");
     if (b.consent !== "yes") return send(reply, consentPage(a, "Please tick the box to continue."), 400);
     try {
       await giveConsent(ctx, a.id, `ip:${req.ip}`, { autoReply: b.auto_reply === "yes" });
@@ -611,16 +653,26 @@ ${error ? html`<p class="error" role="alert">${error}</p>` : ""}
     }
     if (a.disputed_at) {
       out.push(
-        html`<div class="banner" role="status"><strong>A card payment on this account is disputed.</strong> Review replies and posts are on hold while it's looked into. Questions: <a href="mailto:${ctx.config.SUPPORT_EMAIL}">${ctx.config.SUPPORT_EMAIL}</a></div>`,
+        html`<div class="banner" role="status"><strong>A card payment on this account is disputed.</strong> Review replies and posts are on hold while it's looked into. Questions: <a href="mailto:${ctx.config.SUPPORT_EMAIL}">${ctx.config.SUPPORT_EMAIL}</a>. ${ctx.config.SUPPORT_HOURS_TEXT}</div>`,
       );
     } else if (a.billing_paused_at) {
       out.push(
         html`<div class="banner" role="status"><strong>Your subscription is paused.</strong> Review drafts and photo posts are on hold until you resume it.<form method="post" action="/billing/portal"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Resume</button></form></div>`,
       );
     }
+    const step = onboardingStep(a, billingRequired);
+    if (step === "google" || step === "location" || step === "consent") {
+      const [what, until, todo] =
+        step === "consent"
+          ? ["We need your permission for this profile.", "you give it", "Give permission"]
+          : step === "location"
+            ? ["Pick which business profile to use.", "you do", "Pick a profile"]
+            : ["We've lost access to your Google profile.", "you reconnect it", "Reconnect Google"];
+      out.push(html`<div class="banner" role="status"><strong>${what}</strong> New reviews and photos are on hold until ${until}.<p><a class="btn" href="/onboarding">${todo}</a></p></div>`);
+    }
     if (a.operator_hold_at) {
       out.push(
-        html`<div class="banner" role="status"><strong>Your account is on hold.</strong> Review replies and posts are paused for now. Questions: <a href="mailto:${ctx.config.SUPPORT_EMAIL}">${ctx.config.SUPPORT_EMAIL}</a></div>`,
+        html`<div class="banner" role="status"><strong>Your account is on hold.</strong> Review replies and posts are paused for now. Questions: <a href="mailto:${ctx.config.SUPPORT_EMAIL}">${ctx.config.SUPPORT_EMAIL}</a>. ${ctx.config.SUPPORT_HOURS_TEXT}</div>`,
       );
     }
     if (a.payment_action_url && a.billing_status === "past_due") {
@@ -638,7 +690,8 @@ ${error ? html`<p class="error" role="alert">${error}</p>` : ""}
   app.get("/history", async (req, reply) => {
     const a = await current(req);
     if (!a) return reply.redirect("/login");
-    if (a.status === "cancelled" || onboardingStep(a, billingRequired) !== "done") return reply.redirect("/onboarding");
+    // Once they've finished setup this page stays open to them, whatever happens to Google or the card: it says what is wrong and holds the way to fix it.
+    if (a.status !== "active") return reply.redirect("/onboarding");
     const msgs = await ctx.db.query<{ direction: string; kind: string; body: string; created_at: Date; status: string }>(
       `SELECT direction, kind, body, created_at, status FROM messages WHERE account_id = $1 ORDER BY created_at DESC LIMIT 60`,
       [a.id],
@@ -651,6 +704,8 @@ ${error ? html`<p class="error" role="alert">${error}</p>` : ""}
     );
     const when = (d: Date) => `${shortDate(localParts(d, a.timezone))}, ${localTime(d, a.timezone)}`;
     const billing = billingLabel(a);
+    const working = isServiceable(a); // on hold, a photo would only get "not active" back
+    const count = (n: number | undefined, one: string, many: string) => `${n ?? 0} ${n === 1 ? one : many}`;
     const csrf = csrfFor(a);
     return send(
       reply,
@@ -658,9 +713,9 @@ ${error ? html`<p class="error" role="alert">${error}</p>` : ""}
         "History",
         html`<h1>${a.google_location_title ?? "Your profile"}</h1>
 ${banners(a, csrf)}
-<p class="muted">${billing} · ${replies.rows[0]?.n ?? 0} replies posted · ${photoCount.rows[0]?.n ?? 0} photos posted</p>
-<p class="muted">Your texting line: <strong>${formatUsPhone(a.texting_line)}</strong>. Text it a job photo any time.</p>
-<p class="muted"><a href="/card">Print a QR code for reviews</a></p>
+<p class="muted">${billing} · ${count(replies.rows[0]?.n, "reply", "replies")} posted · ${count(photoCount.rows[0]?.n, "photo", "photos")} posted</p>
+<p class="muted">Your texting line: <strong>${formatUsPhone(a.texting_line)}</strong>.${working ? " Text it a job photo any time, or HELP for what else you can text." : ""}</p>
+${working ? html`<p class="muted"><a href="/card">Print a QR code for reviews</a></p>` : ""}
 ${ctx.config.CALLS_TIER_ENABLED && a.plan === "calls" ? html`<p class="muted">Missed-call line: ${a.voice_number ? html`<strong>${formatUsPhone(a.voice_number)}</strong>. ${a.forwarding_verified_at ? "Call forwarding works." : "Call forwarding isn't on yet."} <a href="/calls/setup">Call forwarding setup</a>` : "being set up."}</p>` : ""}
 <h2>Texts</h2><div class="card"><ul class="log">
 ${msgs.rows.length ? msgs.rows.map((m) => html`<li><div class="tag">${m.direction === "out" ? "Profile Pilot" : "You"} · ${when(m.created_at)}${m.status === "failed" ? " · not delivered" : ""}</div><div class="text">${m.body}</div></li>`) : html`<li class="muted">No texts yet.</li>`}
@@ -700,6 +755,7 @@ ${photos.rows.length ? html`<h2>Photos posted</h2><div class="card"><ul class="l
         "Cancel Profile Pilot",
         html`<h1>Cancel Profile Pilot?</h1><div class="card">
 <p>We'll stop texting you, cancel your subscription, remove our access to your Google profile, and delete the photos and review text we stored. Replies and photos already on Google stay there.</p>
+${a.billing_status === "none" || a.billing_status === "trialing" ? "" : html`<p>${ctx.config.REFUND_POLICY_TEXT}</p>`}
 <p>This happens straight away and can't be undone. If you want a copy of your data first, <a href="/account">download it</a>.</p>
 <p class="muted">We keep your name, mobile number, email and the record of what you agreed to for ${ctx.config.CONSENT_RETENTION_YEARS} years, as proof that we had your permission to text you. Then we delete those too.</p>
 <form method="post" action="/account/cancel"><input type="hidden" name="csrf" value="${csrfFor(a)}"><button class="btn danger btn-quiet" type="submit">Yes, cancel my account</button></form>
@@ -715,7 +771,9 @@ ${photos.rows.length ? html`<h2>Photos posted</h2><div class="card"><ul class="l
     await requestCancellation(ctx, a.id, "cancelled on the web");
     await ctx.db.query(`UPDATE accounts SET session_version = session_version + 1 WHERE id = $1`, [a.id]);
     clearSession(ctx, reply);
-    return send(reply, page("Cancelled", html`<h1>You're cancelled</h1><div class="card"><p>We're removing our access to your Google profile and deleting your data now, and we'll email you when it's done. Thanks for trying Profile Pilot.</p><p class="muted">Changed your mind later? You can sign up again any time.</p></div>`));
+    // The question comes after everything is done, and they can close the page: it must never stand between someone and the way out.
+    await noteAskedWhy(ctx, a.id);
+    return send(reply, page("Cancelled", html`<h1>You're cancelled</h1><div class="card"><p>We're removing our access to your Google profile and deleting your data now, and we'll email you when it's done. Thanks for trying Profile Pilot.</p><p class="muted">Changed your mind later? You can sign up again any time.</p></div>${leavingForm(leavingToken(ctx, a.id))}`));
   });
 
   // Signing out ends every session for the account (on every device), so a lost phone can be signed out from a laptop.
@@ -727,6 +785,7 @@ ${photos.rows.length ? html`<h2>Photos posted</h2><div class="card"><ul class="l
     return reply.redirect("/");
   });
 
+  registerLeaving(app, ctx, send);
   registerAccountPages(app, ctx, send);
 
   // ---------- Local development only ----------

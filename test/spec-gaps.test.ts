@@ -48,7 +48,7 @@ describe("tone check at setup", () => {
 
     const voice = t.mocks.llm.drafts.at(-1)!.pastReplies;
     expect(voice).toEqual(["Reply 0", "Reply 19", "Reply 18", "Reply 17", "Reply 16", "Reply 15", "Reply 14", "Reply 13", "Reply 12", "Reply 11"]);
-    expect(lastText(t)).toContain('New 4-star review from Pat D.: "Waiting 44"');
+    expect(lastText(t)).toContain('Older 4-star review from Pat D.: "Waiting 44"');
     const d = await t.ctx.db.query<{ onboarding_sample: boolean }>(`SELECT onboarding_sample FROM review_drafts`);
     expect(d.rows).toEqual([{ onboarding_sample: true }]);
   });
@@ -112,7 +112,7 @@ describe("day 12", () => {
     expect(textsTo(t)).toHaveLength(0);
     t.clock.set(new Date("2026-12-03T13:01:00Z")); // 8:01 a.m. Thursday
     await drain(t.ctx);
-    expect(lastText(t)).toBe("Your Profile Pilot trial ends on Dec 5, then it's $24 a month. Text a job photo any time and I'll post it. To cancel, reply CANCEL.");
+    expect(lastText(t)).toBe("Your Profile Pilot trial ends on Dec 5, then it's $39 a month. Text a job photo any time and I'll post it. To cancel, reply CANCEL.");
   });
 
   it("a trial that was moved since doesn't get the old date", async () => {

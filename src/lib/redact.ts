@@ -5,8 +5,9 @@
 const RULES: Array<[RegExp, string]> = [
   [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 [key]"],
   [/\b(sk|rk|pk|whsec|KEY|xox[a-z])[-_][A-Za-z0-9_-]{10,}/g, "[key]"],
-  [/([?&](?:code|state|token|key|sig|signature|t|k|X-Amz-[A-Za-z]+)=)[^&\s"']+/g, "$1[hidden]"],
-  [/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g, "[email]"],
+  [/([?&](?:code|state|(?:[a-z]+_)?(?:token|key|secret)|sig|signature|t|k|X-Amz-[A-Za-z]+)=)[^&\s"']+/g, "$1[hidden]"],
+  // Any letter, not just English ones: rené@exämple.com is an address too.
+  [/[\p{L}\p{N}._%+-]{1,64}@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu, "[email]"],
   [/\+\d{7,11}(\d{4})\b/g, "[phone ..$1]"],
   [/(?<![\w.-])(?:1[ .-]?)?\(?\d{3}\)?[ .-]\d{3}[ .-](\d{4})(?![\w-])/g, "[phone ..$1]"],
 ];
