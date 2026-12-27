@@ -12,7 +12,7 @@ export type GoogleTokens = {
   accessToken: string;
   refreshToken?: string;
   expiresAt: Date;
-  idToken?: { sub: string; email?: string };
+  idToken?: { sub: string; email?: string; emailVerified?: boolean };
   /** Space-separated scopes Google actually granted (the owner can untick one). */
   scope?: string;
 };
@@ -39,13 +39,43 @@ export type GoogleReview = {
 
 export type GoogleMediaItem = { name: string; sourceUrl?: string; createTime?: Date; category?: string };
 
-export type GoogleLocalPost = { name: string; summary: string; createTime: Date; searchUrl?: string };
+/** Google moderates posts too: PROCESSING isn't showing yet, REJECTED never will. */
+export type LocalPostState = "LIVE" | "PROCESSING" | "REJECTED";
+
+export type GoogleLocalPost = { name: string; summary: string; createTime: Date; searchUrl?: string; state?: LocalPostState };
 
 export type ReplyState = "PENDING" | "APPROVED" | "REJECTED";
 
 export type DailyMetric = "CALL_CLICKS" | "WEBSITE_CLICKS" | "BUSINESS_DIRECTION_REQUESTS";
 
 export type MetricSeries = Record<DailyMetric, Array<{ date: string; value: number }>>;
+
+// Owner tools: the profile itself (Business Information v1) and whether Google shows it (Verifications v1).
+
+/** Google leaves out zero fields: midnight at the start of the day is {}. 24:00 is midnight at the end of it. */
+export type GoogleTimeOfDay = { hours?: number; minutes?: number };
+export type GoogleDate = { year: number; month: number; day: number };
+export type GoogleHoursPeriod = { openDay: string; openTime?: GoogleTimeOfDay; closeDay: string; closeTime?: GoogleTimeOfDay };
+/** endDate may be at most one day after startDate, so days closed in a row are one period each. */
+export type GoogleSpecialHours = { startDate: GoogleDate; endDate?: GoogleDate; closed?: boolean; openTime?: GoogleTimeOfDay; closeTime?: GoogleTimeOfDay };
+
+export type GoogleProfile = {
+  title: string;
+  primaryPhone?: string;
+  websiteUri?: string;
+  category?: { name: string; displayName: string };
+  regularHours: GoogleHoursPeriod[];
+  specialHours: GoogleSpecialHours[];
+  openStatus?: string; // OPEN | CLOSED_TEMPORARILY | CLOSED_PERMANENTLY
+  newReviewUri?: string;
+  /** Undefined when Google left it out, which can also mean false. */
+  hasVoiceOfMerchant?: boolean;
+  /** What customers see differs from these values: getGoogleUpdated says how. */
+  hasGoogleUpdated: boolean;
+};
+
+/** Whether Google shows the profile and lets edits through. "unknown": Google's answer named no reason. */
+export type ProfileStanding = "ok" | "suspended" | "disabled" | "unverified" | "verifying" | "duplicate" | "review" | "unknown";
 
 export interface GoogleBusinessAdapter {
   authUrl(params: { state: string; redirectUri: string; purpose: "connect" | "login" }): string;
@@ -58,6 +88,7 @@ export interface GoogleBusinessAdapter {
   enableNotifications(accessToken: string, accountName: string): Promise<void>;
 
   disableNotifications(accessToken: string, accountName: string): Promise<void>;
+  /** One review. Google leaves the reply's moderation state and policy reason out here; only listReviews has them. */
   getReview(accessToken: string, reviewName: string): Promise<GoogleReview>;
   /** One page of reviews, newest-updated first (Google caps a page at 50). Pass nextPageToken back for the next page. */
   listReviews(
@@ -79,6 +110,13 @@ export interface GoogleBusinessAdapter {
   /** The location's newest local posts (anyone's, not just ours), newest first. */
   listLocalPosts(accessToken: string, accountName: string, locationId: string, pageSize?: number): Promise<GoogleLocalPost[]>;
 
+  getProfile(accessToken: string, locationId: string): Promise<GoogleProfile>;
+  /** Replaces the whole list of special hours, so always pass the ones already there too. */
+  updateSpecialHours(accessToken: string, locationId: string, periods: GoogleSpecialHours[]): Promise<void>;
+  /** The profile as customers see it, with the fields that differ from the owner's values and those still being published. */
+  getGoogleUpdated(accessToken: string, locationId: string): Promise<{ profile: GoogleProfile; differs: string[]; pending: string[] }>;
+  getStanding(accessToken: string, locationId: string): Promise<ProfileStanding>;
+
   /** Daily metrics for an inclusive date range (YYYY-MM-DD). Fetched live; never stored. */
   fetchDailyMetrics(accessToken: string, locationId: string, start: string, end: string): Promise<MetricSeries>;
 }
@@ -98,9 +136,31 @@ export type InboundSms = {
   media: Array<{ url: string; contentType?: string; size?: number }>;
 };
 
+/** Why a text can't get through. The first two are about the owner's phone, the last two about us. */
+export type TextFailure = "blocked" | "bad_number" | "content" | "sender" | "carrier";
+
+/** What the carrier finally said about a text we sent. */
+export type DeliveryReceipt = { providerId: string; status: "delivered" | "failed" | "unconfirmed"; code?: string; detail?: string; reason?: TextFailure };
+
+export type SmsEvent = { type: "inbound"; sms: InboundSms } | { type: "receipt"; receipt: DeliveryReceipt } | { type: "ignored" };
+
+/** A provider refused a message for a reason that trying again can't change. */
+export class SendRejectedError extends Error {
+  constructor(
+    message: string,
+    public reason: TextFailure | "bad_address",
+    public code?: string,
+  ) {
+    super(message);
+  }
+}
+
 export interface SmsAdapter {
+  /** Throws SendRejectedError when a retry can't help. */
   send(input: { from: string; to: string; text: string }): Promise<{ providerId: string }>;
-  /** Parse and authenticate an inbound webhook. Returns null for events we ignore (delivery receipts etc). */
+  /** Authenticate a webhook, then say what it is: a text to us, or a receipt for one of ours. */
+  parseWebhook(rawBody: string, headers: Record<string, string | string[] | undefined>): SmsEvent;
+  /** parseWebhook for callers that only care about texts to us: null for anything else. */
   parseInbound(rawBody: string, headers: Record<string, string | string[] | undefined>): InboundSms | null;
   downloadMedia(url: string): Promise<{ data: Buffer; contentType?: string }>;
 }
@@ -110,6 +170,7 @@ export class WebhookAuthError extends Error {}
 // ---------- Email ----------
 
 export interface EmailAdapter {
+  /** Throws SendRejectedError when the address is dead or has been suppressed. */
   send(input: { to: string; subject: string; text: string }): Promise<{ providerId?: string }>;
 }
 
@@ -132,7 +193,36 @@ export type DraftInput = {
   reviewerFirstName: string;
   reviewText: string;
   pastReplies: string[];
+  /** Second try: what was wrong with the first draft. */
+  fix?: string[];
+  /** The model declined with the review's text in front of it, so the text is left out and the reply has to be a neutral one. */
+  textWithheld?: boolean;
+  /** The owner asked for a change to this draft ("make it shorter"). Their words, so facts and offers in them are fine to use. */
+  revise?: { draft: string; request: string };
 };
+
+export type DraftOutput = {
+  /** The reply, in the review's own language. */
+  reply: string;
+  /** Two-letter code of the review's language, when the model said. */
+  language?: string;
+  /** For a review that isn't in English: what it says, and what the reply says, for the owner. */
+  reviewEnglish?: string;
+  replyEnglish?: string;
+};
+
+export type CaptionOutput = {
+  caption: string;
+  /** Set when the photo shouldn't go on a public page as it is, in a few words that fit after "it looks like it shows". */
+  holdBack?: string;
+};
+
+/** The model refused to write this. The same request will be refused again; a different one may not be. */
+export class LlmDeclinedError extends Error {
+  constructor(public category?: string | null) {
+    super(`The model declined to write this text${category ? ` (${category})` : ""}`);
+  }
+}
 
 export type CaptionInput = {
   businessName: string;
@@ -141,8 +231,8 @@ export type CaptionInput = {
 };
 
 export interface LlmAdapter {
-  draftReviewReply(input: DraftInput): Promise<string>;
-  writeCaption(input: CaptionInput): Promise<string>;
+  draftReviewReply(input: DraftInput): Promise<DraftOutput>;
+  writeCaption(input: CaptionInput): Promise<CaptionOutput>;
   /** Calls tier: turn the caller's three recorded answers into a one-line alert. */
   summarizeVoicemail(input: VoicemailInput): Promise<VoicemailSummary>;
 }
@@ -158,16 +248,23 @@ export type BillingEvent = (
       subscriptionId: string;
       status: string;
       trialEnd: Date | null;
+      /** When the subscription started. Undefined means not reported. */
+      startedAt?: Date;
       /** When the current period ends and the next charge is due. Undefined means not reported (kept as is). */
       periodEnd?: Date;
       plan?: Plan;
       interval?: BillingInterval;
-      /** Stripe's pause_collection is set: the subscription stays "active" but nothing is collected. Undefined means not reported (kept as is). */
+      /** Collection is paused, or the subscription itself is (Stripe's portal can do either). Undefined means not reported (kept as is). */
       collectionPaused?: boolean;
+      /** Set to end on this date (cancelled in the portal, still running). Null: not ending. Undefined: not reported. */
+      endsAt?: Date | null;
     }
-  | { type: "subscription_deleted"; customerId: string; subscriptionId: string }
-  | { type: "trial_will_end"; customerId: string; trialEnd: Date | null }
+  /** `reason` is Stripe's: cancellation_requested, payment_failed, payment_disputed... */
+  | { type: "subscription_deleted"; accountId?: string; customerId: string; subscriptionId: string; reason?: string }
+  | { type: "trial_will_end"; accountId?: string; customerId: string; trialEnd: Date | null }
   | { type: "payment_failed"; customerId: string; subscriptionId?: string }
+  /** The bank wants the owner to confirm the payment (3D Secure). `url` is Stripe's hosted page for it. */
+  | { type: "payment_action_required"; customerId: string; subscriptionId?: string; url?: string }
   | { type: "checkout_expired"; accountId: string; customerId?: string }
   /** A card payment was disputed (charge.dispute.created). Stripe's dispute names the charge, not the customer. */
   | { type: "dispute_opened"; disputeId: string; chargeId?: string; customerId?: string; status: string; reason?: string; amount?: number; currency?: string }
@@ -191,8 +288,16 @@ export interface BillingAdapter {
   createCheckout(input: { accountId: string; email: string; customerId?: string; plan: Plan; interval: BillingInterval; successUrl: string; cancelUrl: string; trialDays: number }): Promise<{ url: string }>;
   createPortal(input: { customerId: string; returnUrl: string }): Promise<{ url: string }>;
   cancelSubscription(subscriptionId: string): Promise<void>;
+  /** Move the end of a running trial. Fails if the subscription isn't in its trial any more. */
+  extendTrial(subscriptionId: string, trialEnd: Date): Promise<void>;
   /** The Stripe customer a charge belongs to (a dispute event only names the charge). Null if the charge has none. */
   customerForCharge(chargeId: string): Promise<string | null>;
+  /** What a finished Checkout did, read straight from Stripe, for an owner who is back before the webhook. Null while it isn't complete. */
+  completedCheckout(sessionId: string): Promise<BillingEvent[] | null>;
+  /** Receipts and Stripe's own emails go to the address on the customer, so it follows a change here. */
+  updateCustomer(customerId: string, input: { email: string; name: string }): Promise<void>;
+  /** Compare the configured prices with what our pages say. Returns one line per problem; empty when all is well. */
+  checkPrices(expected: Record<Plan, Record<BillingInterval, number>>): Promise<string[]>;
   parseWebhook(rawBody: string, signature: string | undefined): BillingEvent;
 }
 

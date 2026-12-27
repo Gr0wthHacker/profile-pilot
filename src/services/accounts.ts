@@ -2,6 +2,7 @@ import { GoogleGrantRevokedError } from "../adapters/types.js";
 import type { AppContext } from "../context.js";
 import type { Db } from "../db/db.js";
 import { normalizeUsPhone, pickTextingLine } from "../lib/phone.js";
+import { stripContactsAndLinks } from "../lib/text.js";
 
 export type Account = {
   id: string;
@@ -14,6 +15,8 @@ export type Account = {
   status: "pending" | "active" | "cancelled" | "deleted";
   texting_line: string;
   sms_opt_in_at: Date | null;
+  /** The texting box on the form was ticked, or they texted START. Until then we never text first. */
+  sms_consent_at: Date | null;
   sms_opted_out_at: Date | null;
   opt_in_prompted_at: Date | null;
   consent_at: Date | null;
@@ -49,6 +52,18 @@ export type Account = {
   email_confirmed_at: Date | null;
   disputed_at: Date | null;
   billing_paused_at: Date | null;
+  billing_ended_at: Date | null;
+  subscription_ends_at: Date | null;
+  /** When Stripe says the current subscription started. */
+  subscription_started_at: Date | null;
+  payment_action_url: string | null;
+  pending_mobile: string | null;
+  pending_mobile_at: Date | null;
+  pending_email: string | null;
+  holiday_prompts_off_at: Date | null;
+  link_mentioned_at: Date | null;
+  operator_hold_at: Date | null;
+  first_paid_at: Date | null;
 };
 
 export class ValidationError extends Error {}
@@ -70,7 +85,7 @@ export async function findByMobile(ctx: AppContext, mobile: string): Promise<Acc
 }
 
 export async function createAccount(ctx: AppContext, input: { ownerName: string; businessName?: string; mobile: string; email: string; timezone?: string }): Promise<Account> {
-  const ownerName = input.ownerName.trim();
+  const ownerName = cleanName(input.ownerName, "your name");
   const email = input.email.trim().toLowerCase();
   const mobile = normalizeUsPhone(input.mobile);
   if (!ownerName) throw new ValidationError("Please enter your name.");
@@ -81,8 +96,8 @@ export async function createAccount(ctx: AppContext, input: { ownerName: string;
   let r;
   try {
     r = await ctx.db.query<Account>(
-      `INSERT INTO accounts (owner_name, business_name, mobile, email, timezone, texting_line, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+      `INSERT INTO accounts (owner_name, business_name, mobile, email, timezone, texting_line, created_at, sms_consent_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $7) RETURNING *`,
       [ownerName, input.businessName?.trim() || null, mobile, email, tz, pickTextingLine(ctx.config.fromNumbers, mobile), ctx.clock.now()],
     );
   } catch (e) {
@@ -93,7 +108,35 @@ export async function createAccount(ctx: AppContext, input: { ownerName: string;
   return r.rows[0]!;
 }
 
-function isValidTimeZone(tz: string): boolean {
+export function firstName(full: string): string {
+  return full.trim().split(/\s+/)[0] ?? full;
+}
+
+/** Longest name, business name and email we keep. Far past anything real, and short enough to go in a text. */
+const MAX_NAME = 80;
+const MAX_EMAIL = 254;
+
+/**
+ * A person's or business's name as typed. Names go into emails and texts we send, some of them to an address
+ * nobody has confirmed yet, so a name that carries a link would make us deliver someone's phishing.
+ */
+export function cleanName(raw: string, what: "your name" | "the business name"): string {
+  const v = raw.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
+  if (v.length > MAX_NAME) throw new ValidationError(`Please shorten ${what} to ${MAX_NAME} characters or fewer.`);
+  // "evil.com" becomes a link in most mail apps. A business may really be called that; a person isn't.
+  const linkish = what === "your name" && stripContactsAndLinks(v).includes("[link removed]");
+  if (linkish || /[<>@\\]|:\/\/|\bwww\.|\.[a-z]{2,}\//i.test(v)) throw new ValidationError(`Please enter ${what} without links or symbols like @ and <.`);
+  return v;
+}
+
+export function cleanEmail(raw: string): string {
+  const v = raw.trim().toLowerCase();
+  if (v.length > MAX_EMAIL || !/^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+$/.test(v)) throw new ValidationError("Please enter a valid email address.");
+  return v;
+}
+
+export function isValidTimeZone(tz: string): boolean {
+  if (tz.length > 64) return false;
   try {
     new Intl.DateTimeFormat("en-US", { timeZone: tz });
     return true;
@@ -102,23 +145,48 @@ function isValidTimeZone(tz: string): boolean {
   }
 }
 
-export function firstName(full: string): string {
-  return full.trim().split(/\s+/)[0] ?? full;
+/** A sign-up with no card and nothing connected: it holds its mobile number for nobody. */
+export function unfinishedSignup(a: Pick<Account, "status" | "billing_status" | "google_refresh_token_enc">): boolean {
+  return a.status === "pending" && a.billing_status === "none" && a.google_refresh_token_enc === null;
+}
+
+/** Delete unfinished sign-ups and what hangs off them. Callers pick the ids; run it in a transaction. */
+export async function deleteUnfinishedSignups(db: Db, ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  for (const table of ["messages", "consent_records", "oauth_states"]) await db.query(`DELETE FROM ${table} WHERE account_id = ANY($1::uuid[])`, [ids]);
+  await db.query(`DELETE FROM accounts WHERE id = ANY($1::uuid[]) AND status = 'pending'`, [ids]);
+}
+
+/** Free a mobile number held only by an unfinished sign-up, for an owner moving their account to it. Returns false if a real account has it. */
+export async function releaseMobile(ctx: AppContext, mobile: string, keepId: string): Promise<boolean> {
+  return ctx.db.tx(async (t) => {
+    const r = await t.query<Account>(`SELECT * FROM accounts WHERE mobile = $1 AND status <> 'deleted' AND id <> $2 FOR UPDATE`, [mobile, keepId]);
+    const other = r.rows[0];
+    if (!other) return true;
+    if (!unfinishedSignup(other)) return false;
+    await deleteUnfinishedSignups(t, [other.id]);
+    return true;
+  });
 }
 
 export function businessName(a: Account): string {
   return a.google_location_title ?? a.business_name ?? `${firstName(a.owner_name)}'s business`;
 }
 
-/**
- * Whether we should do work for this account right now: active, texting opted in,
- * a profile connected, consent given and billing in good standing.
- */
 /** A trial or paid subscription is in place: the card step is done. */
 export function billingLive(a: Pick<Account, "billing_status">): boolean {
   return a.billing_status === "trialing" || a.billing_status === "active" || a.billing_status === "past_due";
 }
 
+/** No subscription Stripe could still charge: the way forward is Checkout, not the billing portal. */
+export function needsCheckout(a: Pick<Account, "billing_status">): boolean {
+  return ["none", "incomplete", "incomplete_expired", "canceled"].includes(a.billing_status);
+}
+
+/**
+ * Whether we should do work for this account right now: active, texting opted in,
+ * a profile connected, consent given and billing in good standing.
+ */
 export function isServiceable(a: Account): boolean {
   return (
     a.status === "active" &&
@@ -133,9 +201,9 @@ export function isServiceable(a: Account): boolean {
   );
 }
 
-/** A card dispute is open, or collection is paused in Stripe: no drafting or posting, as for an unpaid account. */
-export function onBillingHold(a: Pick<Account, "disputed_at" | "billing_paused_at">): boolean {
-  return a.disputed_at !== null || a.billing_paused_at !== null;
+/** A card dispute is open, collection is paused in Stripe, or we put the account on hold: no drafting or posting, as for an unpaid account. */
+export function onBillingHold(a: Pick<Account, "disputed_at" | "billing_paused_at"> & Partial<Pick<Account, "operator_hold_at">>): boolean {
+  return a.disputed_at !== null || a.billing_paused_at !== null || Boolean(a.operator_hold_at);
 }
 
 /** Everything but the Google connection is in order: work should wait for a reconnect, not be dropped. */
@@ -199,13 +267,20 @@ export async function markGoogleDisconnected(ctx: AppContext, account: Account):
   });
 }
 
-export async function recordConsent(ctx: AppContext, accountId: string, kind: string, granted: boolean, textShown: string, source?: string, db: Db = ctx.db): Promise<void> {
-  await db.query(`INSERT INTO consent_records (account_id, kind, granted, text_shown, source, created_at) VALUES ($1, $2, $3, $4, $5, $6)`, [
-    accountId,
-    kind,
-    granted,
-    textShown,
-    source ?? null,
-    ctx.clock.now(),
-  ]);
+export async function recordConsent(ctx: AppContext, accountId: string, kind: string, granted: boolean, textShown: string, source?: string, db: Db = ctx.db, phone?: string): Promise<void> {
+  // The number is stored with the record: consent is for that number, and the account's can change.
+  await db.query(
+    `INSERT INTO consent_records (account_id, kind, granted, text_shown, source, created_at, phone)
+     VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, (SELECT mobile FROM accounts WHERE id = $1)))`,
+    [accountId, kind, granted, textShown, source ?? null, ctx.clock.now(), phone ?? null],
+  );
+}
+
+/** Whether this number's last word to this account was STOP. It holds for the number until that phone opts in again. */
+export async function saidStop(ctx: AppContext, accountId: string, phone: string): Promise<boolean> {
+  const r = await ctx.db.query<{ kind: string }>(
+    `SELECT kind FROM consent_records WHERE account_id = $1 AND phone = $2 AND kind IN ('sms_opt_in', 'sms_opt_out') ORDER BY created_at DESC, (kind = 'sms_opt_out') DESC LIMIT 1`,
+    [accountId, phone],
+  );
+  return r.rows[0]?.kind === "sms_opt_out";
 }

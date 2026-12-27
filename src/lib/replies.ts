@@ -29,6 +29,11 @@ export function isYes(text: string): boolean {
   return new RegExp(`^${lead}${tail}$`).test(t);
 }
 
+/** A yes that is just as often a comment on whatever was texted last: a thumbs-up, "great", "ok", "perfect thanks". */
+export function isLooseYes(text: string): boolean {
+  return isYes(text) && !/^(?:y|ya|yes+|yep|yeah|yup|post|send|approve|go|do)\b/i.test(text.trim());
+}
+
 const OPT_OUT = /\bunsubscribe\b|\bstop (?:texting|messaging|sending)\b|\bopt (?:me )?out\b/;
 const plain = (text: string) => text.trim().toLowerCase().replace(/[^a-z\s]/g, " ").replace(/\s+/g, " ").trim();
 
@@ -65,10 +70,48 @@ const norm = (text: string) => text.trim().toLowerCase().replace(EMOJI, " ").rep
 
 /** Skip the review altogether: "skip", "Skip it", "no thanks", "don't post it", "pass". */
 export function isSkip(text: string): boolean {
-  return /^(?:skip|skip (?:it|this|this one|that one)|pass|no thanks|no thank you|nah skip|no skip|ignore|ignore it|don'?t post|don'?t post it|do not post|do not post it|don'?t reply|no reply)(?: please| pls| thanks)?$/.test(norm(text));
+  return isSkipAll(text) || /^(?:skip|skip (?:it|this|this one|that one)|pass|no thanks|no thank you|nah skip|no skip|ignore|ignore it|don'?t post|don'?t post it|do not post|do not post it|don'?t reply|no reply)(?: please| pls| thanks)?$/.test(norm(text));
 }
 
 /** A bare no: declines the wording just read back, or skips when nothing was read back. */
 export function isNo(text: string): boolean {
   return /^(?:no|n|nope|nah|no way)$/.test(norm(text));
+}
+
+/** CATCHUP starts drafts for older reviews, CATCHUP OFF stops them. Null when the text is neither. */
+export function catchUpWord(text: string): "on" | "off" | null {
+  const m = /^catch ?-?up( off| stop)?[.!]*$/i.exec(text.trim());
+  return m ? (m[1] ? "off" : "on") : null;
+}
+
+/** Skip this one and everything else in line: "skip all", "skip them all". */
+export function isSkipAll(text: string): boolean {
+  return /^skip (?:all|them all|all of them|everything|the rest)(?: please| pls| thanks)?$/.test(norm(text));
+}
+
+/**
+ * A change they want made to the draft, rather than words to post: "yes but take out my name",
+ * "make it shorter", "don't mention the price". Returns what to change, or null. A wrong guess is
+ * harmless, because the new version is shown to them before anything is posted.
+ */
+export function changeRequest(text: string): string | null {
+  const t = text.trim().replace(/[’]/g, "'").replace(/\s+/g, " ");
+  if (t.length > 300) return null;
+  const but = /^(?:y|yes|yep|yeah|ok|okay|sure|looks good|good|great|perfect|post it|send it)[,.!]? (?:but|except|just) (.{3,})$/i.exec(t);
+  if (but) return but[1]!;
+  const m = /^(?:please |pls |can you |could you |can we |just )*(?:make (?:it|that|this) |shorten|rewrite|reword|redo|rephrase|try again|another one|change |remove |take out |take off |leave out |delete |add (?:that|a|the|in|my|our|something) |mention |don't (?:say|mention|thank) |say (?:that|we|it|something) |(?:a )?(?:bit |little |lot )?(?:shorter|longer|friendlier|simpler)|(?:more|less) \w+$|too (?:long|short|formal|stiff|wordy|cheesy|much))/i;
+  return m.test(t) ? t : null;
+}
+
+/**
+ * The words to post, without what people type around them: "YES Thanks Sam!", "Reply: Thanks Sam!",
+ * "Thanks Sam!\nYES", or the whole thing in quotes. A reply that merely starts with "Yes, ..." is left alone.
+ */
+export function ownWording(text: string): string {
+  let t = text.trim();
+  t = t.replace(/^(?:reply|respond|say|post|send|write)(?: this| with| back| that)?\s*:\s*/i, "");
+  t = t.replace(/^(?:YES|OK|POST)[.!:]?\s+(?=\S+\s+\S)(?![A-Z\s]+$)/, "").replace(/^(?:yes|ok|okay|post)\s*[:\n]\s*(?=\S+\s+\S)/i, "");
+  t = t.replace(/\s*\n\s*(?:yes|ok|post it|send it)[.!]*$/i, "");
+  const q = /^["“]([^"“”]+)["”]$/.exec(t);
+  return (q ? q[1]! : t).trim();
 }

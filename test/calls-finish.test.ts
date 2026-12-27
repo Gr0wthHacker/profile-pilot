@@ -125,13 +125,14 @@ describe("carrier detection and forwarding codes", () => {
     expect(v.tips[0]).toContain("Live Voicemail");
   });
 
-  it("warns about Boost and Xfinity, and asks the owner to pick when the carrier is unknown", () => {
+  it("tells Boost owners to ask first, trusts Xfinity's *71, and shows both sets when the carrier is unknown", () => {
     const b = forwardingSteps("Boost Mobile", "+15125550170");
     expect(b.pickOne).toBe(true);
-    expect(b.tips.join(" ")).toContain("Boost Mobile supports little conditional forwarding");
+    expect(b.tips.join(" ")).toContain('Ask Boost Mobile support for "forward when unanswered"');
     const x = forwardingSteps("Xfinity Mobile", "+15125550170");
     expect(x.group).toBe("verizon");
-    expect(x.tips.join(" ")).toContain("Xfinity Mobile supports little conditional forwarding");
+    expect(x.dial[0]?.code).toBe("*715125550170");
+    expect(x.tips.join(" ")).not.toContain("Xfinity");
   });
 });
 
@@ -275,7 +276,7 @@ describe("setup page", () => {
     const app = await buildServer(t.ctx);
     const exp = Math.floor(t.clock.now().getTime() / 1000) + 3600;
     const value = `${accountId}.0.${exp}`;
-    const cookie = `pp_session=${value}.${hmac(t.ctx.sessionSecret, `session:${value}`)}`;
+    const cookie = `__Host-pp_session=${value}.${hmac(t.ctx.sessionSecret, `session:${value}`)}`;
     const get = (url: string) => app.inject({ method: "GET", url, headers: { cookie } });
     const post = (url: string, form: Record<string, string>) =>
       app.inject({ method: "POST", url, headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, payload: new URLSearchParams(form).toString() });

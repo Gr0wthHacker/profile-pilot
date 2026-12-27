@@ -20,7 +20,7 @@ const TYPES: Record<string, string> = {
   woff2: "font/woff2",
 };
 
-const FILES = ["site.css", "site.js", "archivo.woff2", "favicon.svg", "apple-touch-icon.png", "og.png"];
+const FILES = ["site.css", "site.js", "print.js", "archivo.woff2", "favicon.svg", "apple-touch-icon.png", "og.png"];
 
 /** public/site next to package.json: the same place from src/ (tsx, vitest) and dist/ (production). */
 function publicDir(): string {

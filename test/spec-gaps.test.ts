@@ -60,7 +60,7 @@ describe("tone check at setup", () => {
     await enqueue(t.ctx, "onboarding.after_opt_in", { accountId: a.id });
     await drain(t.ctx);
 
-    expect(lastText(t)).toMatch(/^Here's the voice I'll use, from your past replies\. For Customer 5\.'s 5-star review I'd have written: "Thanks so much, Customer! .*"\n\nYou already replied to that one, so nothing will be posted\./);
+    expect(lastText(t)).toMatch(/^Here's the voice I'll use, from your past replies\. For Customer 5\.'s 5-star review I'd have written: "Thanks so much! .*"\n\nYou already replied to that one, so nothing will be posted\./);
     // The newest review's own reply isn't given to the model to copy.
     expect(t.mocks.llm.drafts.at(-1)!.pastReplies).not.toContain("Reply 59");
     expect((await t.ctx.db.query(`SELECT 1 FROM review_drafts`)).rowCount).toBe(0);

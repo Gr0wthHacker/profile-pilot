@@ -1,4 +1,12 @@
 /**
+ * `breaking: true` means the build before this one can't run against the new schema (a column it reads is
+ * gone, say). Leave it out for anything that only adds: then a deploy can be rolled back without touching
+ * the database. Old web processes keep running for a minute while a new one starts, so make breaking
+ * changes in two deploys: first stop using the thing, then remove it.
+ */
+export type Migration = { id: string; sql: string; breaking?: boolean };
+
+/**
  * Schema migrations, applied in order. Kept in TypeScript so they ship inside the build.
  *
  * Data rules from the spec:
@@ -8,7 +16,7 @@
  *   or redacted after 30 days.
  * - Consent records, message logs and our own drafts are kept for the life of the account.
  */
-export const migrations: Array<{ id: string; sql: string }> = [
+export const migrations: Migration[] = [
   {
     id: "001_init",
     sql: `
@@ -333,6 +341,182 @@ ALTER TABLE accounts ADD COLUMN carrier_chosen_at timestamptz;
     sql: `
 -- When the paid period ends and Stripe charges again: a STOP closes the account before then.
 ALTER TABLE accounts ADD COLUMN current_period_ends_at timestamptz;
+`,
+  },
+  {
+    id: "008_platform",
+    sql: `
+-- One running job per customer at a time (lane = account id), so several jobs can run at once without
+-- one owner's texts swapping places. Urgent jobs have no lane.
+ALTER TABLE jobs ADD COLUMN lane text;
+ALTER TABLE jobs ADD COLUMN throttled int NOT NULL DEFAULT 0; -- times a provider asked us to slow down (not counted as attempts)
+CREATE UNIQUE INDEX jobs_one_running_per_lane ON jobs (lane) WHERE status = 'running' AND lane IS NOT NULL;
+-- The queue only ever looks at waiting and running jobs. A month of finished ones stays out of these indexes.
+CREATE INDEX jobs_waiting ON jobs (priority DESC, run_at, seq) WHERE status = 'queued';
+CREATE INDEX jobs_running ON jobs (locked_at) WHERE status = 'running';
+CREATE INDEX jobs_finished ON jobs (finished_at) WHERE status IN ('done', 'failed');
+DROP INDEX jobs_runnable;
+DROP INDEX jobs_runnable_priority;
+ALTER TABLE jobs SET (autovacuum_vacuum_scale_factor = 0.02, autovacuum_analyze_scale_factor = 0.02);
+
+-- What the carrier said happened to a text after we handed it over.
+ALTER TABLE messages ADD COLUMN delivery_status text;       -- delivered, failed or unconfirmed
+ALTER TABLE messages ADD COLUMN delivery_code text;         -- the carrier's error code when it failed
+ALTER TABLE messages ADD COLUMN delivered_at timestamptz;
+CREATE INDEX messages_provider_out ON messages (provider_id) WHERE direction = 'out' AND provider_id IS NOT NULL;
+CREATE INDEX messages_receipts ON messages (sent_at) WHERE delivery_status IS NOT NULL;
+CREATE INDEX messages_to_redact ON messages (created_at) WHERE contains_api_content AND redacted_at IS NULL;
+
+-- An address that bounces or complained. It counts only while it is still the account's address.
+ALTER TABLE accounts ADD COLUMN email_failed_address text;
+ALTER TABLE accounts ADD COLUMN email_failed_at timestamptz;
+ALTER TABLE accounts ADD COLUMN email_failed_reason text;
+CREATE INDEX accounts_email ON accounts (lower(email));
+
+CREATE INDEX api_content_fetched ON api_content (fetched_at);
+CREATE INDEX photos_account_time ON photos (account_id, created_at DESC);
+CREATE INDEX photos_stored ON photos (created_at) WHERE storage_key IS NOT NULL AND storage_deleted_at IS NULL;
+CREATE INDEX review_drafts_waiting ON review_drafts (expires_at) WHERE status = 'awaiting';
+CREATE INDEX consent_records_account ON consent_records (account_id);
+CREATE INDEX forwarding_tests_account ON forwarding_tests (account_id, started_at);
+
+-- Every running worker checks in here. The web process raises the alarm when none has for a few minutes.
+CREATE TABLE worker_heartbeats (
+  worker_id text PRIMARY KEY,
+  started_at timestamptz NOT NULL,
+  seen_at timestamptz NOT NULL
+);
+-- When each kind of alert last went out, so an outage sends one message and a count, not hundreds.
+CREATE TABLE alert_log (
+  key text PRIMARY KEY,
+  sent_at timestamptz NOT NULL,
+  sending boolean NOT NULL,
+  held int NOT NULL DEFAULT 0,
+  held_before int NOT NULL DEFAULT 0
+);
+`,
+  },
+  {
+    id: "009_accounts",
+    sql: `
+-- A subscription that lapsed (failed payments, not a request to leave) keeps the account until offboard_at, so the owner can restart it.
+ALTER TABLE accounts ADD COLUMN billing_ended_at timestamptz;
+ALTER TABLE accounts ADD COLUMN subscription_ends_at timestamptz;   -- cancelled in Stripe's portal, still running until this date
+ALTER TABLE accounts ADD COLUMN payment_action_url text;            -- Stripe's page where the owner confirms a payment with their bank
+-- A new mobile number waits here until a YES arrives from it.
+ALTER TABLE accounts ADD COLUMN pending_mobile text;
+ALTER TABLE accounts ADD COLUMN pending_mobile_at timestamptz;
+ALTER TABLE accounts ADD COLUMN pending_email text;                 -- a new email address waits here until its link is used
+CREATE INDEX accounts_pending_mobile ON accounts (pending_mobile) WHERE pending_mobile IS NOT NULL;
+CREATE INDEX accounts_email_live ON accounts (email) WHERE status <> 'deleted';
+-- Name, number and email of a closed account are cleared once its consent records are too old to matter.
+ALTER TABLE accounts ADD COLUMN identity_purged_at timestamptz;
+-- The number a texting consent was given for: the account's number can change later.
+ALTER TABLE consent_records ADD COLUMN phone text;
+UPDATE consent_records c SET phone = a.mobile FROM accounts a WHERE a.id = c.account_id;
+-- A text that goes to a number other than the account's current one (confirming a new number, or telling the old one).
+ALTER TABLE messages ADD COLUMN to_mobile text;
+`,
+  },
+  {
+    id: "010_reviews",
+    sql: `
+-- Older unanswered reviews: offered once by text, and drafted a few a day after the owner says CATCHUP.
+ALTER TABLE accounts ADD COLUMN catchup_offered_at timestamptz;
+ALTER TABLE accounts ADD COLUMN catchup_on_at timestamptz;
+-- Google has refused every read of the profile since this time (no longer a manager, profile suspended).
+ALTER TABLE accounts ADD COLUMN google_denied_since timestamptz;
+ALTER TABLE review_drafts ADD COLUMN catch_up boolean NOT NULL DEFAULT false;
+ALTER TABLE review_drafts ADD COLUMN bumped_at timestamptz;       -- put back in line so a bad review could go first
+ALTER TABLE review_drafts ADD COLUMN pending_edit_at timestamptz; -- when the owner's own wording arrived
+ALTER TABLE photos ADD COLUMN gallery_only boolean NOT NULL DEFAULT false; -- second and later photos of one text
+`,
+  },
+  {
+    id: "011_calls",
+    sql: `
+-- Set once an event's work is finished. An event seen but never finished (we were restarted half way) is done again when Telnyx retries it.
+ALTER TABLE voice_events ADD COLUMN done_at timestamptz;
+UPDATE voice_events SET done_at = received_at;
+-- An order Telnyx hasn't finished yet: the owner isn't told to forward calls to the number until it has.
+ALTER TABLE voice_numbers ADD COLUMN pending_order_id text;
+ALTER TABLE calls ADD COLUMN carrier_spam boolean NOT NULL DEFAULT false; -- the carrier's call screening marked the caller
+ALTER TABLE calls ADD COLUMN sales_call boolean NOT NULL DEFAULT false;   -- the message was plainly a recorded sales or scam call
+ALTER TABLE calls ADD COLUMN limited text;                               -- why no message was taken: busy | usage
+ALTER TABLE calls ADD COLUMN answers_told int NOT NULL DEFAULT 0;        -- answers whose words the owner has been sent
+ALTER TABLE accounts ADD COLUMN calls_usage_alert text;                  -- last usage alert raised to us, such as 2026-12:max
+`,
+  },
+  {
+    id: "012_compliance",
+    sql: `
+-- Stripe's start date of the subscription: yearly notices for monthly plans count from it.
+ALTER TABLE accounts ADD COLUMN subscription_started_at timestamptz;
+-- Texts agreed to on the web form (the optional box) or by texting START. Until it is set we never text first.
+ALTER TABLE accounts ADD COLUMN sms_consent_at timestamptz;
+UPDATE accounts SET sms_consent_at = created_at;
+-- Billing notices already emailed, one row each. Kept for as long as the account is, unlike finished jobs.
+CREATE TABLE billing_notices (
+  account_id uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  key text NOT NULL,
+  sent_at timestamptz NOT NULL,
+  PRIMARY KEY (account_id, key)
+);
+`,
+  },
+  {
+    id: "013_owner_tools",
+    sql: `
+-- A change to one or more days' hours the owner texted (or a holiday we asked about), and where it stands.
+-- Holds only the owner's own dates and the question we asked, never what Google had there before.
+CREATE TABLE hours_requests (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  account_id uuid NOT NULL REFERENCES accounts(id),
+  source text NOT NULL,             -- owner | holiday
+  change jsonb NOT NULL,
+  status text NOT NULL,             -- checking | awaiting | approved | posting | posted | declined | superseded | expired | failed
+  prompt_text text,                 -- the question exactly as texted, copied to consent_records on YES
+  created_at timestamptz NOT NULL,
+  asked_at timestamptz,             -- when it was last asked: compared with review_drafts.prompted_at to see which question is newest
+  yielded_at timestamptz,           -- the owner turned to the review draft instead, so a YES is for that until we ask again
+  asks int NOT NULL DEFAULT 0,
+  expires_at timestamptz,
+  decided_at timestamptz,
+  posting_at timestamptz,
+  finished_at timestamptz,
+  error text
+);
+CREATE INDEX hours_requests_account ON hours_requests (account_id, status);
+-- One hours question at a time, as with review drafts.
+CREATE UNIQUE INDEX hours_requests_one_open ON hours_requests (account_id) WHERE status IN ('checking', 'awaiting');
+ALTER TABLE accounts ADD COLUMN holiday_prompts_off_at timestamptz; -- texted HOLIDAYS OFF
+ALTER TABLE accounts ADD COLUMN link_mentioned_at timestamptz;      -- last told about LINK after a photo post
+`,
+  },
+  {
+    id: "014_operator",
+    sql: `
+-- The private operator console: every sign-in, customer page viewed and action taken, with who and why.
+-- No foreign key to accounts: unfinished sign-ups are deleted after a week, and a record here must not block that.
+CREATE TABLE operator_audit (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  at timestamptz NOT NULL,
+  operator text NOT NULL,       -- the operator's email, or cli:<user> for the command line
+  action text NOT NULL,         -- signed_in, signed_out, viewed, searched, or the name of an action
+  account_id uuid,
+  reason text,
+  detail text,                  -- what exactly: a job id, the new trial end
+  result text NOT NULL          -- done, started (never finished), or failed and why
+);
+CREATE INDEX operator_audit_at ON operator_audit (at);
+CREATE INDEX operator_audit_account ON operator_audit (account_id, at);
+CREATE INDEX operator_audit_signed_out ON operator_audit (operator, at) WHERE action = 'signed_out';
+ALTER TABLE accounts ADD COLUMN operator_hold_at timestamptz; -- we put the account on hold by hand: no drafting or posting
+ALTER TABLE accounts ADD COLUMN first_paid_at timestamptz;    -- first seen paying after the trial, for trial conversion
+ALTER TABLE billing_disputes ADD COLUMN cleared_at timestamptz; -- a person decided this dispute no longer holds the account
+CREATE INDEX messages_out_time ON messages (created_at) WHERE direction = 'out';
+CREATE INDEX jobs_failed ON jobs (finished_at) WHERE status = 'failed';
+CREATE INDEX jobs_ticks ON jobs (finished_at) WHERE type = 'scheduler.tick';
 `,
   },
 ];

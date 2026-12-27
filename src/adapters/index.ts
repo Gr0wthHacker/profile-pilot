@@ -34,7 +34,7 @@ export function buildAdapters(c: Config): Adapters {
           pilotAnnual: c.STRIPE_PRICE_PILOT_ANNUAL,
           callsMonthly: c.CALLS_TIER_ENABLED ? c.STRIPE_PRICE_CALLS_MONTHLY : undefined,
           callsAnnual: c.CALLS_TIER_ENABLED ? c.STRIPE_PRICE_CALLS_ANNUAL : undefined,
-        })
+        }, { automaticTax: c.BILLING_AUTOMATIC_TAX })
       : new MockBilling(c.PUBLIC_BASE_URL),
   };
 }

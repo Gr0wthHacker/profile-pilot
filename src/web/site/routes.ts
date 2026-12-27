@@ -1,15 +1,20 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { AppContext } from "../../context.js";
+import { longDate } from "../../lib/time.js";
 import { annualOffered } from "../../services/billing.js";
 import { privacyPage, termsPage } from "../legal.js";
 import { assetUrl, compressHtml, encodingFor, siteAssets } from "./assets.js";
 import type { SiteFacts } from "./content.js";
 import { callsPage, guidePage, howPage, plainPage, pricingPage, questionsPage, sitemap } from "./pages.js";
 
+/** What the code does when someone leaves: it ends the subscription in Stripe and refunds nothing. REFUND_POLICY_TEXT replaces this. */
+const defaultRefundPolicy = (support: string) => `When you cancel, nothing is refunded automatically for the month or year you've already paid for. If you think you're owed a refund, write to ${support}.`;
+
 /** What the public pages may promise, taken from the running configuration so they can't drift from it. */
 export function siteFacts(ctx: AppContext): SiteFacts {
   const c = ctx.config;
   const h = c.SUMMARY_LOCAL_HOUR;
+  const [y, m, d] = c.LEGAL_EFFECTIVE_DATE.split("-");
   return {
     calls: c.CALLS_TIER_ENABLED,
     pilotYearly: annualOffered(ctx),
@@ -22,6 +27,14 @@ export function siteFacts(ctx: AppContext): SiteFacts {
     summaryHour: `${h % 12 || 12} ${h < 12 ? "AM" : "PM"}`,
     supportEmail: c.SUPPORT_EMAIL,
     baseUrl: c.PUBLIC_BASE_URL.replace(/\/+$/, ""),
+    billingGraceDays: c.BILLING_GRACE_DAYS,
+    consentYears: c.CONSENT_RETENTION_YEARS,
+    salesTax: c.BILLING_AUTOMATIC_TAX,
+    refundPolicy: c.REFUND_POLICY_TEXT ?? defaultRefundPolicy(c.SUPPORT_EMAIL),
+    legalDate: longDate({ year: Number(y), month: Number(m), day: Number(d) }),
+    inviteOnly: Boolean(c.SIGNUP_INVITE_CODE),
+    companyName: c.COMPANY_NAME,
+    companyAddress: c.COMPANY_POSTAL_ADDRESS,
   };
 }
 

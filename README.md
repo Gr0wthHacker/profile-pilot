@@ -2,22 +2,31 @@
 
 Profile Pilot looks after a local business's Google Business Profile by text. This repo is the MVP of the **Pilot tier ($24 a month)**:
 
-- **Review replies by text.** A new review triggers a Google Pub/Sub notification; an LLM drafts a reply and texts it to the owner. `YES` posts the draft, `SKIP` (or "skip it", "no thanks", "don't post it") drops it, and any other text is read back and posted as written on `YES`. No answer in 48 hours quietly drops it (reading back the owner's own wording starts a fresh 48 hours). After posting we watch Google's moderation for about a day; if Google rejects the reply, the owner is asked for new wording, and told straight away if another draft is waiting on them. One draft waits on the owner at a time; the rest queue. Drafts are texted between 8 a.m. and 9 p.m. the owner's time; one that arrives at night waits for the morning. Google's review list is paged, so a review is never missed behind recently edited ones, and a reviewer's edit keeps the owner's own wording if they sent one.
+- **Review replies by text.** A new review triggers a Google Pub/Sub notification; an LLM drafts a reply and texts it to the owner. `YES` posts the draft, `SKIP` (or "skip it", "no thanks", "don't post it") drops it, and any other text is read back and posted as written on `YES`. No answer in 48 hours quietly drops it (reading back the owner's own wording starts a fresh 48 hours). After posting we watch Google's moderation until it decides (usually minutes, up to 30 days); if Google rejects the reply, the owner is asked for new wording, and told straight away if another draft is waiting on them. One draft waits on the owner at a time; the rest queue. Drafts are texted between 8 a.m. and 9 p.m. the owner's time; one that arrives at night waits for the morning. "Yes but take out my name" or "make it shorter" gets a new version to approve, `SKIP ALL` clears the line, and a YES up to a day after a draft expired texts it again. A 1 or 2 star review goes ahead of a happy one left unanswered for 2 hours. If a review was edited after the owner saw it, their YES shows them the new version instead of posting. A burst of 1-star reviews (4 in a day) gets one heads-up about reporting fake ones.
+- **What drafts may say.** Every AI draft is checked before the owner sees it (`src/lib/draft-check.ts`): no admission of fault, no refund, discount or promise, no phone number or link, no private details about the customer, in the review's own language. A draft that fails is written once more, then replaced by a plain reply that promises nothing. A review in another language comes with English for the owner. `npm run eval:drafts` checks the prompt against 31 made-up reviews (mock, free); add `-- --live` with `ANTHROPIC_API_KEY` to test the real model. Results are saved case by case in `eval-results/`, and `--resume <file>` carries on with a stopped run.
+- **Older reviews.** A day after setup, if at least 3 reviews from the past year have no reply, the owner is asked once. `CATCHUP` sends drafts for them, newest first, up to 3 a day; `CATCHUP OFF`, or two left unanswered, stops it.
+- **If Google's notifications fail**, each profile is also read every 3 hours, so a review reaches the owner the same day. If Google refuses a profile for a whole day (no longer a manager, suspended), we are alerted at once and the owner is told once.
+- **Paging and edits.** Google's review list is paged, so a review is never missed behind recently edited ones, and a reviewer's edit keeps the owner's own wording if they sent one.
 - **Setup ends with a tone check.** After the owner texts YES, they get a welcome and one sample draft written in the voice of their last 10 replies on the profile (every draft uses the same live read of those replies). If a review is still unanswered, the sample is a real draft they can post with YES; if every review has a reply, the sample is for the newest one and nothing is posted.
 - **First two weeks.** Day 3: if reviews came in since setup, a text saying how many and how many replies went up; if not, a nudge to text a first job photo. Day 12 (two days before the trial ends, never at night): the trial-ending text with replies and photos posted so far and how to cancel. Someone who added a card but never finished setting up gets it by email, with how to finish or cancel.
 - **Auto-replies (optional).** A box on the consent screen, or `AUTO ON` / `AUTO OFF` by text: 4 and 5 star reviews with no written comment get a short thank-you straight away, and the owner is texted what was posted. Everything else still waits for `YES`.
-- **Job photos.** A photo texted to the line is checked against Google's limits, stored, added to the profile's gallery and posted as a local post with a short caption. The owner gets the caption and a link back. Words texted on their own just after a photo become its caption (the photo waits a minute for them). Neither the gallery photo nor the post is made twice, even if Google's response is lost: before trying again we look for the one the last attempt may have made.
-- **Monday summary** by text and email, from the Business Profile Performance API (call taps, website clicks, direction requests, new reviews).
+- **Job photos.** A photo texted to the line has its location and other hidden data removed, is checked against Google's limits, stored, added to the profile's gallery and posted as a local post with a short caption. The owner gets the caption and a link back. Words texted on their own just after a photo become its caption (the photo waits a minute for them). Neither the gallery photo nor the post is made twice, even if Google's response is lost: before trying again we look for the one the last attempt may have made. With several photos in one text (up to 10), the first gets the post and the rest go to the gallery. The model holds back a photo that shows a document, an ID or a person's details until the owner sends it again with POST ANYWAY, and addresses and phone numbers never go in a caption. If Google turns the post down later, the owner is told.
+- **Owner tools by text.** `LINK` sends the owner's Google review link and a text to forward, `closed Friday` changes special hours after a YES, and a daily check tells them when something on the profile changed or Google stopped showing it. See "Owner tools" below.
+- **Monday summary** by text and email, from the Business Profile Performance API (call taps, website clicks, direction requests), plus reviews, replies and photos from the last 7 days and, in a week with no photo posted, one small thing to try.
 - **One shared texting line** for all customers. Texts are matched to an account by the owner's mobile; texts from anyone else get no reply.
 - **Email copies** of every text sent to the owner.
+- **Signing in.** By a link emailed to the address on the account (typed as an email or a mobile number, so it works without the phone), or with the connected Google account. The page answers the same way whether or not there is an account.
+- **Account settings** (`/account`). A new mobile number takes over only after a YES from it (stored as that number's own opt-in), and the old number is told; it is also the way back for an owner whose old number was lost or reassigned, even if its new holder texted STOP. A new email takes over through a link sent there, and the old address is told. Name and time zone, a different Google profile (which asks for permission to post again), and "Download my data" (JSON).
 - **Sign-up by emailed link.** The sign-up form always answers "check your email", whether or not the mobile number already has an account, and does the same work either way (the email goes from a job). A new number gets a link to confirm the email typed; that link is the way into setup. A number whose sign-up was never confirmed is replaced by the new one. Any other existing account gets a one-time sign-in link at the email already on file, never the one typed. Rate limits: 5 sign-ups an hour per network, 3 a day per number, 3 emails a day per account. With mock email, `/dev/outbox` shows what was sent.
 - **Stripe trial and billing** (14 days, then $24 a month or $240 a year; Checkout and the customer portal). One trial per mobile, email, Google account and profile; someone who has had theirs is told the card is charged today. An abandoned checkout gets one reminder email.
-- **Billing holds.** A card dispute (`charge.dispute.created`) stops all drafting and posting for the account, as if it were unpaid, and alerts us; the owner isn't texted (the cardholder may not be them), but the history page and any text they send explain the hold. When every dispute on the account closes as `won` or `warning_closed`, work resumes. A `lost` (or `prevented`) dispute keeps the hold until a person clears `accounts.disputed_at` or cancels the account. A subscription with Stripe's `pause_collection` set is held the same way: the owner gets one text when it pauses and one when it resumes, and reviews that came in meanwhile are picked up on resume.
+- **A subscription that lapses** (Stripe gave up on the card, or the trial ended with none) puts work on hold and keeps the account for `BILLING_GRACE_DAYS` (14): one notice at once, one 3 days before the end, and a Restart button on the history page (charged that day, no second trial). Then the account closes. Cancelling on purpose, in Stripe's portal or on our site, still closes it straight away. Either way a closing is confirmed by email.
+- **Quiet hours.** Between 9 p.m. and 8 a.m. the owner's time only missed calls, keyword answers and replies to an owner who texted in the last hour go out. Everything else waits for the morning (`AT_NIGHT` in `src/services/messaging.ts` lists every kind).
+- **Billing holds.** A card dispute (`charge.dispute.created`) stops all drafting and posting for the account, as if it were unpaid, and alerts us; the owner isn't texted (the cardholder may not be them), but the history page and any text they send explain the hold. When every dispute on the account closes as `won` or `warning_closed`, work resumes. A `lost` (or `prevented`) dispute keeps the hold until a person clears it or closes the account in the operator console (see "Running it day to day"). A subscription with Stripe's `pause_collection` set is held the same way: the owner gets one text when it pauses and one when it resumes, and reviews that came in meanwhile are picked up on resume.
 - **A public site**: home (with a phone demo you can answer), how it works, missed calls, pricing, questions, a guide to replying to Google reviews, and sign-up. See "Public site" below.
 - **A basic history page** of what was texted and posted.
 - **Google's notices.** Every page's footer says that Google Business Profile is free from Google and that Profile Pilot isn't affiliated with Google; the consent screen repeats it beside the two checkboxes (posting and replying, and the separate auto-reply opt-in).
 
-Out of scope for now (missed calls are on the `calls-tier` branch): multiple profiles, review-request texts, a dashboard.
+Out of scope for now: multiple profiles, texts to customers asking for a review, a dashboard. Missed calls are built but switched off (see "Calls tier" below).
 
 ## Running it locally
 
@@ -48,7 +57,7 @@ src/web        setup and account pages, webhooks, sessions
 src/web/site   the public site: copy and sample data (content.ts), pages, drawn job photos
 public/site    its stylesheet, demo script, font, icons and share picture
 test           vitest suites
-scripts        simulate.ts
+scripts        simulate.ts, ops.ts (command line for the operator), loadtest.ts, rotate-keys.ts
 ```
 
 ## Public site
@@ -62,38 +71,131 @@ Server-rendered from `src/web/site`, with no build step and nothing loaded from 
 
 ## Operations
 
-- `/healthz` says the process is up. `/readyz` is the health check for the host: it fails when the database is unreachable or a due job has waited more than 15 minutes (worker down or far behind).
-- Logs are one JSON object per line. Request logs leave out query strings, and texts are logged with masked phone numbers.
-- Alerts go to `ALERT_WEBHOOK_URL` (any Slack-style incoming webhook) when a job that matters gives up (offboarding, posting a reply or photo, delivering a text, the daily purge), an account hits the daily text cap (40), or a duplicate Stripe subscription is cancelled. With no URL they are logged.
+- `/healthz` says the process is up. `/readyz` is the health check for the host: it fails only when the database is unreachable, because the host stops sending us traffic (and webhooks) when it fails. `/workerz` fails when no worker has checked in for 3 minutes, a due job has waited 15 minutes, or a missed-call job has waited 2: point an outside uptime monitor at it. The web process looks at the same numbers every minute and alerts, since a dead worker can't.
+- The worker runs `WORKER_CONCURRENCY` jobs at once (8), never two for the same customer, and keeps one slot for missed calls. Monday summaries are queued one a second and daily checks four a second, to stay inside Google's 300 calls a minute and AT&T's 75 texts a minute for a low-volume campaign. A provider's "slow down" doesn't count as a failed attempt.
+- On SIGTERM the app stops taking work, gives running jobs and requests `SHUTDOWN_GRACE_SECONDS`, and hands anything unfinished back to the queue.
+- `npm run loadtest` fills a local Postgres with 2,000 mock customers and measures jobs a minute and webhook times.
+- Logs are one JSON object per line, with a time and the request id (Render's own, also sent back as `x-request-id`) or job id. Requests are logged by route, never by address, and phone numbers, emails and keys are masked in logs, alerts and stored errors.
+- **Deploys and rollbacks.** Migrations run before the new version takes over, so the old one runs on the new schema for about a minute. A rollback works unless a migration it doesn't know was marked `breaking: true` (see `src/db/migrations.ts`).
+- **Delivery receipts.** Telnyx tells us what the carrier did with each text. A failed one shows as not delivered; an owner whose phone keeps failing gets one email a week saying why; we are alerted when at least 5 texts to 3 owners and a fifth of the last hour's fail, or at once when our number, campaign or balance is refused.
+- **Bounced emails.** With `POSTMARK_WEBHOOK_SECRET` set, a hard bounce or a complaint stops our emails to that address, and a bounce tells the owner by text.
+- Alerts that repeat are sent once and then counted. They go to `ALERT_WEBHOOK_URL` (any Slack-style incoming webhook) when a job that matters gives up (offboarding, posting a reply or photo, delivering a text, the daily purge), an account hits the daily text cap (40), a duplicate Stripe subscription is cancelled, the worker goes quiet, or a page or webhook fails. With no URL they are logged.
 - The app refuses to start in production with any mock adapter, a non-https `PUBLIC_BASE_URL`, or a weak encryption key or session secret.
 - `render.yaml` and the `Dockerfile` describe a web service and a worker sharing one Postgres. Nothing has been deployed.
+
+### Changing a secret
+
+`TOKEN_ENCRYPTION_KEY` (nobody has to reconnect Google):
+
+1. Add the new key to `TOKEN_ENCRYPTION_KEYS_OLD` on both services and deploy, so every process can read it.
+2. Swap them: the new key in `TOKEN_ENCRYPTION_KEY`, the old one in `TOKEN_ENCRYPTION_KEYS_OLD`. Deploy.
+3. Run `node dist/scripts/rotate-keys.js` in the web service's shell. When it reports 0 unreadable, clear `TOKEN_ENCRYPTION_KEYS_OLD` and deploy.
+
+`SESSION_SECRET` works the same way with `SESSION_SECRETS_OLD`. Clear the old one after 30 days, when every sign-in made with it has run out. If a secret leaked, skip the waiting: replace it and everyone signs in again. Never change `TRIAL_HASH_SECRET`.
+
+### Telnyx messaging profile
+
+Telnyx handles STOP itself and that can't be turned off: it blocks the owner's number on the whole messaging profile, sends its own reply, and refuses our confirmation (error 40300, which we expect and don't retry). Only START or UNSTOP lifts the block. So set the profile up like this:
+
+- Inbound webhook `{PUBLIC_BASE_URL}/webhooks/telnyx`, API version 2. Put the same address in the failover field: it buys two more tries.
+- Opt-out rule for `*`: keywords STOP, STOPALL, STOP ALL, UNSUBSCRIBE, CANCEL, END, QUIT, REVOKE, OPT OUT, OPTOUT, OPT-OUT. Reply: `Profile Pilot: you're unsubscribed and won't get more texts. Your account will be closed in up to 3 days. Changed your mind? Reply START before then.`
+- Opt-in rule for `*`: keywords START, UNSTOP. Reply: `Profile Pilot: texts are on.` Don't add YES: owners use it to approve replies.
+- No rule for HELP: the app answers it.
+- AI opt-out detection off. "Stop by anytime!" in a review reply isn't an opt-out.
+
+## Running it day to day
+
+One person can run this in about ten minutes a day. Set `OPERATOR_EMAILS` to your Google address (comma separated for more than one) on both the web service and the worker. Use a Gmail or Google Workspace address with two-step sign-in on: it opens every customer's page.
+
+1. **Read the morning email.** It comes at 8 AM Eastern, only when something needs a person, and every Monday with the week's numbers. No email means nothing to do. Each line links to the page that deals with it.
+2. **Open `/ops`.** "Needs you" at the top is the same list, live. Below it: money, customers by where they stand (including who is stuck at which setup step), trials ending this week, texts and jobs, how fast drafts and replies go out, and what each customer costs.
+3. **Deal with what's there.** Find a customer by name, business, mobile or email. Their page says what is blocking them in plain words, shows everything that happened, and offers only the actions that make sense right now:
+
+| Action | When |
+| --- | --- |
+| Send the setup text again | They're stuck on the YES text. Same text and same three a day limit as their own "Text me again" button, 8 AM to 9 PM their time |
+| Email them a sign-in link | They can't get back in, or stopped half way through setup |
+| Clear the dispute hold | A dispute was lost or settled and you want to keep them |
+| Extend the trial | They need more time. Changes it in Stripe, up to 30 days at a go |
+| Put on hold, take off hold | Stop all drafting and posting while you sort something out. Stripe keeps charging |
+| Close the account | They asked, or you decided to. Can't be undone |
+| Retry a failed job | From the failed jobs page, once the cause is fixed. It says when a retry would do nothing |
+
+Every action asks for a reason and is written to `operator_audit` with who, when and how it ended. So is every customer page opened and every search. Nothing in the console can text someone who opted out, and there is no way to write a text to an owner. Refunds, dispute evidence and pausing a subscription are done in Stripe.
+
+[RUNBOOK.md](RUNBOOK.md) has an entry for every alert the app sends.
+
+**Sign-in.** `/ops` uses Google sign-in on the same callback address as customers, but its own cookie: 12 hours, never sent from another site. Taking an address off `OPERATOR_EMAILS` ends its access at once, and signing out ends every session for that address. With `OPERATOR_EMAILS` empty the pages don't exist.
+
+**When the web app is down**, the same reads work from a terminal with only `DATABASE_URL` set (and `DATABASE_SSL=require` when it's the host's public address). Nothing here can text, post or charge: a retried job runs when the worker picks it up.
+
+```sh
+npm run ops -- status
+npm run ops -- customer "rivera plumbing"
+npm run ops -- failed-jobs
+npm run ops -- retry <job id> "why"
+```
+
+In the production image, use `node dist/scripts/ops.js status`.
+
+**What the numbers mean.** Monthly revenue is worked out from each paying customer's plan (a yearly plan counts a twelfth), not from Stripe's reports. A trial counts as paid once the subscription is still active a day after the trial ended. Speed is measured from when we heard about a review. Costs are estimates from message counts and call minutes with the unit prices in `UNIT_COSTS` (`src/services/operator.ts`): check them against your first real bills.
+
+## Billing emails
+
+One scheduler step (`src/services/billing-notices.ts`) emails what a charge has to be announced with, whether or not setup is finished or texts are on. Each goes once (`billing_notices` holds what was sent) and none goes to a closed or closing account, a paused or disputed one, a subscription set to end before the charge, or an address that bounced (someone who takes texts gets the notices that come before a charge as a text instead).
+
+| Email | When |
+| --- | --- |
+| Your free trial has started | right after checkout: plan, price, first charge date, how to cancel. Someone with no trial left gets "your subscription has started" with what was charged |
+| Your free trial ends | 7 days before the first charge (not for trials under 8 days). The day-12 text, and the email to anyone who hasn't finished setup, still go |
+| Your yearly plan renews | 35 and 10 days before each renewal |
+| Your yearly reminder | plans paid monthly, once, within 35 days before each 12-month mark |
+
+The cancel link works signed out: it asks for the email or mobile number and the emailed link opens the cancel page.
+
+## Texting consent
+
+The box on the sign-up form is optional and starts unticked. Its wording is `smsConsentText` in `src/services/onboarding.ts`, and the exact words are stored with each answer, yes or no.
+
+- **Ticked:** the last setup step sends one text asking for YES, and their YES is the opt-in.
+- **Not ticked:** we never text first. The last setup step shows the same wording and asks them to text START to their line; START (or YES) from their number is the opt-in.
+- Changing the number at that step needs the box again. A resend is refused without it.
+
+For the 10DLC campaign, describe both ways in and give the reviewers a screenshot of the form with the box unticked.
 
 ## Data rules
 
 - Google refresh and access tokens are encrypted with AES-256-GCM (`TOKEN_ENCRYPTION_KEY`).
 - Content from Google's APIs (review text, reviewer names, metrics) is kept no longer than 30 days: the `api_content` table is purged daily, texts that quoted it are redacted, and stored photos are deleted. Performance numbers are fetched when the summary is sent and not stored.
-- Texting `STOP` or `CANCEL` stops all texts at once and closes the account 3 days later (`STOP_GRACE_DAYS`), or two hours before the next charge (trial end or renewal) if that comes first; texting `START` before then undoes it. Cancelling on the web, or the Stripe subscription ending, closes it straight away. A daily check queues any due closing that gave up again, and alerts a person if one is still unfinished 4 business days after the request (Google's limit is 7). Closing turns off Google notifications, revokes the Google token, cancels Stripe, and deletes stored photos, review text and drafts.
-- Sign-ups that never start a trial are deleted after 7 days. Nothing is texted and Google can't be connected until a card is on file. To allow one trial each, closing keeps keyed hashes (not the values) of the mobile, email, Google account and profile. Finished jobs are kept 30 days, failed ones 90.
+- Texting `STOP` or `CANCEL` stops all texts at once and closes the account 3 days later (`STOP_GRACE_DAYS`), or two hours before the next charge (trial end or renewal) if that comes first; texting `START` before then undoes it. Cancelling on the web or in Stripe's portal closes it straight away. A daily check queues any due closing that gave up again, and alerts a person if one is still unfinished 4 business days after the request (Google's limit is 7). Closing turns off Google notifications, revokes the Google token, cancels Stripe, and deletes stored photos, review text and drafts.
+- Sign-ups that never start a trial are deleted after 7 days. Nothing is texted and Google can't be connected until a card is on file. To allow one trial each, closing keeps keyed hashes (not the values) of the mobile, email, Google account and profile. A closed account's name, mobile, email and consent records are kept `CONSENT_RETENTION_YEARS` (5) as proof of consent, then cleared, the hashes with them. Each consent record holds the wording shown and the number it was for. Finished jobs are kept 30 days, failed ones 90.
 
 ## Launch checklist
 
 In order. Details for each account are in the next section.
 
-1. Confirm a Google Business Profile you manage that has been verified for 60+ days and lists a website, or have a trade business add you as a manager.
-2. Create the Google Cloud project, the OAuth client and consent screen, and send the Basic API Access request.
-3. Check that an outside Google account can finish sign-in with the `business.manage` scope.
-4. Buy the domain for `PUBLIC_BASE_URL` and the sending email.
-5. Get a lawyer's read of the terms and privacy pages and the sign-up text disclosure. Decide the refund policy (the code refunds nothing when someone cancels part way through a month or year) and set `SUPPORT_EMAIL`, which every public page shows.
-6. Create the Telnyx account, register the 10DLC brand (needs your EIN) and the Mixed campaign, buy the texting number and set up the messaging profile.
-7. Create the Postmark server and verify the sending domain.
-8. Create the storage bucket and its access key.
-9. Create the Anthropic API key.
-10. Create the Stripe product with the $24 monthly and $240 yearly prices, turn on the customer portal, add the webhook, and set failed payments to cancel after the last retry.
-11. Set up the host and managed Postgres, generate `TOKEN_ENCRYPTION_KEY` and `SESSION_SECRET`, and deploy with each `*_MODE=live`.
-12. Once Google approves API access: create the Pub/Sub topic and push subscription, and run a full sign-up with your own profile.
-13. Add the alert webhook.
-14. Line up 5 to 10 trade owners for a free first month.
-15. For Pilot + Calls: create the Telnyx Call Control application, buy the test-call number, turn on Number Lookup, create the Deepgram key, add the $39 monthly and $390 yearly Stripe prices, and set `CALLS_TIER_ENABLED=true`.
+1. Make this GitHub repository private.
+2. Search the trademark register for the name Profile Pilot before spending on the brand.
+3. Form the company, get its EIN (the IRS tool is closed Dec 29, 2026, 2 PM to Jan 4, 2027, 6 AM ET) and open a business bank account.
+4. Buy the domain for `PUBLIC_BASE_URL` and set up email on it, including the support mailbox.
+5. Confirm a Google Business Profile you own or manage that has been verified for 60+ days and lists the same website you will name in the application.
+6. Create the Google Cloud project, the consent screen (published, not testing) and the OAuth client. Check that an outside Google account can finish sign-in with the `business.manage` scope before going further.
+7. In the same project, create the Pub/Sub topic and the push subscription. The app won't start with `GOOGLE_MODE=live` without them, even before Google approves API access.
+8. Create the Telnyx account, get it to the Verified level, buy the texting number and set up the messaging profile.
+9. Create the Postmark server, verify the sending domain (DKIM, Return-Path, DMARC) and add its webhook (below).
+10. Create the storage bucket, a key for that bucket only, and a rule that deletes files after 35 days.
+11. Create the Anthropic API key, with automatic top-up and a monthly spending limit. Run `npm run eval:drafts -- --live` and read every draft.
+12. In Stripe's test mode, create the $24 monthly and $240 yearly prices, turn on the customer portal, add the webhook, and set failed payments to cancel after the last retry.
+13. Set up the host with `render.yaml` and deploy, with Stripe still in test mode so nobody can be charged. Check that no value is empty on the worker, save the three generated keys in a password manager, read the "client address check" log line, and practice a database restore. Google and the carriers both look at the live site.
+14. Send the Google Basic API Access request, once.
+15. Register the 10DLC brand (needs the EIN) and the Mixed campaign, with a screenshot of the sign-up form with the box unticked. Put the number on the campaign when it's approved.
+16. Get a lawyer's read of the terms and privacy pages, the texting box and the billing emails (`src/services/billing-notices.ts`). Decide the refund policy (`REFUND_POLICY_TEXT`) and whether someone who never finishes setup is charged. Set `COMPANY_NAME`, `COMPANY_POSTAL_ADDRESS`, `SUPPORT_EMAIL` and `LEGAL_EFFECTIVE_DATE`.
+17. Add the alert webhook, `OPERATOR_EMAILS` and an outside monitor on `/readyz` and `/workerz`. Sign in at `/ops` and read `RUNBOOK.md` once.
+18. Take out business insurance, and write the one-page plan for a leak or break-in.
+19. Once Google approves: enable the APIs, including the v4 My Business API, and run the live test script on your own profile. Never post or ask for a test review: use real ones, or CATCHUP on older ones.
+20. Close the test accounts, activate Stripe, create the two live prices, the live webhook and a restricted key, set the invoice footer and a short statement descriptor, choose Radar Lite, and swap in the live values.
+21. Set `SIGNUP_INVITE_CODE` and send 5 to 10 trade owners the link `/start?invite=CODE`, with a free first month (`/ops`, Extend the trial). Clear the code to open sign-up when the numbers in the readiness document say so.
+22. For Pilot + Calls, later: ask a telecom lawyer about recording and carrier rules, create the Telnyx Call Control application, buy the test-call number, turn on Number Lookup, create the Deepgram key, add the $39 monthly and $390 yearly Stripe prices, add missed-call texts to the campaign, dial the forwarding codes on real phones, and set `CALLS_TIER_ENABLED=true`.
 
 ## Accounts and keys you need to create
 
@@ -102,55 +204,79 @@ None of these exist yet. Each one unlocks one `*_MODE=live`.
 1. **Google Cloud project** (one project for all customers)
    - OAuth consent screen and a Web OAuth client. Scopes: `openid email profile` and `https://www.googleapis.com/auth/business.manage`. Redirect URI: `{PUBLIC_BASE_URL}/auth/google/callback`. → `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
    - Apply for **Business Profile API access** (Basic API Access form). Until it's approved, quota is 0 and every call fails.
-   - Enable: My Business Account Management, Business Information, Notifications, Business Profile Performance, and the v4 My Business API (reviews, media, local posts).
+   - Enable: My Business Account Management, Business Information, Verifications, Notifications, Business Profile Performance, and the v4 My Business API (reviews, media, local posts).
    - A Pub/Sub topic. Grant `mybusiness-api-pubsub@system.gserviceaccount.com` the Publisher role on it. → `GOOGLE_PUBSUB_TOPIC`
    - A push subscription to `{PUBLIC_BASE_URL}/webhooks/google-pubsub` with authentication on, using a service account you create. → `GOOGLE_PUBSUB_SERVICE_ACCOUNT`, and the audience you set → `GOOGLE_PUBSUB_AUDIENCE`
-2. **Telnyx**: an account, 10DLC brand and a campaign (Mixed use case, with the opt-in flow from the onboarding page), a number on that campaign, a messaging profile with its webhook at `{PUBLIC_BASE_URL}/webhooks/telnyx`. → `TELNYX_API_KEY`, `TELNYX_PUBLIC_KEY`, `TELNYX_MESSAGING_PROFILE_ID`, `TELNYX_FROM_NUMBERS`
-3. **Postmark**: a server and a verified sending domain. → `POSTMARK_SERVER_TOKEN`, `EMAIL_FROM`
+2. **Telnyx**: an account, 10DLC brand and a campaign (Mixed use case, with the opt-in flow from "Texting consent" above), a number on that campaign, a messaging profile set up as in "Telnyx messaging profile" above. → `TELNYX_API_KEY`, `TELNYX_PUBLIC_KEY`, `TELNYX_MESSAGING_PROFILE_ID`, `TELNYX_FROM_NUMBERS`
+3. **Postmark**: a server and a verified sending domain. → `POSTMARK_SERVER_TOKEN`, `EMAIL_FROM`. On the server's outbound stream add a webhook to `https://postmark:PASSWORD@your-host/webhooks/postmark` for Bounce, Spam complaint and Subscription change. → `POSTMARK_WEBHOOK_SECRET` is the PASSWORD
 4. **Object storage**: an S3-compatible bucket (Cloudflare R2 works) and a key that can read and write it. Photos are shared with Google through short-lived signed links. → `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`
 5. **Anthropic**: an API key. → `ANTHROPIC_API_KEY`. The code defaults to `LLM_MODEL=claude-haiku-5-5`, which fits the spec's per-customer budget.
-6. **Stripe**: a product with a $24 monthly price and a $240 yearly price, the customer portal turned on, and a webhook to `{PUBLIC_BASE_URL}/webhooks/stripe` sending `checkout.session.completed`, `checkout.session.expired`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `customer.subscription.trial_will_end`, `invoice.payment_failed`, `charge.dispute.created`, `charge.dispute.closed`. Under failed payments, set Stripe to cancel the subscription (or mark it unpaid) after its last retry: the app keeps a past-due account working until Stripe says otherwise. → `STRIPE_SECRET_KEY`, `STRIPE_PRICE_PILOT_MONTHLY`, `STRIPE_PRICE_PILOT_ANNUAL` (optional; without it only monthly is offered), `STRIPE_WEBHOOK_SECRET`
+6. **Stripe**: a product with a $24 monthly price and a $240 yearly price, the customer portal turned on, and a webhook to `{PUBLIC_BASE_URL}/webhooks/stripe` sending `checkout.session.completed`, `checkout.session.expired`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `customer.subscription.trial_will_end`, `customer.subscription.paused`, `customer.subscription.resumed`, `invoice.payment_failed`, `invoice.payment_action_required`, `charge.dispute.created`, `charge.dispute.closed`. Create the webhook on API version `2026-11-18.endive`, the one the SDK is pinned to. In the portal, allow updating the card, cancelling at the end of the period and (optional) switching plans; leave changing the email off, because owners do that on our account page. Turn on Stripe's emails for receipts and failed payments. Leave its "upcoming renewal" and trial reminder emails off: the app sends its own (see "Billing emails" above). Under Settings > Billing > Invoice template, set the default footer to `Google Business Profile is free from Google. This invoice is for Profile Pilot's own service.` (Checkout shows the same sentence by the pay button, but invoices take theirs from this setting.) Checkout asks for a billing address. For sales tax, set up Stripe Tax and your registrations first, mark both prices as tax exclusive, then set `BILLING_AUTOMATIC_TAX=true`; the pages and emails then say tax is added. At startup the app compares each price with what our pages say and alerts on a mismatch. Under failed payments, set Stripe to cancel the subscription (or mark it unpaid) after its last retry: the app keeps a past-due account working until Stripe says otherwise. → `STRIPE_SECRET_KEY`, `STRIPE_PRICE_PILOT_MONTHLY`, `STRIPE_PRICE_PILOT_ANNUAL` (optional; without it only monthly is offered), `STRIPE_WEBHOOK_SECRET`
 7. **Alerts (optional)**: a Slack incoming webhook or similar. → `ALERT_WEBHOOK_URL`
-8. **A lawyer's read of the terms and privacy pages** (`src/web/legal.ts`). The wording is a starting draft, and the 10DLC campaign reviewers will look at both pages and the sign-up disclosure.
-9. **A host and Postgres** (any Node host plus managed Postgres). → `DATABASE_URL`, `PUBLIC_BASE_URL`, and generate `TOKEN_ENCRYPTION_KEY` and `SESSION_SECRET` with `openssl rand -base64 32`.
+8. **A lawyer's read of the terms and privacy pages** (`src/web/legal.ts`). The wording is a starting draft that describes what the code does. It has no liability limit, warranty, dispute or governing-law wording: those are for the lawyer to add. The pages promise an email before any change to the terms or the price, which someone has to send, and the 10DLC campaign reviewers will look at both pages and the sign-up disclosure.
+9. **A host and Postgres** (any Node host plus managed Postgres). → `DATABASE_URL`, `PUBLIC_BASE_URL`, and generate `TOKEN_ENCRYPTION_KEY`, `SESSION_SECRET` and `TRIAL_HASH_SECRET` with `openssl rand -base64 32` (`render.yaml` has Render make them). Keep a copy somewhere safe.
+
+## Owner tools
+
+**LINK** (also "review link", "my link", "QR code"). Two texts to the owner: their own Google review link, and a short message with it to forward from their own phone. We never text a customer. The wording asks for an honest review and tells the owner to ask everyone and offer nothing, because Google bars incentives and asking only happy customers (and the FTC warns about the second). The link is read live from `metadata.newReviewUri` and passed on only if it is https on a Google host. `/card` (signed in, linked from the history page) prints it as a QR code for a business card, an invoice and a van sticker. The encoder is `src/lib/qr.ts`, so there is no package. After a photo post, one line mentions LINK at most once every 30 days, not on the first photo and not to someone who used LINK in that time.
+
+**Hours.** `closed Friday`, `closed Dec 24 to 26`, `open Dec 24 8-12`; `open Friday` on its own goes back to the usual hours. We read the profile, text back the change with real dates, and send it only on YES. The exact question goes into `consent_records` (kind `hours_edit`).
+
+- The whole text has to be a command (`src/lib/hours-parse.ts`), so "Closed deals fast, thanks!" is never one. Anything ambiguous is asked about: today's own weekday, "next Friday", a weekday that doesn't match its date, a date that has just passed, 5 without AM or PM.
+- Google replaces the whole list of special hours on an update, so the current list is read again at YES and every other day goes back unchanged. Changes to one profile are posted one at a time.
+- Google's limits: special hours need regular hours first, up to 6 closed days in a row, less than 24 hours a day, no overlaps with hours that run past midnight. Each has its own answer.
+- An hour after posting (and a day later if Google is still reviewing it) we check that customers see the change, and tell the owner if they don't.
+
+**One YES, two questions.** An hours question and a review draft can both be waiting. YES, NO and SKIP answer the last question we texted. The older one is asked again before it can be answered, a YES that crosses with a newer question gets a "just checking", and each confirmation says what was done and what is still waiting. A text that isn't an answer or a command is the owner's own wording for the review, as before.
+
+**Holidays.** From 10 days before New Year's Day, Memorial Day, July 4, Labor Day, Thanksgiving and Christmas, one text asks whether they're closed: only if that day has no special hours and is a day they normally open, and once per holiday. It waits while a review draft is pending, until 5 days before. `HOLIDAYS OFF` and `HOLIDAYS ON` switch them.
+
+**Profile check.** Once a day per account, at its own minute between 8:30 a.m. and 8 p.m. the owner's time, and straight away on a `GOOGLE_UPDATE` or `VOICE_OF_MERCHANT_UPDATED` notification (in the morning if it comes at night). Name, phone, website, main category, regular hours and open status are compared with the last ones seen, and with what Google shows customers instead (`getGoogleUpdated`). A change has to look the same an hour later before we text about it, except being marked closed. Formatting alone doesn't count, and a value that flips back and forth is told once in 14 days. If Google suspends or disables the profile, wants it verified or calls it a duplicate, the owner is told at once with the next step, and again when it's cleared. We never put a value back: Google's policy bars reverting its changes automatically. The last values are in `api_content` (kind `profile`): rewritten daily, purged after 30 days, deleted on closing.
 
 ## Calls tier ($39), behind a flag
 
 Off unless `CALLS_TIER_ENABLED=true`. With it off, the sign-up page offers only Pilot, the call pages and voice webhook return 404, and a Calls price arriving from Stripe is kept as Pilot so nothing is bought.
 
-With it on, sign-up offers Pilot ($24) and Pilot + Calls ($39). Once a Calls owner finishes setup we buy a local voice number in their area code and text them the setup page (also linked from the history page), which shows the forwarding codes for their carrier and places a test call to check it. A forwarded missed call hears a greeting and three short prompts (name, job and address, how urgent); we transcribe the answers, summarise them and text plus email the owner. We never text or call the caller. The greeting says the call is recorded.
+With it on, sign-up offers Pilot ($24) and Pilot + Calls ($39). Once a Calls owner finishes setup we buy a local voice number in their area code and text them the setup page (also linked from the history page), which shows the forwarding codes for their carrier and places a test call to check it. A forwarded missed call hears a greeting and three short prompts (name, job and address, how urgent); we transcribe the answers, summarise them and text plus email the owner. We never text or call the caller. The greeting's first sentence says the call is being recorded, before anything is, then that an automated system writes the message down, and to call 911 if anyone is in danger.
 
 Setting up forwarding:
 
-- **Carrier and codes:** the carrier comes from a Telnyx number lookup (its `normalized_carrier`, so AT&T numbers don't read "New Cingular Wireless"). AT&T, T-Mobile, Cricket, Mint, Metro and Google Fi get `**61*number**20#` (no answer, 20 seconds), `**67*number#` (busy) and `**62*number#` (off or no signal), off with `##004#`. Verizon, Visible, Xfinity and Spectrum Mobile get `*71number` (no answer and busy, 3 to 4 rings, ring time fixed), off with `*73`; Verizon can't forward an unreachable phone. An unknown carrier (including Tracfone brands, which ride any network) sees both sets. Boost and Xfinity get a "little conditional forwarding" warning; everyone gets the iPhone Live Voicemail and Pixel Call Screen tips. The owner can pick their carrier on the setup page if the lookup is wrong, and their choice sticks.
-- **Test call:** we ring the owner from `CALLS_TEST_FROM_NUMBER`; if it forwards to their line within 3 minutes, forwarding is verified (a forwarded call showing the owner's own number counts too, since some carriers present it). If their phone or voicemail picks up, or nothing arrives in 90 seconds, we text the fix for their carrier. Six tests a day per account.
+- **Carrier and codes:** the carrier comes from a Telnyx number lookup (its `normalized_carrier`, so AT&T numbers don't read "New Cingular Wireless"). AT&T and Cricket get `**61*number**20#` (no answer, 20 seconds), `**67*number#` (busy) and `**62*number#` (off or no signal), off with `##004#`. T-Mobile, Mint, Metro and Ultra get the same codes with a 1 before the number, as their own help pages write them. Verizon, Visible, Xfinity and Spectrum Mobile get `*71number` (no answer and busy, 3 to 6 rings, ring time fixed), off with `*73`; Verizon can't forward an unreachable phone. An unknown carrier (including Tracfone brands, which ride any network) sees them all. Google Fi has no codes for missed calls only, so it gets none and is told to ask Google Fi support. Boost owners are told to ask Boost first; everyone gets the iPhone Live Voicemail and Screen Unknown Callers tips ("Ask Reason for Calling" answers new customers before forwarding can) and the Pixel Call Screen tip. The owner can pick their carrier on the setup page if the lookup is wrong, and their choice sticks. Moving to a carrier with different codes clears an earlier passed test.
+- **A new mobile number:** `onOwnerMobileChanged(ctx, account)` in `src/calls/service.ts`, called once the new number is saved, clears the verification, looks the new carrier up, and texts the setup link and how to stop the old phone forwarding.
+- **Test call:** we ring the owner from `CALLS_TEST_FROM_NUMBER`; if it forwards to their line within 3 minutes, forwarding is verified (a forwarded call showing the owner's own number counts too, since some carriers present it). If their phone or voicemail picks up, or nothing arrives in 90 seconds, we text the fix for their carrier. Six tests a day per account. A forwarded call that names the forwarding phone (Telnyx's `Diversion` header) verifies forwarding without the test.
 - **Weekly check that calls arrive:** once a week per line, in the owner's waking hours. A line never verified gets a "finish setup" text from 2 days after it was ready, at most twice (unless calls are already arriving). A verified line with no call and no passing test for `CALLS_QUIET_DAYS` (14) gets one "test it again" text, at most monthly. The check never places a call itself; the text links to the setup page.
 - **Within a minute:** after-call jobs and the alert text and email run ahead of everything else in the job queue (`jobs.priority`), and the email is sent alongside the text, not after it. The alert usually lands 10 to 40 seconds after the caller hangs up (we wait up to 30 seconds for a late recording).
 - **Monday summary and trial text:** the Monday text shows missed calls caught in the last 7 days and how many left a message (or that forwarding isn't set up yet); the email lists each call. The day-12 trial text counts calls caught.
 
 How calls are handled:
 
-- **Repeat callers and robodialers:** a hang-up from a number we alerted about in the last 15 minutes folds into that alert, a later one says how many times that number called today, and hang-up alerts stop at 15 an hour (they still count in the Monday summary). A caller who leaves a message always gets through: past 60 missed-call texts in a day the rest go by email, and one text says so. Missed-call alerts have their own daily budget (60), separate from the 40-a-day cap on other texts.
-- **Lost webhooks:** if the hangup webhook never arrives, a watchdog ends the call 10 minutes after we answered and the owner is still alerted. A failed recording (`call.recording.error`) moves the caller on to the next question.
-- **Numbers are never lost or reused:** every number is written to `voice_numbers` the moment it's bought, so a crash before it's saved reuses it instead of buying another. After a move to Pilot the number is held for 30 days, after a close for 60, because the owner's phone may still forward to it: callers hear a short notice, the owner gets the turn-off code for their carrier (and a reminder, at most weekly, if a call still arrives), and a switch back to Calls reattaches the same number. The daily purge gives numbers back once the hold ends. A number we once had is never given to another customer, even if the carrier offers it again.
+- **Repeat callers and robodialers:** a hang-up from a number we alerted about in the last 15 minutes folds into that alert, a later one says how many times that number called today, and hang-up alerts stop at 15 an hour (they still count in the Monday summary). A caller who leaves a message always gets through: past 60 missed-call texts in a day the rest go by email, and one text says so. One number ringing more than 12 times in an hour isn't answered again until it slows down. Missed-call alerts have their own daily budget (60), separate from the 40-a-day cap on other texts.
+- **Lost webhooks and restarts:** if the hangup webhook never arrives, or we could never answer, a watchdog ends the call 5 minutes after it came in and the owner is still alerted. An event cut off by a restart is done again when Telnyx retries it. A failed recording (`call.recording.error`) moves the caller on to the next question.
+- **Outages cost the words, not the alert:** with Telnyx, storage or Deepgram down the owner is told who called within the minute, and gets the message in a second text once it can be read (tried again after 2 and 10 minutes, half an hour, 2 and 6 hours). A recording saved late is sent the same way. With the AI down the text carries the caller's own words.
+- **What the alert says:** urgent first. Gas, fire, carbon monoxide, burst pipes and flooding are marked URGENT by plain word rules the AI can't overrule. Spanish and other languages are transcribed (Deepgram `language=multi`) and summarised in English. If the caller says another phone number, it is on its own line. Card and social security numbers are masked before anything is stored. If a carrier shows the owner's own number for every caller, the alert says to look in the phone's recent calls.
+- **Spam:** if Telnyx's Inbound Call Screening is set to flag calls on a number, a flagged caller who says nothing isn't texted (their phone already shows the missed call) and is marked in the Monday list. A flagged caller who leaves a message is texted as "Likely spam", unless the AI also reads it as a recorded sales call.
+- **Cost limits per line:** an alert to us at `CALLS_MINUTES_ALERT` (300) answered minutes in a month. At `CALLS_MINUTES_MAX` (1500), or with more than 10 calls at once, callers hear a short notice and the owner is still told who called. No call can last more than about 5 minutes.
+- **Numbers are never lost or reused:** every number is written to `voice_numbers` the moment it's bought, so a crash before it's saved reuses it instead of buying another. A number whose order Telnyx hasn't finished isn't given to the owner until it has, and an owner paying for Calls with no number gets another try every day. After a move to Pilot the number is held for 30 days, after a close for 60, because the owner's phone may still forward to it: callers hear a short notice, the owner gets the turn-off code for their carrier (and a reminder, at most weekly, if a call still arrives), and a switch back to Calls reattaches the same number. The daily purge gives numbers back once the hold ends. A number we once had is never given to another customer, even if the carrier offers it again.
 - **Retention:** after 30 days we delete recordings (ours and Telnyx's copy, which goes as soon as ours is saved), transcripts, the caller's name, job and summary, and the alert text and email that quoted them. What stays is that a call came in, from which number, and when. Deepgram is asked not to keep audio for model training (`mip_opt_out`).
-- **Switching the flag off** stops the tier, but a Calls subscriber is never moved to Pilot by it, so no number is given away.
+- **A caller asks to be forgotten:** `npx tsx scripts/forget-caller.ts "(512) 555-0199"` counts what we hold about that number on every owner's line, and `--delete` removes it (recordings, transcripts, names, alerts). It prints counts only. Run it in the web service's shell (`node dist/scripts/forget-caller.js`): deleting needs the live storage and Telnyx keys, and it refuses to run without them.
+- **Switching the flag off** stops the tier, but a Calls subscriber is never moved to Pilot by it, so no number is given away. The voice webhook answers 404 while it is off, so forwarded callers just hear ringing: don't switch it off with owners on Calls unless you have to.
 
-Accounts it needs on top of the Pilot list: a Telnyx Call Control application (`TELNYX_CONNECTION_ID`, webhook at `{PUBLIC_BASE_URL}/webhooks/telnyx-voice`) and a Telnyx number for test calls (`CALLS_TEST_FROM_NUMBER`), Number Lookup enabled on the Telnyx account (for the carrier), a Deepgram key (`DEEPGRAM_API_KEY`), a $39 monthly Stripe price (`STRIPE_PRICE_CALLS_MONTHLY`), and optionally a $390 yearly price (`STRIPE_PRICE_CALLS_ANNUAL`; without it Pilot + Calls is offered monthly only). Yearly is ten times monthly for both plans. Turn on the portal's plan switching between the two prices if owners should be able to change plans themselves.
+The Telnyx account has to reach the Verified level before launch: registering texts needs it, and below it outbound calls (our test calls) stop at 10 an hour, 100 a day and 5 at once across all owners.
+
+Accounts it needs on top of the Pilot list: a Telnyx Call Control application (`TELNYX_CONNECTION_ID`, webhook at `{PUBLIC_BASE_URL}/webhooks/telnyx-voice`, **webhook API version 2** (a new application defaults to 1, which this code can't read), and the same address again as the failover URL, because Telnyx's reference says a failed delivery is retried there) and a Telnyx number for test calls (`CALLS_TEST_FROM_NUMBER`), Number Lookup enabled on the Telnyx account (for the carrier), a Deepgram key (`DEEPGRAM_API_KEY`), a $39 monthly Stripe price (`STRIPE_PRICE_CALLS_MONTHLY`), and optionally a $390 yearly price (`STRIPE_PRICE_CALLS_ANNUAL`; without it Pilot + Calls is offered monthly only). Yearly is ten times monthly for both plans. Turn on the portal's plan switching between the two prices if owners should be able to change plans themselves.
 
 ## Environment variables
 
-See `.env.example` for the full list with comments. Defaults: `APPROVAL_WINDOW_HOURS=48`, `API_CONTENT_RETENTION_DAYS=30`, `SUMMARY_LOCAL_HOUR=8`, `TRIAL_DAYS=14`.
+See `.env.example` for the full list with comments. Defaults: `APPROVAL_WINDOW_HOURS=48`, `BILLING_GRACE_DAYS=14`, `CONSENT_RETENTION_YEARS=5`, `API_CONTENT_RETENTION_DAYS=30`, `SUMMARY_LOCAL_HOUR=8`, `TRIAL_DAYS=14`.
 
 ## To check once live access is granted
 
-Calls tier. Checked against the Telnyx and Deepgram API references in Dec 2026: the `call.recording.error` event, `recording_id` and `recording_urls` on `call.recording.saved` (Telnyx-hosted links last 10 minutes), `DELETE /v2/recordings/{id}`, `record_start` options (`timeout_secs` only counts silence after the caller has spoken and is billed as speech detection), number order statuses (`pending`, `success`, `failure`), `command_id` making a repeated command a no-op, the number lookup's `normalized_carrier`, and Deepgram's `mip_opt_out=true` (it gives up Deepgram's Model Improvement discount: check the per-minute bill). Still marked VERIFY in `src/calls/telnyx-voice.ts`: the speak voice id (`AWS.Polly.Joanna-Neural`, override with `TELNYX_TTS_VOICE`; the old `"female"` only works on the basic service level), a single `filter[features]=voice` on the number search, and the `filter[phone_number]` lookup used to release a number. On a live call, check that a forwarded call keeps the original caller id on the owner's carriers. Subscribe the Call Control application to `call.recording.error` as well as the other call events.
+Calls tier. Checked against the Telnyx and Deepgram API references in Dec 2026: the `call.recording.error` event, `recording_id` and `recording_urls` on `call.recording.saved` (Telnyx-hosted links last 10 minutes), `DELETE /v2/recordings/{id}`, `record_start` options (`timeout_secs` only counts silence after the caller has spoken and is billed as speech detection), number order statuses (`pending`, `success`, `failure`), `command_id` making a repeated command a no-op (for 60 seconds), error 90018 for a call that has ended, the digits-only `filter[phone_number]` used to release a number (a `+` finds nothing), `filter[features][]` and `filter[best_effort]` on the number search, the number lookup's `normalized_carrier`, and Deepgram's `mip_opt_out=true` (it gives up Deepgram's Model Improvement discount: check the per-minute bill). Still marked VERIFY in `src/calls/telnyx-voice.ts`: that the speak voice accepts the `-Neural` form (the reference shows `AWS.Polly.Joanna`; set `TELNYX_TTS_VOICE` to that if not), and whether `call_screening_result` arrives as a word or an object (both are read). After the first release, check in the Telnyx portal that the number is really gone. On a live call, check that a forwarded call keeps the original caller id on the owner's carriers. Subscribe the Call Control application to `call.recording.error` as well as the other call events.
 
 
-- Fields marked `VERIFY` in `src/adapters/google-live.ts`, notably the 2026 review-reply moderation state, should be checked against a real response.
-- The Pub/Sub handler reads `type` and `review` (or `reviewName`) from the notification payload. Confirm the key names against a real notification.
+- `src/adapters/google-live.ts` was checked against Google's reference in Dec 2026. A reply's moderation state (`reviewReplyState`, `policyViolation`) comes only from `reviews.list`, not `reviews.get`. On the first live account, check that it shows up there after a reply.
+- The Pub/Sub handler reads `type` and `review` (or `review_name`) from the notification. Google's docs don't show the payload; two developers who logged live ones in 2026 report `type`, `location` and `review`. Confirm against a real notification.
 - Performance numbers lag a few days, so the Monday summary covers the 7 days ending 5 days earlier. A metric with a missing day reads "Google is still counting" instead of a wrong comparison.
+- Owner tools: that `updateMask=specialHours` with an empty list clears them (undoing the only closure on a profile), that Google accepts past special hours sent back unchanged, and which key names the location in `GOOGLE_UPDATE` and `VOICE_OF_MERCHANT_UPDATED` notifications (we read `location` or `locationName`; without them the daily check still catches the change).
 - `TELNYX_MEDIA_HOSTS`: confirm the hosts Telnyx serves texted photos from.
-- Turning off notifications when an account closes (`disableNotifications`) is marked `VERIFY`.
-- `listMedia` (`src/adapters/google-live.ts`, marked `VERIFY`): a retried photo looks for its gallery copy by the `sourceUrl` Google reports back. If Google doesn't echo it, a retry after a lost response adds the photo a second time (never fewer).
 - Stripe dispute events (`src/adapters/stripe.ts`, marked `VERIFY`): a Dispute names its charge but not the customer, so the customer is looked up from the charge.

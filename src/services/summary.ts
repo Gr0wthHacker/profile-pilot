@@ -3,7 +3,7 @@ import { type MissedCallsWeek, missedCallsWeek } from "../calls/service.js";
 import type { AppContext } from "../context.js";
 import { reviewsChangedSince } from "./reviews.js";
 import { addDays, compareDate, isoDate, isoWeekKey, type LocalDate, localParts, shortDate } from "../lib/time.js";
-import { enqueue } from "../queue/queue.js";
+import { enqueueForAccounts, PRIORITY } from "../queue/queue.js";
 import { type Account, getAccount, googleAccessToken, isServiceable } from "./accounts.js";
 import { sendToOwner } from "./messaging.js";
 
@@ -28,6 +28,12 @@ export type WeekNumbers = {
   photosPosted: number;
   /** Metrics where Google has not reported every day of the latest week yet: shown without a comparison. */
   incomplete?: DailyMetric[];
+  /** Google returned nothing at all for these two weeks: a new or just-verified profile. */
+  noNumbers?: boolean;
+  /** Their first Monday text. */
+  first?: boolean;
+  /** Counts up by one a week; picks the week's idea. */
+  week?: number;
   /** Calls tier only: missed calls we caught over the last 7 days (our own records). */
   missedCalls?: number;
   /** Calls tier only: how many left a message, whether forwarding was ever shown to work, and the list for the email. */
@@ -69,16 +75,12 @@ export async function computeWeek(ctx: AppContext, account: Account, token: stri
   const series = await ctx.adapters.google.fetchDailyMetrics(token, account.google_location_id!, isoDate(w.previous.start), isoDate(w.current.end));
   // A review created in the window was last updated in it or later, so this reaches all of them.
   const { reviews, averageRating, totalReviewCount } = await reviewsChangedSince(ctx, account, token, new Date(now.getTime() - 10 * 24 * 3600_000));
-  const newReviews = reviews.filter((r) => {
-    const p = localParts(r.createTime, account.timezone);
-    const d = { year: p.year, month: p.month, day: p.day };
-    return compareDate(d, w.current.start) >= 0 && compareDate(d, w.current.end) <= 0;
-  }).length;
-
-  // Our own activity over the last 7 days (our records, not Google content).
+  // Reviews don't lag like the tap counts do, so they're counted over the last 7 days, the same days as
+  // our own replies and photos. (Counting them in the older week said "0 new" the Monday after a busy one.)
   const since = new Date(now.getTime() - 7 * 24 * 3600_000);
+  const newReviews = reviews.filter((r) => r.createTime >= since && r.createTime <= now).length;
   const replies = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM review_drafts WHERE account_id = $1 AND posted_at >= $2 AND status = 'posted' AND reply_state IS DISTINCT FROM 'REJECTED'`, [account.id, since]);
-  const photos = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM photos WHERE account_id = $1 AND posted_at >= $2`, [account.id, since]);
+  const photos = await ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM photos WHERE account_id = $1 AND posted_at >= $2 AND status = 'posted'`, [account.id, since]);
   const calls = ctx.config.CALLS_TIER_ENABLED && account.plan === "calls" && account.voice_number ? await missedCallsWeek(ctx, account, since, now) : undefined;
 
   return {
@@ -86,11 +88,15 @@ export async function computeWeek(ctx: AppContext, account: Account, token: stri
     current: sumRange(series, w.current.start, w.current.end),
     previous: sumRange(series, w.previous.start, w.previous.end),
     newReviews,
-    averageRating,
+    // With no reviews yet Google can report a rating of 0. That isn't a rating.
+    averageRating: averageRating && totalReviewCount !== 0 ? averageRating : undefined,
     totalReviews: totalReviewCount,
     repliesPosted: Number(replies.rows[0]?.n ?? 0),
     photosPosted: Number(photos.rows[0]?.n ?? 0),
     incomplete: incompleteMetrics(series, w.current.start, w.current.end),
+    noNumbers: Object.values(series).every((points) => points.length === 0),
+    first: !(await ctx.db.query(`SELECT 1 FROM weekly_summaries WHERE account_id = $1 LIMIT 1`, [account.id])).rowCount,
+    week: Math.floor(Date.UTC(today.year, today.month - 1, today.day) / (7 * 24 * 3600_000)),
     missedCalls: calls?.total,
     calls: calls ? { withMessage: calls.withMessage, notSetUp: calls.notSetUp, lines: calls.lines } : undefined,
   };
@@ -105,25 +111,45 @@ function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
+/**
+ * One small thing to do, for a week when nothing was posted. A quiet profile gets the same zeros every
+ * Monday, so this is what makes the text worth reading. Nothing here promises a result, and none of it
+ * asks for reviews in a way Google bars (no rewards, no picking only happy customers).
+ */
+const IDEAS = [
+  "Text me a photo from today's job and I'll post it.",
+  "Got a before and after? Text both photos together with a few words and I'll post them.",
+  "At your next job, ask the customer if they'd leave you a Google review. Asking in person works better than waiting.",
+  "Holidays or odd hours coming up? Check that the hours on your Google profile are right.",
+  "Text me a photo of your truck or your team. People like to see who's coming to the house.",
+  "Search for your business on Google and check that the phone number and services are right.",
+  "What are people calling about this season? Text me a photo of that kind of job.",
+  "Finished something you're proud of this week? One photo and a few words is all I need.",
+];
+
 export function formatSummary(w: WeekNumbers): { text: string; email: string } {
   const c = w.current;
   const p = w.previous;
-  const rating = w.averageRating !== undefined ? `, rated ${w.averageRating.toFixed(1)} stars${w.totalReviews !== undefined ? ` from ${w.totalReviews}` : ""}` : "";
-  const ours =
-    w.repliesPosted || w.photosPosted
-      ? `In the last 7 days we posted ${plural(w.repliesPosted, "reply", "replies")} and ${plural(w.photosPosted, "photo")}.`
-      : "Text a job photo any time and I'll post it.";
+  const rating = w.averageRating !== undefined ? [`Your rating: ${w.averageRating.toFixed(1)} stars${w.totalReviews !== undefined ? ` from ${plural(w.totalReviews, "review")}` : ""}`] : [];
+  const done = [w.repliesPosted ? plural(w.repliesPosted, "reply", "replies") : "", w.photosPosted ? plural(w.photosPosted, "photo") : ""].filter(Boolean).join(" and ");
+  const recent = `Last 7 days: ${plural(w.newReviews, "new review")}${done ? `, ${done} posted` : ""}`;
+  const idea = w.photosPosted ? [] : ["", IDEAS[(w.week ?? 0) % IDEAS.length]!];
   const cmp = (k: DailyMetric) => (w.incomplete?.includes(k) ? "Google is still counting" : change(c[k], p[k]));
-  const lines = [
-    `Your Google week, ${shortDate(w.range.start)} to ${shortDate(w.range.end)}:`,
-    `Call taps: ${c.CALL_CLICKS} (${cmp("CALL_CLICKS")})`,
-    ...(w.missedCalls !== undefined ? [missedCallsLine(w)] : []),
-    `Website clicks: ${c.WEBSITE_CLICKS} (${cmp("WEBSITE_CLICKS")})`,
-    `Directions: ${c.BUSINESS_DIRECTION_REQUESTS} (${cmp("BUSINESS_DIRECTION_REQUESTS")})`,
-    `New reviews: ${w.newReviews}${rating}`,
-    "",
-    ours,
-  ];
+  const missed = w.missedCalls !== undefined ? [missedCallsLine(w)] : [];
+  const lines = w.noNumbers
+    ? ["Your Monday Google report:", "Google has no call or click numbers for your profile yet. They usually start a few days after a profile is verified and showing.", ...missed, recent, ...rating, ...idea]
+    : [
+        `Your Google week, ${shortDate(w.range.start)} to ${shortDate(w.range.end)}:`,
+        `Call taps: ${c.CALL_CLICKS} (${cmp("CALL_CLICKS")})`,
+        ...missed,
+        `Website clicks: ${c.WEBSITE_CLICKS} (${cmp("WEBSITE_CLICKS")})`,
+        `Directions: ${c.BUSINESS_DIRECTION_REQUESTS} (${cmp("BUSINESS_DIRECTION_REQUESTS")})`,
+        "",
+        recent,
+        ...rating,
+        ...(w.first ? ["", "This is your starting point. You'll get these numbers every Monday."] : []),
+        ...idea,
+      ];
   const text = lines.join("\n");
   const callList = w.calls?.lines.length ? `\n\nMissed calls we caught:\n${w.calls.lines.join("\n")}` : "";
   const email = `${text}${callList}
@@ -159,22 +185,43 @@ export async function sendWeeklySummary(ctx: AppContext, accountId: string, week
   });
 }
 
+/**
+ * One summary a second. Each takes about five Google calls (300 a minute allowed for all customers together)
+ * and one long text (AT&T takes 75 a minute from a small campaign), so 500 owners in one time zone are done in
+ * under ten minutes instead of failing together at 8:00.
+ */
+export const SUMMARY_SPACING_MS = 1000;
+
 /** Called by the scheduler: queue a summary for every account whose local time is Monday after the send hour. */
 export async function queueDueSummaries(ctx: AppContext): Promise<number> {
   const now = ctx.clock.now();
-  const r = await ctx.db.query<Account>(`SELECT * FROM accounts WHERE status = 'active'`);
-  let queued = 0;
-  for (const a of r.rows) {
-    if (!isServiceable(a)) continue;
+  const zones = await ctx.db.query<{ timezone: string }>(`SELECT DISTINCT timezone FROM accounts WHERE status = 'active'`);
+  // By the owner's own week: at one instant it can be Monday in one zone and Sunday in another.
+  const byWeek = new Map<string, string[]>();
+  for (const { timezone } of zones.rows) {
     try {
-      const lp = localParts(now, a.timezone);
+      const lp = localParts(now, timezone);
       if (lp.weekday !== 1 || lp.hour < ctx.config.SUMMARY_LOCAL_HOUR) continue;
       const weekKey = isoWeekKey({ year: lp.year, month: lp.month, day: lp.day });
-      const id = await enqueue(ctx, "summary.send", { accountId: a.id, weekKey }, { dedupeKey: `summary:${a.id}:${weekKey}` });
-      if (id) queued++;
+      byWeek.set(weekKey, [...(byWeek.get(weekKey) ?? []), timezone]);
     } catch (e) {
-      ctx.log.error("summary scheduling failed", { accountId: a.id, error: (e as Error).message });
+      ctx.log.error("summary scheduling failed", { timezone, error: (e as Error).message });
     }
+  }
+  let queued = 0;
+  for (const [weekKey, timezones] of byWeek) {
+    const r = await ctx.db.query<Account>(
+      `SELECT a.* FROM accounts a WHERE a.status = 'active' AND a.timezone = ANY($1::text[])
+         AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.dedupe_key = 'summary:' || a.id || ':' || $2 AND j.status <> 'failed')
+       ORDER BY a.created_at, a.id`,
+      [timezones, weekKey],
+    );
+    queued += await enqueueForAccounts(
+      ctx,
+      "summary.send",
+      r.rows.filter(isServiceable).map((a) => ({ payload: { accountId: a.id, weekKey }, dedupeKey: `summary:${a.id}:${weekKey}` })),
+      { spacingMs: SUMMARY_SPACING_MS, priority: PRIORITY.bulk },
+    );
   }
   return queued;
 }

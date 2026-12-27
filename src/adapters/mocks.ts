@@ -7,22 +7,32 @@ import type {
   BillingEvent,
   BillingInterval,
   CaptionInput,
+  CaptionOutput,
   DailyMetric,
+  DeliveryReceipt,
   DraftInput,
+  DraftOutput,
   EmailAdapter,
   GoogleBusinessAdapter,
   GoogleLocalPost,
   GoogleLocation,
+  GoogleProfile,
   GoogleReview,
+  GoogleSpecialHours,
   GoogleTokens,
   InboundSms,
   LlmAdapter,
+  LocalPostState,
   MetricSeries,
+  ProfileStanding,
   PubSubVerifier,
   ReplyState,
   SmsAdapter,
+  SmsEvent,
   StorageAdapter,
 } from "./types.js";
+import { plainReply } from "../lib/draft-check.js";
+import { guessLanguage } from "../lib/language.js";
 import { GoogleGrantRevokedError, WebhookAuthError } from "./types.js";
 
 /**
@@ -46,7 +56,7 @@ export class MockGoogle implements GoogleBusinessAdapter {
   nextReplyState: ReplyState = "APPROVED";
   nextReplyPolicyReason: string | undefined;
   metrics: MetricSeries = { CALL_CLICKS: [], WEBSITE_CLICKS: [], BUSINESS_DIRECTION_REQUESTS: [] };
-  identity = { sub: "google-sub-1", email: "owner@example.com" };
+  identity: { sub: string; email: string; emailVerified?: boolean } = { sub: "google-sub-1", email: "owner@example.com", emailVerified: true };
   failNextReply = false;
   grantedScope = "openid email https://www.googleapis.com/auth/business.manage";
   /** Clock for timestamps Google would set; tests point it at their ManualClock. */
@@ -83,10 +93,13 @@ export class MockGoogle implements GoogleBusinessAdapter {
     this.reviews.set(review.name, review);
     return review;
   }
+  /** Like Google, leaves out the reply's moderation state and reason: only the list has them. */
   async getReview(_t: string, reviewName: string): Promise<GoogleReview> {
     const r = this.reviews.get(reviewName);
     if (!r) throw Object.assign(new Error(`Review not found: ${reviewName}`), { status: 404 });
-    return structuredClone(r);
+    const copy = structuredClone(r);
+    if (copy.reply) copy.reply = { comment: copy.reply.comment, updateTime: copy.reply.updateTime };
+    return copy;
   }
   /** Like Google, pages of at most 50. The page token is just the offset. */
   listReviewsCalls = 0;
@@ -104,13 +117,15 @@ export class MockGoogle implements GoogleBusinessAdapter {
   }
   /** Posts the owner made themselves in Google's own app. */
   externalPosts: GoogleLocalPost[] = [];
+  /** What Google's moderation says about posts once they are listed. */
+  nextPostState: LocalPostState = "LIVE";
   /** Set to make the next createLocalPost reach Google but lose the response (worker died). */
   loseNextPostResponse = false;
   async listLocalPosts(_t: string, _a: string, locationId: string) {
     const ours = this.posts
       .map((p, i) => ({ ...p, i }))
       .filter((p) => p.locationId === locationId)
-      .map((p) => ({ name: `localPosts/${p.i + 1}`, summary: p.summary, createTime: p.createTime, searchUrl: `https://local.google.com/place?post=${p.i + 1}` }));
+      .map((p) => ({ name: `localPosts/${p.i + 1}`, summary: p.summary, createTime: p.createTime, searchUrl: `https://local.google.com/place?post=${p.i + 1}`, state: this.nextPostState }));
     return [...ours, ...this.externalPosts].sort((a, b) => b.createTime.getTime() - a.createTime.getTime());
   }
   async updateReply(_t: string, reviewName: string, comment: string) {
@@ -148,6 +163,51 @@ export class MockGoogle implements GoogleBusinessAdapter {
     }
     return { name: `localPosts/${this.posts.length}`, searchUrl: `https://local.google.com/place?post=${this.posts.length}` };
   }
+  // Owner tools. No regular hours by default, so nothing asks about holidays until a test sets them.
+  profile: GoogleProfile = {
+    title: "Rivera Plumbing",
+    primaryPhone: "(512) 555-0142",
+    websiteUri: "https://example.com/",
+    category: { name: "categories/gcid:plumber", displayName: "Plumber" },
+    regularHours: [],
+    specialHours: [],
+    openStatus: "OPEN",
+    newReviewUri: "https://g.page/r/CRiveraPlumbing/review",
+    hasVoiceOfMerchant: true,
+    hasGoogleUpdated: false,
+  };
+  /** What customers see, where it differs from `profile`. Setting it is what makes hasGoogleUpdated true. */
+  shownInstead: Partial<GoogleProfile> | null = null;
+  pendingFields: string[] = [];
+  standing: ProfileStanding = "ok";
+  specialHoursUpdates: GoogleSpecialHours[][] = [];
+  profileReads = 0;
+  /** Set to make the next getProfile or updateSpecialHours fail. `after` applies the change first (a lost response). */
+  nextProfileError: Error | null = null;
+  nextHoursError: { error: Error; after?: boolean } | null = null;
+  async getProfile(): Promise<GoogleProfile> {
+    this.profileReads++;
+    const e = this.nextProfileError;
+    this.nextProfileError = null;
+    if (e) throw e;
+    return structuredClone({ ...this.profile, hasGoogleUpdated: Boolean(this.shownInstead) });
+  }
+  async updateSpecialHours(_t: string, _l: string, periods: GoogleSpecialHours[]): Promise<void> {
+    const f = this.nextHoursError;
+    this.nextHoursError = null;
+    if (f && !f.after) throw f.error;
+    this.specialHoursUpdates.push(structuredClone(periods));
+    this.profile.specialHours = structuredClone(periods);
+    if (f) throw f.error;
+  }
+  async getGoogleUpdated() {
+    const names: Record<string, string> = { primaryPhone: "phoneNumbers", category: "categories", openStatus: "openInfo" };
+    const differs = Object.keys(this.shownInstead ?? {}).map((k) => names[k] ?? k);
+    return { profile: structuredClone({ ...this.profile, ...this.shownInstead }), differs, pending: this.pendingFields };
+  }
+  async getStanding(): Promise<ProfileStanding> {
+    return this.standing;
+  }
   async fetchDailyMetrics(_t: string, _l: string, start: string, end: string): Promise<MetricSeries> {
     const inRange = (d: string) => d >= start && d <= end;
     const out = {} as MetricSeries;
@@ -177,11 +237,16 @@ export class MockSms implements SmsAdapter {
     this.sent.push({ ...input, providerId });
     return { providerId };
   }
-  /** Mock webhooks are plain JSON in our own InboundSms shape, authenticated by a header. */
-  parseInbound(rawBody: string, headers: Record<string, string | string[] | undefined>): InboundSms | null {
+  /** Mock webhooks are plain JSON in our own InboundSms shape (or {receipt}), authenticated by a header. */
+  parseWebhook(rawBody: string, headers: Record<string, string | string[] | undefined>): SmsEvent {
     if (headers["x-mock-signature"] !== "ok") throw new WebhookAuthError("bad mock signature");
-    const b = JSON.parse(rawBody) as Partial<InboundSms>;
-    return { providerId: b.providerId ?? randomUUID(), from: b.from ?? "", to: b.to ?? "", text: b.text ?? "", media: b.media ?? [] };
+    const b = JSON.parse(rawBody) as Partial<InboundSms> & { receipt?: DeliveryReceipt };
+    if (b.receipt) return { type: "receipt", receipt: b.receipt };
+    return { type: "inbound", sms: { providerId: b.providerId ?? randomUUID(), from: b.from ?? "", to: b.to ?? "", text: b.text ?? "", media: b.media ?? [] } };
+  }
+  parseInbound(rawBody: string, headers: Record<string, string | string[] | undefined>): InboundSms | null {
+    const e = this.parseWebhook(rawBody, headers);
+    return e.type === "inbound" ? e.sms : null;
   }
   async downloadMedia(url: string) {
     const m = this.media.get(url);
@@ -219,14 +284,24 @@ export class MockStorage implements StorageAdapter {
   }
 }
 
+const MOCK_OTHER: Record<string, string> = { pt: "Muito obrigado pela avaliação! Foi um prazer trabalhar com você.", vi: "Cảm ơn quý khách rất nhiều! Rất vui được phục vụ." };
+
 export class MockLlm implements LlmAdapter {
   drafts: DraftInput[] = [];
   captions: Array<Omit<CaptionInput, "image">> = [];
-  async draftReviewReply(input: DraftInput): Promise<string> {
+  async draftReviewReply(input: DraftInput): Promise<DraftOutput> {
     this.drafts.push(input);
     const n = input.reviewerFirstName;
-    if (input.starRating >= 4) return `Thanks so much${n ? `, ${n}` : ""}! We're glad we could help. - ${input.ownerFirstName}`;
-    return `${n ? `${n}, thank` : "Thank"} you for the feedback. I'm sorry we fell short and I'd like to make it right. Please give us a call. - ${input.ownerFirstName}`;
+    if (input.revise) return { reply: `${input.revise.draft} (${input.revise.request})`, language: "en" };
+    const language = guessLanguage(input.reviewText) ?? "en";
+    if (language !== "en") {
+      const p = plainReply({ starRating: input.starRating, firstName: n, ownerFirstName: input.ownerFirstName, language });
+      const canned = MOCK_OTHER[language];
+      if (canned) return { reply: canned, language, reviewEnglish: "(what the review says, in English)", replyEnglish: "Thank you very much!" };
+      if (p) return { reply: p.reply, language, reviewEnglish: "(what the review says, in English)", replyEnglish: p.english };
+    }
+    if (input.starRating >= 4) return { reply: `Thanks so much${n ? `, ${n}` : ""}! We're glad we could help. - ${input.ownerFirstName}`, language: "en" };
+    return { reply: `${n ? `${n}, thank` : "Thank"} you for the feedback. I'm sorry to hear this, and I'd like to talk it through with you. Please give us a call. - ${input.ownerFirstName}`, language: "en" };
   }
   voicemails: VoicemailInput[] = [];
   async summarizeVoicemail(input: VoicemailInput): Promise<VoicemailSummary> {
@@ -236,9 +311,14 @@ export class MockLlm implements LlmAdapter {
     const name = a.name?.replace(/^(this is|it's|my name is)\s+/i, "").replace(/[.!]+$/, "").trim() || null;
     return { callerName: name, job: a.job ?? null, urgency: urgent ? "urgent" : a.urgency ? "soon" : "unknown", summary: (a.job ?? "They left a message.").replace(/[.]+$/, "") + "." };
   }
-  async writeCaption(input: CaptionInput): Promise<string> {
+  /** Set to make the model hold the next photo back, e.g. "an invoice with a name on it". */
+  holdBackNext: string | undefined;
+  async writeCaption(input: CaptionInput): Promise<CaptionOutput> {
     this.captions.push({ businessName: input.businessName, ownerText: input.ownerText });
-    return input.ownerText ? `Another job done by ${input.businessName}: ${input.ownerText.replace(/\s+/g, " ").trim()}.` : `Another job done right by ${input.businessName}.`;
+    const holdBack = this.holdBackNext;
+    this.holdBackNext = undefined;
+    const caption = input.ownerText ? `Another job done by ${input.businessName}: ${input.ownerText.replace(/\s+/g, " ").trim()}.` : `Another job done right by ${input.businessName}.`;
+    return { caption, holdBack };
   }
 }
 
@@ -257,10 +337,32 @@ export class MockBilling implements BillingAdapter {
   async cancelSubscription(id: string) {
     this.cancelled.push(id);
   }
+  trialsExtended: Array<{ subscriptionId: string; trialEnd: Date }> = [];
+  failNextExtend = false;
+  async extendTrial(subscriptionId: string, trialEnd: Date) {
+    if (this.failNextExtend) {
+      this.failNextExtend = false;
+      throw new Error("Mock Stripe error");
+    }
+    this.trialsExtended.push({ subscriptionId, trialEnd });
+  }
   /** Charge id → customer id, as Stripe would report it. */
   chargeCustomers = new Map<string, string>();
   async customerForCharge(chargeId: string) {
     return this.chargeCustomers.get(chargeId) ?? null;
+  }
+  /** Checkout session id → what it did, as Stripe would report a finished one. */
+  completed = new Map<string, BillingEvent[]>();
+  async completedCheckout(sessionId: string) {
+    return this.completed.get(sessionId) ?? null;
+  }
+  customers = new Map<string, { email: string; name: string }>();
+  async updateCustomer(customerId: string, input: { email: string; name: string }) {
+    this.customers.set(customerId, { ...input });
+  }
+  priceProblems: string[] = [];
+  async checkPrices() {
+    return this.priceProblems;
   }
   /** Mock webhooks are already in our BillingEvent shape. */
   parseWebhook(rawBody: string, signature: string | undefined): BillingEvent {

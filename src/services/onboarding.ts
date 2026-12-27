@@ -2,8 +2,9 @@ import type { GoogleLocation, GoogleTokens } from "../adapters/types.js";
 import { type AppContext, inTx } from "../context.js";
 import { DAY, HOUR, isoDate, localParts, nextSendableTime } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
-import { type Account, billingLive, firstName, googleAccessToken, isServiceable, recordConsent, requireAccount } from "./accounts.js";
+import { type Account, billingLive, firstName, googleAccessToken, isServiceable, needsCheckout, recordConsent, requireAccount } from "./accounts.js";
 import { sendToOwner } from "./messaging.js";
+import { formatUsPhone } from "../lib/phone.js";
 import { reviewerShortName } from "../lib/text.js";
 import { photoJobKey } from "./photos.js";
 import { draftForReview, draftOrEmpty } from "./reviews.js";
@@ -26,7 +27,24 @@ export const AUTO_REPLY_TEXT =
 export const FREE_NOTICE = "Google Business Profile is a free service from Google. Profile Pilot is an independent service and is not affiliated with or endorsed by Google.";
 
 export const OPT_IN_TEXT =
-  "Profile Pilot: Reply YES to get review drafts, photo confirmations and your Monday report here. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to cancel.";
+  "Profile Pilot: Reply YES to get review drafts, photo confirmations, account alerts and your Monday report here. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to cancel.";
+
+/**
+ * The texting agreement: the label of the optional box on the sign-up form, and the words on the setup page for
+ * someone who left it unticked. Stored word for word with each consent record. Carriers check it for the program
+ * name, what is sent, how often, rates, HELP, STOP, and that nobody has to agree in order to buy.
+ */
+export function smsConsentText(calls: boolean): string {
+  return `I agree to receive account texts from Profile Pilot: review drafts, photo confirmations, questions about your hours, alerts about your Google profile, a weekly summary,${calls ? " missed-call alerts," : ""} and setup and billing notices. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to opt out. Consent is not a condition of purchase.`;
+}
+
+/** What the box is for, said beside it: without texts the service has no way to ask for an approval. */
+export const TEXTS_NEEDED = "Profile Pilot works by text. Without texts, there's no way for you to approve a reply or send us a photo.";
+
+/** The instruction on the setup page for someone who didn't tick the box: their text is the opt-in. */
+export function startByTextLine(line: string): string {
+  return `Text START to ${line} from your phone to turn on texts.`;
+}
 
 /** An error whose message is written for the owner and safe to show on a page. */
 export class UserFacingError extends Error {}
@@ -36,7 +54,8 @@ const SCOPE_MANAGE = "https://www.googleapis.com/auth/business.manage";
 export type OnboardingStep = "billing" | "google" | "location" | "consent" | "texting" | "done";
 
 export function onboardingStep(a: Account, billingRequired: boolean): OnboardingStep {
-  if (billingRequired && a.billing_status === "none") return "billing";
+  // An owner who finished setup and whose subscription lapsed keeps their pages: those say how to restart it.
+  if (billingRequired && needsCheckout(a) && a.status !== "active") return "billing";
   if (!a.google_refresh_token_enc) return "google";
   if (!a.google_location_id) return "location";
   if (!a.consent_at) return "consent";
@@ -78,18 +97,26 @@ export async function connectGoogle(ctx: AppContext, accountId: string, tokens: 
     if (before.consent_at) await enqueue(ctx, "google.enable_notifications", { accountId });
   } else {
     // Their old profile isn't managed by this Google account: don't keep pointing at it. They pick again.
-    if (before.google_location_id) await ctx.db.query(`UPDATE accounts SET google_account_name = NULL, google_location_id = NULL, google_location_title = NULL WHERE id = $1`, [accountId]);
+    if (before.google_location_id) await leaveProfile(ctx, accountId);
     if (locations.length === 1) await selectLocation(ctx, accountId, locations[0]!);
   }
   // Drafts that queued while Google was disconnected go out again.
   if (before.sms_opt_in_at) await enqueue(ctx, "review.prompt_next", { accountId });
   if (keep) await resumeWorkHeldForGoogle(ctx, accountId);
-  else if (before.google_location_id) {
-    // Approved replies were for the old profile's reviews, which this Google account can't reach.
-    await ctx.db.query(`UPDATE review_drafts SET status = 'failed', error = 'profile changed' WHERE account_id = $1 AND status IN ('approved', 'posting')`, [accountId]);
-    await ctx.db.query(`UPDATE photos SET status = 'failed', error = 'profile changed' WHERE account_id = $1 AND status = 'received'`, [accountId]);
-  }
   return locations;
+}
+
+/**
+ * The account moves to another profile (business sold, wrong one picked, a different Google login). Permission to
+ * post was given for the old one, so it is asked for again, auto-replies included, and nothing written for the
+ * old profile's reviews may go out on the new one.
+ */
+async function leaveProfile(ctx: AppContext, accountId: string): Promise<void> {
+  await ctx.db.tx(async (t) => {
+    await t.query(`UPDATE accounts SET google_account_name = NULL, google_location_id = NULL, google_location_title = NULL, consent_at = NULL, auto_reply_at = NULL WHERE id = $1`, [accountId]);
+    await t.query(`UPDATE review_drafts SET status = 'failed', error = 'profile changed', pending_edit = NULL WHERE account_id = $1 AND status IN ('queued', 'awaiting', 'approved', 'posting')`, [accountId]);
+    await t.query(`UPDATE photos SET status = 'failed', error = 'profile changed' WHERE account_id = $1 AND status = 'received'`, [accountId]);
+  });
 }
 
 /** Replies the owner approved and photos they sent while Google was disconnected: post them now. */
@@ -109,6 +136,8 @@ export async function selectLocation(ctx: AppContext, accountId: string, loc: Go
   const taken = await ctx.db.query(`SELECT 1 FROM accounts WHERE google_location_id = $1 AND id <> $2 AND status <> 'deleted'`, [loc.locationId, accountId]);
   const takenMsg = "That business profile is already connected to another Profile Pilot account. Sign in to that account, or contact support if it isn't yours.";
   if (taken.rowCount) throw new UserFacingError(takenMsg);
+  const before = await requireAccount(ctx, accountId);
+  if (before.google_location_id && before.google_location_id !== loc.locationId) await leaveProfile(ctx, accountId);
   let r;
   try {
     r = await ctx.db.query<{ consent_at: Date | null }>(
@@ -147,6 +176,9 @@ export async function giveConsent(ctx: AppContext, accountId: string, source: st
 
 export async function sendOptInPrompt(ctx: AppContext, account: Account): Promise<void> {
   if (!billingLive(account)) return;
+  if (account.sms_opt_in_at) return; // already said YES (they are giving permission again for a new profile)
+  // The texting box wasn't ticked: we never text first. Their setup page asks them to text START instead.
+  if (!account.sms_consent_at) return;
   const now = ctx.clock.now();
   // At most one opt-in prompt a day, so a confused owner isn't spammed.
   if (account.opt_in_prompted_at && now.getTime() - account.opt_in_prompted_at.getTime() < 24 * HOUR) return;
@@ -156,13 +188,14 @@ export async function sendOptInPrompt(ctx: AppContext, account: Account): Promis
   });
 }
 
-/** The owner texted YES to the opt-in prompt. That reply is the campaign's opt-in record. */
+/** The owner texted YES to the opt-in prompt, or START from the setup page. That text is the campaign's opt-in record, with the words they had in front of them. */
 export async function handleOptIn(ctx: AppContext, account: Account, inboundMessageId: string | null): Promise<void> {
   const now = ctx.clock.now();
   // The opt-in and the welcome it triggers commit together.
   await inTx(ctx, async (tc) => {
-    await recordConsent(tc, account.id, "sms_opt_in", true, OPT_IN_TEXT, inboundMessageId ? `message:${inboundMessageId}` : "sms");
-    await tc.db.query(`UPDATE accounts SET sms_opt_in_at = $2, status = CASE WHEN status = 'pending' THEN 'active' ELSE status END WHERE id = $1`, [account.id, now]);
+    const seen = account.sms_consent_at ? OPT_IN_TEXT : `${smsConsentText(tc.config.CALLS_TIER_ENABLED)}\n\n${startByTextLine(formatUsPhone(account.texting_line))}`;
+    await recordConsent(tc, account.id, "sms_opt_in", true, seen, inboundMessageId ? `message:${inboundMessageId}` : "sms");
+    await tc.db.query(`UPDATE accounts SET sms_opt_in_at = $2, sms_consent_at = COALESCE(sms_consent_at, $2), status = CASE WHEN status = 'pending' THEN 'active' ELSE status END WHERE id = $1`, [account.id, now]);
     await enqueue(tc, "onboarding.after_opt_in", { accountId: account.id }, { dedupeKey: `after_opt_in:${account.id}` });
     await enqueue(tc, "onboarding.day3", { accountId: account.id }, { dedupeKey: `day3:${account.id}`, runAt: nextSendableTime(new Date(now.getTime() + 3 * DAY), account.timezone) });
   });
@@ -172,12 +205,21 @@ export async function handleOptIn(ctx: AppContext, account: Account, inboundMess
 export async function afterOptIn(ctx: AppContext, accountId: string): Promise<void> {
   const account = await requireAccount(ctx, accountId);
   const name = firstName(account.owner_name);
+  if (!isServiceable(account)) {
+    // Their YES came after the subscription ended (or during a hold): "you're all set" would be untrue.
+    await sendToOwner(ctx, account, {
+      kind: "welcome",
+      once: `welcome:${accountId}`,
+      body: `Profile Pilot: texts to this phone are on, ${name}, but your account isn't active right now, so nothing gets posted yet. See why and fix it at ${ctx.config.PUBLIC_BASE_URL}/history\n\nReply HELP for help, STOP to cancel.`,
+    });
+    return;
+  }
   // This job retries if Google hiccups below; the welcome goes once.
   const welcomed = await ctx.db.query(`SELECT 1 FROM messages WHERE account_id = $1 AND kind = 'welcome' LIMIT 1`, [accountId]);
   if (!welcomed.rowCount) await sendToOwner(ctx, account, {
     kind: "welcome",
     once: `welcome:${accountId}`,
-    body: `Profile Pilot: you're all set, ${name}. When a new review comes in I'll text you a reply to approve, and every Monday you'll get your Google numbers.\n\nFirst win: text me a photo from a recent job and I'll post it to your profile.\n\nReply HELP for help, STOP to cancel.`,
+    body: `Profile Pilot: you're all set, ${name}. New review? I'll text you a reply to approve. Every Monday you'll get your Google numbers.\n\nFirst win: text me a photo from a recent job and I'll post it to your profile.\n\nMsg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to cancel.`,
   });
   if (account.plan === "calls" && ctx.config.CALLS_TIER_ENABLED) await enqueue(ctx, "calls.provision", { accountId });
   // Tone check: one sample draft, written in the voice of the owner's last 10 replies on the profile.
@@ -264,4 +306,18 @@ export async function dueForNoPostNudge(ctx: AppContext, account: Account): Prom
   if (recentPost.rowCount) return false;
   const recentNudge = await ctx.db.query(`SELECT 1 FROM messages WHERE account_id = $1 AND kind = 'nudge' AND created_at > $2 LIMIT 1`, [account.id, cutoff]);
   return recentNudge.rowCount === 0;
+}
+
+/** dueForNoPostNudge for many accounts in one query (the daily check looks at every customer). */
+export async function accountsDueForNoPostNudge(ctx: AppContext, accounts: Account[]): Promise<Account[]> {
+  const cutoff = new Date(ctx.clock.now().getTime() - NO_POST_DAYS * DAY);
+  const old = accounts.filter((a) => a.sms_opt_in_at && a.sms_opt_in_at <= cutoff);
+  if (!old.length) return [];
+  const recent = await ctx.db.query<{ account_id: string }>(
+    `SELECT account_id FROM photos WHERE account_id = ANY($1::uuid[]) AND status = 'posted' AND posted_at > $2
+     UNION SELECT account_id FROM messages WHERE account_id = ANY($1::uuid[]) AND kind = 'nudge' AND created_at > $2`,
+    [old.map((a) => a.id), cutoff],
+  );
+  const skip = new Set(recent.rows.map((r) => r.account_id));
+  return old.filter((a) => !skip.has(a.id));
 }

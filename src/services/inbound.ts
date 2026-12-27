@@ -1,16 +1,21 @@
 import type { InboundSms } from "../adapters/types.js";
 import { type AppContext, inTx } from "../context.js";
 import { normalizeUsPhone } from "../lib/phone.js";
-import { isNo, isSkip, isStopPhrase, isTapback, isYes, mentionsOptOut } from "../lib/replies.js";
+import { mentionsHours } from "../lib/hours-parse.js";
+import { catchUpWord, isLooseYes, isNo, isSkip, isStopPhrase, isTapback, isYes, mentionsOptOut } from "../lib/replies.js";
 import { DAY, localParts, shortDate } from "../lib/time.js";
+import { catchUpTrialReminder } from "./billing.js";
+import { completeMobileChange, declineMobileChange, pendingMobileChange } from "./details.js";
 import { type Account, findByMobile, isServiceable, recordConsent } from "./accounts.js";
-import { logInbound, sendToOwner } from "./messaging.js";
+import { logInbound, newestTextIfNotAQuestion, OPT_OUT_CHECK, sendHeldQuestion, sendToOwner } from "./messaging.js";
 import { hitRateLimit } from "./ratelimit.js";
-import { offboardScheduled, requestCancellation, scheduleCancellation, undoScheduledCancellation } from "./offboarding.js";
+import { offboardScheduled, requestCancellation, scheduleCancellation, scheduleLapsedClosing, undoScheduledCancellation } from "./offboarding.js";
 import { AUTO_REPLY_TEXT, handleOptIn, OPT_IN_TEXT, sendOptInPrompt } from "./onboarding.js";
-import { attachCaptionToRecentPhoto, receivePhoto } from "./photos.js";
+import { attachCaptionToRecentPhoto, postAnywayWithoutPhoto, receivePhoto } from "./photos.js";
 import { enqueue } from "../queue/queue.js";
 import { handleOwnerDecision, hasAwaitingDraft, yesAfterExpiry } from "./reviews.js";
+import { explainHours, handleHoursText } from "./hours.js";
+import { handleLinkText } from "./review-link.js";
 
 /**
  * Routes a text that arrived on the shared line. The sender is matched to an account
@@ -19,7 +24,11 @@ import { handleOwnerDecision, hasAwaitingDraft, yesAfterExpiry } from "./reviews
  */
 const STOP_WORDS = new Set(["STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT", "REVOKE", "OPTOUT"]);
 const HELP_WORDS = new Set(["HELP", "INFO"]);
-const RESUBSCRIBE_WORDS = new Set(["START", "UNSTOP", "YES", "RESUME"]);
+/**
+ * Exactly the words that lift Telnyx's own block after a STOP. Taking any other word (YES, RESUME) as "keep my
+ * account" would leave it open with every text to the owner refused by the carrier.
+ */
+const RESUBSCRIBE_WORDS = new Set(["START", "UNSTOP"]);
 
 export type InboundOutcome =
   | "ignored_unknown_sender"
@@ -29,15 +38,21 @@ export type InboundOutcome =
   | "start"
   | "help"
   | "opt_in"
+  | "mobile_change"
   | "awaiting_opt_in"
   | "not_active"
   | "photo"
   | "decision"
+  | "link"
+  | "hours"
   | "other";
 
 export async function handleInboundSms(ctx: AppContext, sms: InboundSms): Promise<InboundOutcome> {
   const mobile = normalizeUsPhone(sms.from);
-  const account = mobile ? await findByMobile(ctx, mobile) : null;
+  // A number an owner is moving their account to answers that question first, even if a half-finished sign-up holds it.
+  const moving = mobile ? await pendingMobileChange(ctx, mobile) : null;
+  const answer = moving ? mobileChangeAnswer(sms.text) : null;
+  const account = moving && answer ? moving : mobile ? await findByMobile(ctx, mobile) : null;
   if (!account) {
     ctx.log.info("inbound text from unknown number dropped");
     return "ignored_unknown_sender";
@@ -53,16 +68,57 @@ export async function handleInboundSms(ctx: AppContext, sms: InboundSms): Promis
   if (!messageId && sms.providerId) return "duplicate"; // webhook retry
 
   try {
+    if (moving && answer) {
+      if (answer === "yes") await completeMobileChange(ctx, moving, mobile!, messageId);
+      else if (answer === "no") {
+        await declineMobileChange(ctx, moving, mobile!, messageId);
+        // The same phone has an account of its own (set up since the move was asked for): STOP covers those texts as well.
+        const own = isNo(text) ? null : await findByMobile(ctx, mobile!);
+        if (own) return await routeInbound(ctx, own, { ...sms, media }, text, messageId, otherMedia);
+      }
+      else await sendToOwner(ctx, moving, { kind: "help", body: helpText(ctx), to: mobile! });
+      return "mobile_change";
+    }
     return await routeInbound(ctx, account, { ...sms, media }, text, messageId, otherMedia);
   } catch (e) {
     // Let the carrier's retry through, so a STOP or a YES is never lost to a passing error.
-    if (messageId) await ctx.db.query(`UPDATE messages SET provider_id = NULL, kind = 'owner_text_failed' WHERE id = $1`, [messageId]);
+    if (messageId) {
+      await forgetInbound(ctx, messageId).catch(() => {
+        // The database is down, so the row still looks handled: the caller has to clear it before trying again.
+        if (e instanceof Error) Object.assign(e, { loggedAs: messageId });
+      });
+    }
     throw e;
   }
 }
 
+/** Let a text that failed halfway be handled again: without this its next delivery looks like a duplicate. */
+export async function forgetInbound(ctx: AppContext, messageId: string): Promise<void> {
+  await ctx.db.query(`UPDATE messages SET provider_id = NULL, kind = 'owner_text_failed' WHERE id = $1`, [messageId]);
+}
+
+function keywordOf(text: string): string {
+  return text.toUpperCase().replace(/[^A-Z]/g, "");
+}
+
+function helpText(ctx: AppContext): string {
+  return `Profile Pilot posts your Google review replies and job photos. Reply YES to approve a draft, SKIP to skip it. Text a photo to post it, "closed Dec 25" to change hours, or LINK for your review link. Account: ${ctx.config.PUBLIC_BASE_URL}/history. Help: ${ctx.config.SUPPORT_EMAIL}. Reply STOP to cancel.`;
+}
+
+/** For someone who left the texting box unticked and texts us anything else at the last setup step. */
+export const START_TO_OPT_IN_TEXT =
+  "Profile Pilot: reply START to get review drafts, photo confirmations and account notices here. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to cancel.";
+
+/** What a number being confirmed said. Null: something else, which gets no reply (it isn't a customer's number yet). */
+function mobileChangeAnswer(text: string): "yes" | "no" | "help" | null {
+  const keyword = keywordOf(text);
+  if (STOP_WORDS.has(keyword) || isNo(text) || isStopPhrase(text)) return "no";
+  if (HELP_WORDS.has(keyword)) return "help";
+  return isYes(text) || RESUBSCRIBE_WORDS.has(keyword) ? "yes" : null;
+}
+
 async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, text: string, messageId: string | null, otherMedia = 0): Promise<InboundOutcome> {
-  const keyword = text.toUpperCase().replace(/[^A-Z]/g, "");
+  const keyword = keywordOf(text);
   // Before they've opted in there is nothing else a "stop sending" could be about, so any mention counts.
   const optOut = isStopPhrase(text) || (!account.sms_opt_in_at && mentionsOptOut(text));
   if (STOP_WORDS.has(keyword) || (!sms.media.length && optOut)) {
@@ -73,10 +129,7 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
   }
   // Carriers require HELP to be answered even after STOP.
   if (HELP_WORDS.has(keyword)) {
-    await sendToOwner(ctx, account, {
-      kind: "help",
-      body: `Profile Pilot posts your Google review replies and job photos by text. Reply YES to approve a draft, SKIP to skip it, or text a photo to post it. Account and billing: ${ctx.config.PUBLIC_BASE_URL}/history. Help: ${ctx.config.SUPPORT_EMAIL}. Reply STOP to cancel.`,
-    });
+    await sendToOwner(ctx, account, { kind: "help", body: helpText(ctx) });
     return "help";
   }
   if (account.sms_opted_out_at) {
@@ -84,12 +137,22 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
     return "ignored_opted_out";
   }
 
+  // Opted in and never opted out, as far as we know: the carrier is blocking our texts and our email said START
+  // lifts that. It is never their reply to a review.
+  if (RESUBSCRIBE_WORDS.has(keyword) && account.sms_opt_in_at) {
+    await confirmTextsOn(ctx, account);
+    return "start";
+  }
+
   if (!account.sms_opt_in_at) {
     if (account.consent_at && (isYes(text) || ["START", "UNSTOP"].includes(keyword))) {
       await handleOptIn(ctx, account, messageId);
       return "opt_in";
     }
-    if (account.consent_at) {
+    if (account.consent_at && !account.sms_consent_at) {
+      // They wrote first, so an answer is fine, but the texts themselves still wait for their START.
+      if (!(await hitRateLimit(ctx, `optin_nudge:${account.id}`, 3, DAY))) await sendToOwner(ctx, account, { kind: "info", body: START_TO_OPT_IN_TEXT });
+    } else if (account.consent_at) {
       const due = !account.opt_in_prompted_at || ctx.clock.now().getTime() - account.opt_in_prompted_at.getTime() >= DAY;
       if (due) await sendOptInPrompt(ctx, account);
       // The prompt itself goes once a day; a short answer means they always hear back.
@@ -109,7 +172,7 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
   // back before anything is posted (and says how to cancel). Otherwise ask, rather than close the account on a guess.
   if (!sms.media.length && mentionsOptOut(text) && !(isServiceable(account) && (await hasAwaitingDraft(ctx, account.id)))) {
     if (!(await hitRateLimit(ctx, `opt_out_check:${account.id}`, 5, DAY))) {
-      await sendToOwner(ctx, account, { kind: "info", body: "Profile Pilot: did you want these texts to stop? Reply STOP and I'll cancel your account. If not, you don't need to do anything." });
+      await sendToOwner(ctx, account, { kind: "info", body: OPT_OUT_CHECK });
     }
     return "other";
   }
@@ -123,7 +186,9 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
           ? `Profile Pilot is paused because your subscription is paused. Resume it under Manage billing at ${base}/history`
           : account.disputed_at
             ? `Profile Pilot is on hold while a card payment on your account is looked into. Questions: ${ctx.config.SUPPORT_EMAIL}`
-            : `Your Profile Pilot account isn't active right now. Check billing at ${base}/history.`;
+            : account.operator_hold_at
+              ? `Your Profile Pilot account is on hold right now. Questions: ${ctx.config.SUPPORT_EMAIL}`
+              : `Your Profile Pilot account isn't active right now. Check billing at ${base}/history.`;
       await sendToOwner(ctx, account, { kind: "info", body });
     }
     return "not_active";
@@ -137,12 +202,32 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
     await sendToOwner(ctx, account, { kind: "photo_problem", body: "I can only post photos, not videos or other files. Text a photo of the job and I'll put it on Google." });
     return "photo";
   }
-  // A phone often sends a photo and its words as two texts. Words right after an uncaptioned photo describe the photo.
-  if (!isYes(text) && !isSkip(text) && !isNo(text) && !isTapback(text) && (await attachCaptionToRecentPhoto(ctx, account, text))) return "photo";
+  if (await postAnywayWithoutPhoto(ctx, account, text)) return "photo";
+  if ((isYes(text) || isNo(text) || isSkip(text)) && (await sendHeldQuestion(ctx, account.id))) {
+    // An hours question they had seen may be what this was for: come back to it once the new one is settled.
+    await enqueue(ctx, "hours.remind", { accountId: account.id, attempt: 1 }, { runAt: new Date(ctx.clock.now().getTime() + 60_000) });
+    return "other";
+  }
+  // A yes or no straight after a text that wasn't a question may be about that text. Then we ask before acting on what is waiting.
+  const after = isYes(text) || isNo(text) ? await newestTextIfNotAQuestion(ctx, account.id) : null;
+  if (after === "opt_out_check" && isYes(text)) {
+    await sendToOwner(ctx, account, { kind: "info", body: "To stop these texts, reply STOP. That cancels your account too." });
+    return "other";
+  }
+  const unsure = after === "news" ? isLooseYes(text) : after !== null;
+  // Owner tools come before captions and drafts: LINK or "closed Friday" is never a caption or a review reply.
+  if (await handleLinkText(ctx, account, text)) return "link";
+  const hours = await handleHoursText(ctx, account, text, messageId, unsure);
+  if (hours) return hours;
 
-  if (await handleOwnerDecision(ctx, account, text)) return "decision";
+  // A phone often sends a photo and its words as two texts. Words right after an uncaptioned photo describe the photo.
+  if (!isYes(text) && !isSkip(text) && !isNo(text) && !isTapback(text) && !catchUpWord(text) && (await attachCaptionToRecentPhoto(ctx, account, text))) return "photo";
+
+  if (await handleOwnerDecision(ctx, account, text, unsure)) return "decision";
   if (isTapback(text)) return "other"; // a reaction to one of our texts, with nothing waiting
   if (isYes(text) && (await yesAfterExpiry(ctx, account))) return "decision";
+
+  if (mentionsHours(text)) return explainHours(ctx, account, "I haven't changed anything.");
 
   if (await mayAutoReply(ctx, account)) {
     await sendToOwner(ctx, account, {
@@ -151,6 +236,17 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
     });
   }
   return "other";
+}
+
+/** START from a phone the carrier had blocked: say texts work again, and ask again about a draft whose text never arrived. */
+async function confirmTextsOn(ctx: AppContext, account: Account): Promise<void> {
+  await inTx(ctx, async (tc) => {
+    await sendToOwner(tc, account, { kind: "start_confirm", body: "Profile Pilot: texts to this phone are on. Reply HELP for help, STOP to cancel." });
+    const last = await tc.db.query<{ status: string }>(`SELECT status FROM messages WHERE account_id = $1 AND kind = 'review_prompt' ORDER BY created_at DESC LIMIT 1`, [account.id]);
+    if (last.rows[0]?.status !== "failed") return;
+    const again = await tc.db.query(`UPDATE review_drafts SET status = 'queued', pending_edit = NULL WHERE account_id = $1 AND status = 'awaiting' RETURNING id`, [account.id]);
+    if (again.rowCount) await enqueue(tc, "review.prompt_next", { accountId: account.id });
+  });
 }
 
 /** AUTO ON / AUTO OFF: the auto-reply choice from the consent screen, changed by text. */
@@ -196,6 +292,8 @@ function stopDeadline(ctx: AppContext, account: Account): Date {
   for (const charge of [trial, renewal]) {
     if (charge && charge.getTime() - CLOSE_BEFORE_CHARGE_MS < at.getTime()) at = new Date(Math.max(now.getTime(), charge.getTime() - CLOSE_BEFORE_CHARGE_MS));
   }
+  // Already closing sooner, because the subscription lapsed: that date stands.
+  if (account.offboard_at && account.offboard_at < at) at = new Date(Math.max(now.getTime(), account.offboard_at.getTime()));
   return at;
 }
 
@@ -240,11 +338,23 @@ async function handleStop(ctx: AppContext, account: Account, messageId: string |
 
 /** START during the STOP grace period: opted back in, nothing deleted. */
 async function handleStart(ctx: AppContext, account: Account, messageId: string | null): Promise<boolean> {
-  if (!["pending", "active"].includes(account.status) || !account.offboard_at) return false;
+  if (account.status !== "active" && account.status !== "pending") return false;
   return inTx(ctx, async (tc) => {
-    if (!(await undoScheduledCancellation(tc, account.id))) return false;
+    if (account.offboard_at && !(await undoScheduledCancellation(tc, account.id))) return false;
+    // Undoing the STOP doesn't pay the bill: a subscription that lapsed still has its closing date, a day away at least.
+    if (account.billing_ended_at) {
+      const now = tc.clock.now().getTime();
+      await scheduleLapsedClosing(tc, account.id, new Date(Math.max(now + DAY, account.billing_ended_at.getTime() + tc.config.BILLING_GRACE_DAYS * DAY)));
+    }
+    await catchUpTrialReminder(tc, account);
+    // STOP before setup was finished: START is their yes to the texts, so setup carries on from here.
+    if (!account.sms_opt_in_at && account.consent_at) {
+      await tc.db.query(`UPDATE accounts SET sms_opted_out_at = NULL WHERE id = $1`, [account.id]);
+      await handleOptIn(tc, { ...account, sms_opted_out_at: null }, messageId);
+      return true;
+    }
     await recordConsent(tc, account.id, "sms_opt_in", true, "START", messageId ? `message:${messageId}` : "sms");
-    await tc.db.query(`UPDATE accounts SET sms_opted_out_at = NULL WHERE id = $1`, [account.id]);
+    await tc.db.query(`UPDATE accounts SET sms_opted_out_at = NULL, sms_consent_at = COALESCE(sms_consent_at, $2) WHERE id = $1`, [account.id, tc.clock.now()]);
     if (account.status === "pending") {
       // They left part way through setup, and the STOP confirmation told them START undoes it.
       await sendToOwner(tc, { ...account, sms_opted_out_at: null }, {

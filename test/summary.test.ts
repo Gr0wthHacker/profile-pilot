@@ -30,9 +30,9 @@ describe("Monday summary", () => {
         "Call taps: 14 (up 3)",
         "Website clicks: 20 (down 2)",
         "Directions: 9 (same as the week before)",
-        "New reviews: 2, rated 4.8 stars from 63",
         "",
-        "In the last 7 days we posted 2 replies and 1 photo.",
+        "Last 7 days: 2 new reviews, 2 replies and 1 photo posted",
+        "Your rating: 4.8 stars from 63 reviews",
       ].join("\n"),
     );
     expect(email).toContain("Google doesn't report whether the call connected");
@@ -80,7 +80,7 @@ describe("Monday summary", () => {
     expect(lastText(t)).toContain("Your Google week, Nov 26 to Dec 2:");
     expect(lastText(t)).toContain("Call taps: 14 (up 7)");
     expect(lastText(t)).toContain("Website clicks: 42 (up 21)");
-    expect(lastText(t)).toContain("New reviews: 1, rated 4.5 stars from 2");
+    expect(lastText(t)).toContain("Last 7 days: 1 new review\nYour rating: 4.5 stars from 2 reviews");
     expect(t.mocks.email.sent.at(-1)?.subject).toBe("Profile Pilot: Your Monday Google summary");
     expect(t.mocks.email.sent.at(-1)?.text).toContain("Call taps are how many people tapped Call");
 
@@ -91,7 +91,8 @@ describe("Monday summary", () => {
     expect(textsTo(t).filter((m) => m.startsWith("Your Google week"))).toHaveLength(1);
 
     // nothing about the metrics themselves is stored outside the flagged message log
-    const tables = await t.ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM api_content`);
+    // (the daily profile check keeps its own snapshot of the profile's name, phone and so on)
+    const tables = await t.ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM api_content WHERE kind <> 'profile'`);
     expect(tables.rows[0]?.n).toBe(0);
   });
 });

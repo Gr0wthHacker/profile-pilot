@@ -95,7 +95,7 @@ describe("review replies approved by text", () => {
     const t = await createTestEnv();
     const a = await createActiveAccount(t);
     const first = await newReview(t, a.id, { reviewer: "Sam Carter" });
-    const second = await newReview(t, a.id, { reviewer: "Lee Park", stars: 2, comment: "Late and messy." });
+    const second = await newReview(t, a.id, { reviewer: "Lee Park", stars: 4, comment: "Late but tidy." }); // (a 1 or 2 star review would go ahead of it)
 
     // only one prompt waits at a time
     expect(textsTo(t).filter((m) => m.startsWith("New ")).length).toBe(1);
@@ -108,7 +108,7 @@ describe("review replies approved by text", () => {
     t.clock.advance(2 * HOUR);
     await drain(t.ctx);
     expect((await draftRow(t, first.name))).toMatchObject({ status: "expired", decision: "timeout" });
-    expect(lastText(t)).toContain("New 2-star review from Lee P.");
+    expect(lastText(t)).toContain("New 4-star review from Lee P.");
     expect(t.mocks.google.replies).toHaveLength(0);
     // no "you forgot" text was sent between the two prompts
     expect(textsTo(t).filter((m) => m.startsWith("New ")).length).toBe(2);
@@ -185,9 +185,9 @@ describe("review replies approved by text", () => {
     await enqueue(t.ctx, "review.notification", { accountId: a.id, reviewName: review.name, notificationType: "UPDATED_REVIEW" });
     await drain(t.ctx);
     expect(lastText(t)).toContain("Sam C. updated their review, 2 stars");
-    expect(lastText(t)).toContain("sorry we fell short");
+    expect(lastText(t)).toContain("sorry to hear this");
     await ownerTexts(t, "yes");
-    expect(t.mocks.google.replies[0]?.comment).toContain("sorry we fell short");
+    expect(t.mocks.google.replies[0]?.comment).toContain("sorry to hear this");
   });
 
   it("drafts a review Pub/Sub never told us about, in the daily check", async () => {

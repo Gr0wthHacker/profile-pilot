@@ -39,6 +39,7 @@ async function signUp(b: ReturnType<typeof browser>, t?: Awaited<ReturnType<type
     mobile: "(512) 555-0142",
     email: "maria@example.com",
     timezone: "America/New_York",
+    sms_consent: "yes",
   });
   if (t) await useEmailedLink(b, t, "maria@example.com");
   return res;
@@ -83,16 +84,16 @@ describe("web onboarding with mocks", () => {
 
     expect((await go("GET", "/healthz")).statusCode).toBe(200);
     const home = await go("GET", "/");
-    expect(home.body).toContain("Message frequency varies");
+    expect(home.body).toContain("Msg frequency varies");
     const formToken = field(home.body, "form_token");
     const bad = await go("POST", "/signup", { form_token: formToken, owner_name: "Maria Rivera", business_name: "Rivera Plumbing", mobile: "123", email: "maria@example.com" });
     expect(bad.statusCode).toBe(400);
 
-    const s = await go("POST", "/signup", { form_token: formToken, owner_name: "Maria Rivera", business_name: "Rivera Plumbing", mobile: "(512) 555-0142", email: "maria@example.com", timezone: "America/New_York" });
+    const s = await go("POST", "/signup", { form_token: formToken, owner_name: "Maria Rivera", business_name: "Rivera Plumbing", mobile: "(512) 555-0142", email: "maria@example.com", timezone: "America/New_York", sms_consent: "yes" });
     // Sign-up answers "check your email" and signs nobody in: the emailed link is the way into setup.
     expect(s.statusCode).toBe(200);
     expect(s.body).toContain("Check your email");
-    expect(jar.get("pp_session")).toBeUndefined();
+    expect(jar.get("__Host-pp_session")).toBeUndefined();
     await drain(t.ctx);
     const mail = t.mocks.email.sent.at(-1)!;
     expect(mail.to).toBe("maria@example.com");
@@ -169,14 +170,14 @@ describe("web onboarding with mocks", () => {
     const t = await createTestEnv();
     const app = await buildServer(t.ctx);
     const attacker = browser(app);
-    const start = await attacker.go("GET", "/login");
+    const start = await attacker.go("GET", "/login/google");
     const callback = String(start.headers.location);
     // The attacker sends the callback link to a victim, whose browser has no binding cookie.
     const victim = browser(app);
     const res = await victim.go("GET", new URL(callback).pathname + new URL(callback).search);
     expect(res.statusCode).toBe(400);
     expect(res.body).toContain("start sign-in again");
-    expect(victim.jar.get("pp_session")).toBeUndefined();
+    expect(victim.jar.get("__Host-pp_session")).toBeUndefined();
     await app.close();
   });
 
@@ -189,12 +190,12 @@ describe("web onboarding with mocks", () => {
     expect((await phone.follow("/onboarding")).body).toContain("Start your free trial");
 
     // A cross-site POST without the token doesn't sign anyone out of the account.
-    await app.inject({ method: "POST", url: "/logout", headers: { cookie: `pp_session=${laptop.jar.get("pp_session")}` } });
+    await app.inject({ method: "POST", url: "/logout", headers: { cookie: `__Host-pp_session=${laptop.jar.get("__Host-pp_session")}` } });
     const a = await t.ctx.db.query<{ session_version: number }>(`SELECT session_version FROM accounts`);
     expect(a.rows[0]?.session_version).toBe(0);
 
     await t.ctx.db.query(`UPDATE accounts SET session_version = session_version + 1`); // what /logout does with a valid token
-    expect((await phone.follow("/onboarding")).body).toContain("Your Google reviews, answered by text");
+    expect((await phone.follow("/onboarding")).body).toContain("Email me a sign-in link");
     await app.close();
   });
 
@@ -207,7 +208,7 @@ describe("web onboarding with mocks", () => {
     expect(terms.headers["x-frame-options"]).toBe("DENY");
     expect(String(terms.headers["content-security-policy"])).toContain("frame-ancestors 'none'");
     const privacy = await app.inject({ method: "GET", url: "/privacy" });
-    expect(privacy.body).toContain("We don't sell or share mobile numbers or text opt-in data");
+    expect(privacy.body).toContain("No mobile information will be sold or shared with third parties for promotional or marketing purposes.");
     await app.close();
   });
 
@@ -298,7 +299,7 @@ describe("pages: UI audit", () => {
 
     // A mistyped number: the prompt goes to the corrected one.
     res = await b.follow("/onboarding");
-    await b.go("POST", "/onboarding/mobile", { csrf: field(res.body, "csrf"), mobile: "512-555-0199" });
+    await b.go("POST", "/onboarding/mobile", { csrf: field(res.body, "csrf"), mobile: "512-555-0199", sms_consent: "yes" });
     await drain(t.ctx);
     expect(textsTo(t, "+15125550199")).toHaveLength(1);
     expect(lastText(t, "+15125550199")).toContain("Reply YES");
@@ -390,7 +391,7 @@ describe("pages: UI audit", () => {
     const app = await buildServer(t.ctx);
     const { hmac } = await import("../src/lib/crypto.js");
     const value = `${a.id}.0.${Math.floor(t.clock.now().getTime() / 1000) + 3600}`;
-    const cookie = `pp_session=${value}.${hmac(t.ctx.sessionSecret, `session:${value}`)}`;
+    const cookie = `__Host-pp_session=${value}.${hmac(t.ctx.sessionSecret, `session:${value}`)}`;
     let res = await app.inject({ method: "GET", url: "/history", headers: { cookie } });
     expect(res.statusCode).toBe(200);
     expect(res.body).toContain("25 photos posted");

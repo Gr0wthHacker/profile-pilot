@@ -19,7 +19,7 @@ const priceLine = (f: SiteFacts) => `$${PRICE.pilot} a month after a ${f.trialDa
 
 // ---------- Home ----------
 
-export function homePage(f: SiteFacts, token: string): string {
+export function homePage(f: SiteFacts, token: string, values: FormValues = {}): string {
   const week = T.week(plumbing.week, f.calls).split("\n");
   const homeFaqs = faqs(f)
     .flatMap((g) => g.items)
@@ -126,7 +126,7 @@ ${faqItems(homeFaqs)}
 <p>Fill this in and we email you a link to finish setting up. If your profile has reviews, you get a first draft to try once you're done, or the next morning if it's late.</p>
 ${list([`Free for ${f.trialDays} days`, "A reminder two days before the trial ends", "Cancel by text or on the website"])}
 </div>
-${signupForm(f, token)}
+${signupForm(f, token, undefined, values)}
 </div></section>
 ${demoData(TRADES, f)}`;
 
@@ -178,7 +178,7 @@ function setupSteps(f: SiteFacts): Array<[string, string]> {
     ["Fill in the form", "Your name, mobile and email. We email you a link that works once, for an hour."],
     [f.calls ? "Pick a plan and add a card" : "Add a card", `Your ${f.trialDays} free days start here, and you pay $0 today.`],
     ["Connect Google", "Sign in, choose your business and tick the box that lets us post for you."],
-    ["Answer our text with YES", "If you have reviews, a first draft comes next."],
+    ["Answer our text with YES", "Didn't tick the texting box? Text us START instead. If you have reviews, a first draft comes next."],
   ];
 }
 
@@ -203,8 +203,8 @@ export function howPage(f: SiteFacts): string {
     ...(f.calls ? ([[`Missed calls we caught (last 7 days): ${plumbing.week.missed}, ${plumbing.week.left} left a message`, "Pilot + Calls only. The email lists each one."]] as Array<[string, string]>) : []),
     [`Website clicks: ${plumbing.week.clicks[0]} (${plumbing.week.clicks[1]})`, "People who went from your profile to your website."],
     [`Directions: ${plumbing.week.directions[0]} (${plumbing.week.directions[1]})`, "People who asked for the way to you."],
-    [`New reviews: ${plumbing.week.reviews}, rated ${plumbing.week.rating} stars from ${plumbing.week.total}`, "New ones that week, then your rating and total today."],
-    ["In the last 7 days we posted 2 replies and 1 photo.", "What we did on your profile. If the answer is nothing, we remind you to send a photo."],
+    [`Last 7 days: ${plumbing.week.reviews} new ${plumbing.week.reviews === 1 ? "review" : "reviews"}, ${plumbing.week.replies} replies and ${plumbing.week.photos} photo posted`, "New reviews up to this morning, and what we did on your profile. In a week with no photo we suggest one."],
+    [`Your rating: ${plumbing.week.rating} stars from ${plumbing.week.total} reviews`, "Where you stand on Google today."],
   ];
 
   const body = html`
@@ -222,16 +222,17 @@ export function howPage(f: SiteFacts): string {
 <div class="answers">
 <div><h3>You text YES</h3><p>It's posted, and you get a text to confirm. <q>Looks good</q>, <q>post it</q> or a thumbs-up you type work too. Reacting to our text doesn't count.</p></div>
 <div><h3>You text SKIP or NO</h3><p>The draft is dropped and that review gets no reply from us.</p></div>
-<div><h3>You text your own reply</h3><p>We read it back. YES posts it word for word. NO brings back our draft. You get another ${f.approvalHours} hours to decide.</p></div>
+<div><h3>You text your own reply</h3><p>Or say what to change, like <q>make it shorter</q>, and you get a new draft. Your own words we read back. YES posts it word for word. NO brings back our draft. You get another ${f.approvalHours} hours to decide.</p></div>
 <div><h3>You don't answer</h3><p>After ${f.approvalHours} hours the draft drops. Nothing is posted and nobody chases you.</p></div>
 </div></div>
 <p class="after"><a class="more" href="/reply-to-google-reviews">See ten example replies</a></p>
 <h3 class="sub">When it isn't that simple</h3>
 ${faqItems([
-    { id: "r-several", q: "Several reviews at once", a: ["You get one draft at a time. The rest wait in line, oldest first. If your YES lands just as a new draft goes out, we ask you to say it again, so it can't post the wrong one."] },
+    { id: "r-several", q: "Several reviews at once", a: ["You get one draft at a time. The rest wait in line, oldest first, except that a 1 or 2 star review goes ahead of the happy ones. If your YES lands just as a new draft goes out, we ask you to say it again, so it can't post the wrong one."] },
     { id: "r-changed", q: "The customer changes the review", a: ["If you haven't answered yet, we write a new draft. If you'd already sent your own wording, we keep it and ask again. If the reply is already posted, we leave it."] },
     { id: "r-taken", q: "You already replied on Google", a: ["We see it and leave it alone."] },
     { id: "r-words", q: "Words that mean something else", a: ["HELP gets you help. STOP, CANCEL, END and QUIT close your account, and so do texts like \"stop texting me\". If words like that turn up inside a longer reply, we ask before doing anything."] },
+    { id: "r-more", q: "Other things you can text", a: ["\"Closed Dec 25\" or \"open Dec 24 8am-12pm\" changes your hours for that day, once you say YES. LINK sends your Google review link and a message to forward. HOLIDAYS OFF stops the questions about holidays."] },
   ])}
 <div class="aside"><div><h3>Auto-replies, if you want them</h3>
 <p>Some reviews are just stars, with nothing written. If you switch this on, 4 and 5 star reviews with no comment get a short thank-you right away, day or night, and we text you what was posted. It's off unless you tick the box at setup or text <strong>AUTO ON</strong>. <strong>AUTO OFF</strong> stops it.</p></div>
@@ -257,7 +258,7 @@ ${faqItems([
 <div class="three">
 <figure class="print">${scene(hvac)}<figcaption>You send it with a few words: <span class="pen">${hvac.photoNote}</span></figcaption></figure>
 <div class="paper"><p class="slip-head"><span>What we do</span></p>${list(["Check it against Google's photo limits.", "Write a caption from the picture and your words.", "Add it to your profile's photos.", "Put it up as a post with a Call button.", "Text you the caption, plus the link when Google gives us one."])}</div>
-<div class="paper"><p class="slip-head"><span>What works</span></p><dl class="mini"><div><dt>Type</dt><dd>JPG or PNG. No videos.</dd></div><div><dt>Size</dt><dd>10 KB to 5 MB</dd></div><div><dt>Smallest side</dt><dd>250 pixels</dd></div><div><dt>How many</dt><dd>One per text. If you send more, the first is posted.</dd></div><div><dt>Words after</dt><dd>Sent the photo on its own? What you text in the next minute helps write its caption.</dd></div></dl></div>
+<div class="paper"><p class="slip-head"><span>What works</span></p><dl class="mini"><div><dt>Type</dt><dd>JPG or PNG. No videos.</dd></div><div><dt>Size</dt><dd>10 KB to 5 MB</dd></div><div><dt>Smallest side</dt><dd>250 pixels</dd></div><div><dt>How many</dt><dd>Send up to ten in a text: they all go in your photos, and the first gets the post.</dd></div><div><dt>Words after</dt><dd>Sent the photo on its own? What you text in the next minute helps write its caption.</dd></div></dl></div>
 </div>
 <p class="callout"><strong>Sending it is the yes.</strong> Photos go up without a second question, so leave out faces, house numbers and license plates your customer wouldn't want online.</p>
 </div></section>
@@ -376,7 +377,7 @@ ${wywo()}
 <div><dt>Robocalls</dt><dd>Hang-up alerts stop at 15 an hour. We text you up to 60 missed calls a day, and any past that go to your email.</dd></div>
 <div><dt>Calling back</dt><dd>That's up to you. We never text or call your callers, and we don't book jobs.</dd></div>
 <div><dt>Calls are recorded</dt><dd>The greeting tells every caller so.</dd></div>
-<div><dt>Typed up automatically</dt><dd>So there can be mistakes. The phone number comes from the call itself, not from what they said.</dd></div>
+<div><dt>Typed up automatically</dt><dd>So there can be mistakes. The phone number comes from the call itself. If they say a different one, you get that too, on its own line.</dd></div>
 <div><dt>Kept ${f.callRetentionDays} days</dt><dd>Then we delete the recording, the words and the caller's name. We keep the number, the time and how urgent it was.</dd></div>
 <div><dt>Your Monday report</dt><dd>Shows how many calls were caught and how many left a message. The email lists each one.</dd></div>
 <div><dt>If you go back to Pilot</dt><dd>We text you the code that turns forwarding off, and hold your line for 30 days in case you return. Dial it before then, because after that the number is given up.</dd></div>
@@ -392,9 +393,9 @@ ${CARRIER_CHOICES.map((c, i) => {
     const s = forwardingSteps(c === "Other carrier" ? null : c, slot);
     return html`<section class="carrier-card paper${i ? "" : " show"}" id="c${i}"><h3>${c}</h3>
 ${s.pickOne ? html`<p>${c === "Other carrier" ? "Dial the one for the network your phone runs on." : `${c} phones can run on more than one network, so your setup page shows both.`}</p>` : ""}
-<ul class="codes">${s.dial.map((d) => html`<li>${code(d.code)}<span>${d.what}</span></li>`)}</ul>
+${s.dial.length ? html`<ul class="codes">${s.dial.map((d) => html`<li>${code(d.code)}<span>${d.what}</span></li>`)}</ul>` : ""}
 ${s.turnOff ? html`<p>To turn it off again: <code>${s.turnOff}</code></p>` : ""}
-${s.tips.slice(2).map((t) => html`<p class="fine">${t}</p>`)}</section>`;
+${s.tips.slice(s.dial.length ? 2 : 0).map((t) => html`<p class="fine">${t}</p>`)}</section>`;
   })}
 </div>
 <p><strong>Two settings to check.</strong> On an iPhone, turn off Live Voicemail. On a Google Pixel, turn off automatic Call Screen. Either one can pick up before the call is forwarded.</p></div></details></div>
@@ -479,7 +480,7 @@ export function startPage(f: SiteFacts, token: string, error?: string, values: F
 <div class="start-next"><h2 class="small">What happens next</h2>
 <ol class="next">${setupSteps(f).slice(1).map(([h, p]) => html`<li><span><strong>${h}.</strong> ${p}</span></li>`)}</ol>
 <p>${f.calls ? `Pilot is $${PRICE.pilot} a month and Pilot + Calls is $${PRICE.calls}` : `It's $${PRICE.pilot} a month`} after ${f.trialDays} days.</p>
-<p>Stopped part way? Fill in the form again with the same mobile and we'll send you a new link. All set up? <a href="/login">Sign in with Google</a></p></div>
+<p>Stopped part way? Fill in the form again with the same mobile and we'll send you a new link. All set up? <a href="/login">Sign in</a></p></div>
 </div></section>`;
   return sitePage(f, { path: "/start", title: `${error ? "Error: " : ""}Start your free trial | Profile Pilot`, description: `Try Profile Pilot free for ${f.trialDays} days. Review replies, job photos and your Google numbers, all by text.`, top: "canary", noindex: Boolean(error) }, body);
 }
