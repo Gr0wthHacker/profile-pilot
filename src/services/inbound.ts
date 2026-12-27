@@ -1,6 +1,7 @@
 import type { InboundSms } from "../adapters/types.js";
 import { type AppContext, inTx } from "../context.js";
 import { normalizeUsPhone } from "../lib/phone.js";
+import { mentionsHours } from "../lib/hours-parse.js";
 import { catchUpWord, isLooseYes, isNo, isSkip, isStopPhrase, isTapback, isYes, mentionsOptOut } from "../lib/replies.js";
 import { DAY, localParts, shortDate } from "../lib/time.js";
 import { completeMobileChange, declineMobileChange, pendingMobileChange } from "./details.js";
@@ -12,7 +13,7 @@ import { AUTO_REPLY_TEXT, handleOptIn, OPT_IN_TEXT, sendOptInPrompt } from "./on
 import { attachCaptionToRecentPhoto, postAnywayWithoutPhoto, receivePhoto } from "./photos.js";
 import { enqueue } from "../queue/queue.js";
 import { handleOwnerDecision, hasAwaitingDraft, yesAfterExpiry } from "./reviews.js";
-import { handleHoursText } from "./hours.js";
+import { explainHours, handleHoursText } from "./hours.js";
 import { handleLinkText } from "./review-link.js";
 
 /**
@@ -212,6 +213,8 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
   if (await handleOwnerDecision(ctx, account, text, unsure)) return "decision";
   if (isTapback(text)) return "other"; // a reaction to one of our texts, with nothing waiting
   if (isYes(text) && (await yesAfterExpiry(ctx, account))) return "decision";
+
+  if (mentionsHours(text)) return explainHours(ctx, account, "I haven't changed anything.");
 
   if (await mayAutoReply(ctx, account)) {
     await sendToOwner(ctx, account, {

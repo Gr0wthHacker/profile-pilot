@@ -29,11 +29,12 @@ export const MAX_DAYS_IN_A_ROW = 6;
 const MAX_DATES = 12;
 
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-const WEEKDAY = "sun(?:day)?|mon(?:day)?|tues?(?:day)?|wed(?:nesday)?|thu(?:rs?)?(?:day)?|fri(?:day)?|sat(?:urday)?";
+const WEEKDAY = "sun(?:day)?|mon(?:day)?|tues?(?:day)?|wed(?:s|nesday)?|thu(?:rs?)?(?:day)?|fri(?:day)?|sat(?:urday)?";
 const MONTH = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
 const MONTH_KEYS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const HOLIDAY = "new year'?s eve|new year'?s(?: day)?|memorial day|(?:the )?(?:4th|fourth) of july|independence day|labor day|thanksgiving(?: day)?|black friday|christmas eve|christmas(?: day)?|xmas";
-const DATE_WORD = new RegExp(`\\b(?:${WEEKDAY}|${MONTH}|${HOLIDAY}|today|tomorrow|week|weekend|\\d{1,2}/\\d{1,2}|\\d{1,2}(?:st|nd|rd|th))\\b`);
+const TOMORROW = "tomorrow|tomorow|tommorow|tommorrow|tmrw|tmw|tmr";
+const DATE_WORD = new RegExp(`\\b(?:${WEEKDAY}|${MONTH}|${HOLIDAY}|${TOMORROW}|today|tonight|week|weekend|\\d{1,2}/\\d{1,2}|\\d{1,2}(?:st|nd|rd|th))\\b`);
 
 export function weekdayOf(d: LocalDate): number {
   return new Date(Date.UTC(d.year, d.month - 1, d.day)).getUTCDay();
@@ -143,7 +144,7 @@ export function parseHours(text: string, today: Today): HoursText | null {
     .trim()
     .replace(/[, ]+(?:all day|please|pls|thanks|thank you|thx)$/, "")
     .replace(/^all day /, "")
-    .replace(/^(?:on|for) /, "")
+    .replace(/^(?:on|for|from) /, "")
     .trim();
   if (!rest) return null;
   try {
@@ -154,6 +155,15 @@ export function parseHours(text: string, today: Today): HoursText | null {
     throw e;
   }
   return DATE_WORD.test(rest) && rest.split(" ").length <= 7 ? { ok: false, problem: null } : null;
+}
+
+/**
+ * Sounds like hours but isn't worded as a command: "we won't be open Friday", "Friday closed", "off tomorrow".
+ * Only for a text that nothing else took, so that the owner learns nothing was changed and how to say it.
+ */
+export function mentionsHours(text: string): boolean {
+  const t = clean(text);
+  return t.split(" ").length <= 10 && /\b(?:closed?|closing|shut|open|opening|hours|off|not working|no work)\b/.test(t) && (DATE_WORD.test(t) || new RegExp(`\\b(?:${WEEKDAY})s\\b`).test(t));
 }
 
 const TIME = "(?:noon|midnight|\\d{1,2}(?::[0-5]\\d)?(?: ?(?:am|pm|a\\.m\\.?|p\\.m\\.?|a|p))?)";
@@ -261,6 +271,7 @@ function readDates<K extends "closed" | "usual">(text: string, today: Today, kin
   return { kind, dates };
 }
 
+const IS_TOMORROW = new RegExp(`^(?:${TOMORROW})$`);
 const NAMED = new RegExp(`^(?:the )?(${HOLIDAY})$`);
 const ON_WEEKDAY = new RegExp(`^(?:(this|next|this coming|coming) )?(${WEEKDAY})$`);
 const MONTH_DAY = new RegExp(`^(?:(${WEEKDAY}) )?(?:the )?(${MONTH})\\.? (\\d{1,2})(?:st|nd|rd|th)?(?: (20\\d\\d))?$`);
@@ -272,7 +283,7 @@ const dayIndex = (s: string) => DAYS.findIndex((d) => d.toLowerCase().startsWith
 function readDay(raw: string, today: Today, near: LocalDate | null, after?: LocalDate): LocalDate | null {
   const s = raw.trim().replace(/^on /, "");
   if (s === "today") return today;
-  if (s === "tomorrow") return addDays(today, 1);
+  if (IS_TOMORROW.test(s)) return addDays(today, 1);
 
   let m = ON_WEEKDAY.exec(s);
   if (m) {
@@ -316,7 +327,7 @@ function readDay(raw: string, today: Today, near: LocalDate | null, after?: Loca
     }
   }
   if (!day) return null;
-  if (compareDate(day, today) < 0) throw passed(day, today);
+  if (compareDate(day, today) < 0) throw passed(day, { ...day, year: today.year + 1 });
   if (daysBetween(today, day) > 366) throw new Problem("That's more than a year away. Text me closer to the day.");
   if (weekday && dayIndex(weekday) !== weekdayOf(day)) {
     throw new Problem(`${shortDate(day)} is a ${DAYS[weekdayOf(day)]}, not a ${DAYS[dayIndex(weekday)]}. Text it again with the right date.`);
@@ -345,14 +356,13 @@ function inYear(on: (year: number) => LocalDate | null, today: Today, after: Loc
     const d = on(after.year);
     return d && compareDate(d, after) > 0 ? d : on(after.year + 1);
   }
-  const d = on(today.year);
-  if (d && compareDate(d, today) >= 0) return d;
-  const next = on(today.year + 1);
-  if (d && next && daysBetween(today, next) > 300) throw passed(d, today);
-  return next;
+  const [last, d, next] = [on(today.year - 1), on(today.year), on(today.year + 1)];
+  const coming = d && compareDate(d, today) >= 0 ? d : next;
+  const gone = coming === d ? last : d; // "Dec 31" texted on Jan 1 was yesterday, not a year off
+  if (gone && coming && daysBetween(today, coming) > 300) throw passed(gone, coming);
+  return coming;
 }
 
-function passed(d: LocalDate, today: Today): Problem {
-  const next = { ...d, year: today.year + 1 };
-  return new Problem(`${shortDate(d)} has already passed. If you mean next year, text it with the year, like ${shortDate(next)} ${next.year}.`);
+function passed(gone: LocalDate, next: LocalDate): Problem {
+  return new Problem(`${shortDate(gone)} has already passed. If you mean next year, text it with the year, like ${shortDate(next)} ${next.year}.`);
 }

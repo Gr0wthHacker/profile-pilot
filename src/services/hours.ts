@@ -9,6 +9,7 @@ import { enqueue, type Job } from "../queue/queue.js";
 import { type Account, getAccount, GoogleDisconnectedError, googleAccessToken, isServiceable, recordConsent, requireAccount } from "./accounts.js";
 import { sendToOwner } from "./messaging.js";
 import { attachCaptionToRecentPhoto } from "./photos.js";
+import { hitRateLimit } from "./ratelimit.js";
 
 /**
  * HOURS: "closed Friday" → we read the profile, text back exactly what will change with real dates →
@@ -72,7 +73,7 @@ export async function handleHoursText(ctx: AppContext, account: Account, text: s
   if (parsed?.ok) return startRequest(ctx, account, parsed.change);
   if (parsed?.problem) return info(parsed.problem);
   // Half-readable, like "closed early Friday". With a draft waiting it may be their own reply, which is read back anyway.
-  if (parsed && !draft) return info(`I couldn't tell which day or times you mean. ${HOURS_HOWTO}`);
+  if (parsed && !draft) return explainHours(ctx, account, "I couldn't tell which day or times you mean.");
 
   // Words that are only ever about reviews, whatever else is waiting.
   if (catchUpWord(text) || (isSkipAll(text) && (await reviewsInLine(ctx, account.id)))) return null;
@@ -115,6 +116,12 @@ export async function handleHoursText(ctx: AppContext, account: Account, text: s
     return null;
   }
   return info(`Reply YES to post this to Google: ${changeText(req.change, today)}. Reply NO to leave your hours alone, or text different days.`);
+}
+
+/** Nothing was changed, and how to ask. A few times a day at most: a phone's automatic "we're closed today" must not talk to us for ever. */
+export async function explainHours(ctx: AppContext, account: Account, lead: string): Promise<"hours"> {
+  if (!(await hitRateLimit(ctx, `hours_howto:${account.id}`, 5, DAY))) await sendToOwner(ctx, account, { kind: "info", body: `${lead} ${HOURS_HOWTO}` });
+  return "hours";
 }
 
 /** "Are you closed?" gets answered in words as often as with YES. */
