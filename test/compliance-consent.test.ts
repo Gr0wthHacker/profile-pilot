@@ -81,7 +81,7 @@ describe("the texting box on the sign-up form", () => {
       expect(body).toMatch(/See our <a href="\/terms">Terms<\/a> and <a href="\/privacy">Privacy Policy<\/a>/);
     }
     expect(smsConsentText(false)).toBe(WORDING);
-    expect(smsConsentText(true)).toContain("a weekly summary, missed-call alerts, and setup and billing notices.");
+    expect(smsConsentText(true)).toContain("a weekly summary, missed-call alerts, a question about how it's working for you, and setup and billing notices.");
   });
 
   it("stays ticked when the form comes back with a mistake", async () => {
