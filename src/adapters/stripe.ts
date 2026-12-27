@@ -115,6 +115,13 @@ export class StripeBilling implements BillingAdapter {
     return problems;
   }
 
+  async *allSubscriptions(): AsyncIterable<BillingEvent> {
+    for await (const s of this.stripe.subscriptions.list({ status: "all", limit: 100 })) {
+      if (s.status === "canceled") yield { type: "subscription_deleted", accountId: s.metadata?.account_id, customerId: id(s.customer), subscriptionId: s.id, reason: s.cancellation_details?.reason ?? undefined };
+      else yield this.subscriptionState(s);
+    }
+  }
+
   parseWebhook(rawBody: string, signature: string | undefined): BillingEvent {
     let event: Stripe.Event;
     try {

@@ -364,6 +364,11 @@ export class MockBilling implements BillingAdapter {
   async checkPrices() {
     return this.priceProblems;
   }
+  /** What Stripe would list, for allSubscriptions. */
+  subscriptions: BillingEvent[] = [];
+  async *allSubscriptions() {
+    yield* this.subscriptions;
+  }
   /** Mock webhooks are already in our BillingEvent shape. */
   parseWebhook(rawBody: string, signature: string | undefined): BillingEvent {
     if (signature !== "mock") throw new WebhookAuthError("bad mock signature");

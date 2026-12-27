@@ -519,4 +519,20 @@ CREATE INDEX jobs_failed ON jobs (finished_at) WHERE status = 'failed';
 CREATE INDEX jobs_ticks ON jobs (finished_at) WHERE type = 'scheduler.tick';
 `,
   },
+  {
+    id: "016_infra",
+    sql: `
+-- Every attempt at a copy of the database kept outside the host. Finished and without an error means it was read back and checked.
+CREATE TABLE backups (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  name text NOT NULL,
+  started_at timestamptz NOT NULL,
+  finished_at timestamptz,
+  bytes bigint,
+  row_count int,
+  error text,
+  deleted_at timestamptz
+);
+`,
+  },
 ];

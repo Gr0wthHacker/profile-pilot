@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { SendRejectedError } from "../adapters/types.js";
 import { type AppContext, withLogFields } from "../context.js";
 import { offboard, purgeExpired, sendClosedEmail, sweepOffboarding } from "../services/offboarding.js";
+import { queueBackups, runBackup, tidyBackups } from "../services/backup.js";
 import { sendBillingEndedNotice, sendCheckoutReminder, sendTrialEndingText, syncStripeCustomer } from "../services/billing.js";
 import { accountsDueForNoPostNudge, afterOptIn, dayThreeCheckIn, enableReviewNotifications, sendNoPostNudge } from "../services/onboarding.js";
 import { alertOnce } from "../services/alerting.js";
@@ -90,6 +91,12 @@ const handlers: { [T in JobType]: Handler<T> } = {
   "billing.sync_customer": (ctx, p) => syncStripeCustomer(ctx, p.accountId),
   "ops.digest": (ctx, p) => sendDigest(ctx, p.to, p.day),
   "billing.notice": (ctx, p) => sendBillingNotice(ctx, p.accountId, p.key),
+  "backup.run": async (ctx) => {
+    await runBackup(ctx);
+  },
+  "backup.tidy": async (ctx) => {
+    await tidyBackups(ctx);
+  },
 };
 
 /** Recurring work, run every few minutes: Monday summaries, expired drafts, daily per-account checks, the daily purge. */
@@ -105,6 +112,7 @@ export async function schedulerTick(ctx: AppContext): Promise<void> {
     ["daily checks", () => queueDailyAccountChecks(ctx, day)],
     ["profile checks", () => queueProfileWatch(ctx)],
     ["call forwarding checks", () => queueForwardingChecks(ctx)],
+    ["database copy", () => queueBackups(ctx, day)],
     ["operator email", () => queueOperatorWork(ctx)],
   ];
   for (const [name, run] of steps) {
@@ -157,6 +165,8 @@ export const ALERT_ON_FAILURE: ReadonlySet<JobType> = new Set<JobType>([
   // Without these an owner can't sign in, or gets no copies: a wrong Postmark token fails every one of them.
   "account.signup_email",
   "message.email_copy",
+  "backup.run",
+  "backup.tidy", // copies kept too long hold people who left
 ]);
 /** Each of these is one customer's own emergency, so every one is reported, not one per quarter hour. */
 const ALERT_EACH: ReadonlySet<JobType> = new Set<JobType>(["account.offboard", "calls.release"]);

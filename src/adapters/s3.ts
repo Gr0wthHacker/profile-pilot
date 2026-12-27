@@ -14,6 +14,9 @@ export class S3Storage implements StorageAdapter {
       region: opts.region,
       endpoint: opts.endpoint,
       forcePathStyle: Boolean(opts.endpoint),
+      // The SDK adds checksum headers of its own to every upload by default, and R2's S3 page doesn't list them as supported.
+      requestChecksumCalculation: "WHEN_REQUIRED",
+      responseChecksumValidation: "WHEN_REQUIRED",
       // The SDK waits forever by default, which would hold a job slot (and the owner's photo) forever too.
       requestHandler: { connectionTimeout: 5000, requestTimeout: 20_000, throwOnRequestTimeout: true },
       credentials: { accessKeyId: opts.accessKeyId, secretAccessKey: opts.secretAccessKey },

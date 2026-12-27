@@ -1,6 +1,7 @@
 import type { Config } from "../config.js";
 import { LogAlerts, WebhookAlerts } from "./alerts.js";
 import { AnthropicLlm } from "./anthropic.js";
+import { S3BackupStore } from "./backup-store.js";
 import { LiveGoogle, LivePubSubVerifier } from "./google-live.js";
 import { MockBilling, MockEmail, MockGoogle, MockLlm, MockPubSubVerifier, MockSms, MockStorage } from "./mocks.js";
 import { PostmarkEmail } from "./postmark.js";
@@ -11,6 +12,16 @@ import { DeepgramTranscriber } from "../calls/deepgram.js";
 import { MockTranscriber, MockVoice } from "../calls/mocks.js";
 import { TelnyxVoice } from "../calls/telnyx-voice.js";
 import type { Adapters } from "./types.js";
+
+/** The backup settings, each falling back to the photo bucket's when it is blank. */
+export function backupStore(c: Config): S3BackupStore {
+  return new S3BackupStore(c.BACKUP_S3_BUCKET ?? c.S3_BUCKET!, {
+    region: c.BACKUP_S3_REGION ?? c.S3_REGION,
+    endpoint: c.BACKUP_S3_ENDPOINT ?? c.S3_ENDPOINT,
+    accessKeyId: c.BACKUP_S3_ACCESS_KEY_ID ?? c.S3_ACCESS_KEY_ID!,
+    secretAccessKey: c.BACKUP_S3_SECRET_ACCESS_KEY ?? c.S3_SECRET_ACCESS_KEY!,
+  });
+}
 
 /** Build each adapter in mock or live mode according to config. Live modes are validated in loadConfig. */
 export function buildAdapters(c: Config): Adapters {
@@ -25,6 +36,7 @@ export function buildAdapters(c: Config): Adapters {
       m.storage === "live"
         ? new S3Storage(c.S3_BUCKET!, { region: c.S3_REGION, endpoint: c.S3_ENDPOINT, accessKeyId: c.S3_ACCESS_KEY_ID!, secretAccessKey: c.S3_SECRET_ACCESS_KEY! })
         : new MockStorage(),
+    backups: c.BACKUP_PUBLIC_KEY && m.storage === "live" ? backupStore(c) : undefined,
     llm: m.llm === "live" ? new AnthropicLlm(c.ANTHROPIC_API_KEY!, c.LLM_MODEL) : new MockLlm(),
     voice: c.CALLS_TIER_ENABLED && m.voice === "live" ? new TelnyxVoice(c.TELNYX_API_KEY!, c.TELNYX_PUBLIC_KEY!, c.TELNYX_CONNECTION_ID!, undefined, undefined, c.TELNYX_TTS_VOICE || undefined) : new MockVoice(),
     transcriber: c.CALLS_TIER_ENABLED && m.transcribe === "live" ? new DeepgramTranscriber(c.DEEPGRAM_API_KEY!) : new MockTranscriber(),

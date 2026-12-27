@@ -16,6 +16,7 @@ import { createPgDb } from "../src/db/db.js";
 import { formatUsPhone } from "../src/lib/phone.js";
 import { systemClock } from "../src/lib/time.js";
 import { businessName, getAccount } from "../src/services/accounts.js";
+import { backupHealth, copyLine } from "../src/services/backup.js";
 import { workerHealth } from "../src/services/health.js";
 import {
   audit,
@@ -77,6 +78,7 @@ async function status(ctx: AppContext, print: (line: string) => void): Promise<n
   print(`Jobs: ${o.queue.due} due (oldest ${o.queue.oldestDueSeconds}s), ${o.queue.later} for later, ${failed} failed in 7 days`);
   const seen = (await workerHealth(ctx)).workerSeenSecondsAgo;
   print(`Worker last checked in: ${seen === null ? "never" : `${seen}s ago`}. Scheduler last ran: ${when(o.lastTick)}`);
+  print(`Last copy of the database outside the host: ${copyLine(await backupHealth(ctx))}`);
   print(`Drafts waiting: ${o.drafts.waitingOnOwner} on owners, ${o.drafts.inLine} in line`);
   print(`Estimated spend in 30 days: $${o.spend30d.total.toFixed(2)}`);
   return 0;
@@ -132,7 +134,7 @@ async function main(): Promise<number> {
   }
   // The commands only read and write the database. Every outside service stays a mock, so running this from a
   // laptop needs no other key and can't text, post or charge anything.
-  const config = loadConfig({ DATABASE_URL: url, DATABASE_SSL: process.env.DATABASE_SSL, API_CONTENT_RETENTION_DAYS: process.env.API_CONTENT_RETENTION_DAYS, ADAPTER_MODE: "mock" });
+  const config = loadConfig({ DATABASE_URL: url, DATABASE_SSL: process.env.DATABASE_SSL, API_CONTENT_RETENTION_DAYS: process.env.API_CONTENT_RETENTION_DAYS, BACKUP_PUBLIC_KEY: process.env.BACKUP_PUBLIC_KEY, ADAPTER_MODE: "mock" });
   const db = createPgDb(url, { ssl: config.DATABASE_SSL, max: 2 });
   const ctx = createContext({ config, db, adapters: buildAdapters(config), clock: systemClock, log: silentLogger });
   try {

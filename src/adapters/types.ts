@@ -4,6 +4,7 @@
  * talks to these interfaces, so switching a service to real credentials is a config change.
  */
 
+import type { Readable } from "node:stream";
 import type { TranscriptionAdapter, VoiceAdapter, VoicemailInput, VoicemailSummary } from "../calls/types.js";
 
 // ---------- Google Business Profile ----------
@@ -298,12 +299,24 @@ export interface BillingAdapter {
   updateCustomer(customerId: string, input: { email: string; name: string }): Promise<void>;
   /** Compare the configured prices with what our pages say. Returns one line per problem; empty when all is well. */
   checkPrices(expected: Record<Plan, Record<BillingInterval, number>>): Promise<string[]>;
+  /** Every subscription there is, ended ones too, as the event that would report how it stands now. For after a restore. */
+  allSubscriptions(): AsyncIterable<BillingEvent>;
   parseWebhook(rawBody: string, signature: string | undefined): BillingEvent;
 }
 
 // ---------- Alerts ----------
 
 /** Failures a person needs to look at: a job that gave up, an offboarding that couldn't finish. */
+/** Where the encrypted weekly copies of the database are kept, by name. */
+export interface BackupStore {
+  /** Uploads as it reads, never holding the whole copy. Returns its size. */
+  put(name: string, data: AsyncIterable<Buffer>): Promise<number>;
+  get(name: string): Promise<Readable>;
+  /** Every copy there is, oldest first (names start with the date). */
+  list(): Promise<string[]>;
+  delete(name: string): Promise<void>;
+}
+
 export interface AlertAdapter {
   send(input: { title: string; detail?: Record<string, unknown> }): Promise<void>;
 }
@@ -315,6 +328,8 @@ export type Adapters = {
   sms: SmsAdapter;
   email: EmailAdapter;
   storage: StorageAdapter;
+  /** Only when BACKUP_PUBLIC_KEY is set and storage is live. */
+  backups?: BackupStore;
   llm: LlmAdapter;
   billing: BillingAdapter;
   voice: VoiceAdapter;

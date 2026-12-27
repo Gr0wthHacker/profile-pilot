@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { checkPublicKey } from "./lib/sealed.js";
 
 /**
  * All configuration comes from environment variables. Every external service
@@ -60,6 +61,15 @@ const schema = z.object({
   S3_ACCESS_KEY_ID: z.string().optional(),
   S3_SECRET_ACCESS_KEY: z.string().optional(),
   PHOTO_LINK_TTL_SECONDS: z.coerce.number().int().default(20 * 60), // Google copies the photo when the post is made
+
+  // Weekly encrypted copy of the database, outside the host (services/backup.ts). Off unless the public key is set.
+  BACKUP_PUBLIC_KEY: z.string().optional(), // 32 bytes, base64 (npm run backup -- new-key). Its private half is never given to the app
+  BACKUP_KEEP_DAYS: z.coerce.number().int().min(8).max(30).default(28), // copies older than this are deleted: customers who left age out with them
+  BACKUP_S3_BUCKET: z.string().optional(), // these five fall back to the S3_ ones above
+  BACKUP_S3_REGION: z.string().optional(),
+  BACKUP_S3_ENDPOINT: z.string().optional(),
+  BACKUP_S3_ACCESS_KEY_ID: z.string().optional(),
+  BACKUP_S3_SECRET_ACCESS_KEY: z.string().optional(),
 
   // LLM (Anthropic)
   ANTHROPIC_API_KEY: z.string().optional(),
@@ -199,6 +209,7 @@ function validateLive(c: Config): void {
   if (missing.length) {
     throw new Error(`Missing environment variables for live mode: ${[...new Set(missing)].join(", ")}`);
   }
+  if (c.BACKUP_PUBLIC_KEY) checkPublicKey(c.BACKUP_PUBLIC_KEY); // a typo would otherwise surface as a failed copy next week
   if (c.NODE_ENV === "production") {
     // A mock adapter in production would accept unsigned webhooks and fake payments.
     const mocks = mockModes(c);

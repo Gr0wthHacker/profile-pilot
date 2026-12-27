@@ -41,6 +41,7 @@ import {
   unavailable,
   when,
 } from "../services/operator.js";
+import { backupHealth, copyLine } from "../services/backup.js";
 import { WORKER_SILENT, workerHealth } from "../services/health.js";
 import { pendingMobileLabel } from "../services/details.js";
 import { emailIsDead } from "../services/delivery.js";
@@ -251,6 +252,7 @@ export function registerOperator(app: FastifyInstance, ctx: AppContext): void {
       const o = await overview(ctx);
       const todo = shortList(await needsYou(ctx));
       const health = await workerHealth(ctx);
+      const copy = await backupHealth(ctx);
       const down = health.problems.includes(WORKER_SILENT);
       const late = !o.lastTick || o.at.getTime() - o.lastTick.getTime() > TICK_LATE_MS;
       const failed = o.failedJobs7d.reduce((t, j) => t + j.n, 0);
@@ -288,6 +290,7 @@ ${!down && (late || health.problems.length) ? html`<div class="card banner"><p c
 <li class="row"><a href="/ops/jobs">Failed jobs in 7 days</a><span>${failed}</span></li>
 <li class="row"><span>Worker last checked in</span><span>${health.workerSeenSecondsAgo === null ? "never" : `${howLong(health.workerSeenSecondsAgo)} ago`}</span></li>
 <li class="row"><span>Scheduler last ran</span><span>${when(o.lastTick)}</span></li>
+<li class="row"><span>Last copy of the database</span><span>${copyLine(copy)}${copy.stale ? html` <span class="warn">(too old)</span>` : ""}</span></li>
 <li class="row"><span>Review drafts waiting</span><span>${o.drafts.waitingOnOwner} on owners, ${o.drafts.inLine} in line</span></li>
 <li class="row"><span>Review heard of to draft texted</span><span>${minutes(o.minutesToText)}</span></li>
 <li class="row"><span>Review heard of to reply posted</span><span>${minutes(o.minutesToPost)}</span></li></ul>

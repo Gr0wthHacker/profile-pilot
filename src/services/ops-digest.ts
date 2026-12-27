@@ -1,6 +1,7 @@
 import type { AppContext } from "../context.js";
 import { localParts, shortDate } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
+import { backupHealth, copyLine } from "./backup.js";
 import { type NeedsYou, needsYou, noteFirstPayments, OPERATOR_TZ, operatorDay, overview, scrub, spend, STATES, yesterday } from "./operator.js";
 
 /**
@@ -16,6 +17,7 @@ const MAX_LINES_PER_SECTION = 10;
 const SECTIONS: Array<[NeedsYou["kind"], string]> = [
   ["closing", "Closings near Google's deadline"],
   ["dispute", "Card disputes"],
+  ["backup", "Database copies"],
   ["job", "Jobs that gave up"],
   ["post", "Not posted to Google"],
   ["text", "Texts not delivered"],
@@ -81,6 +83,7 @@ export async function buildDigest(ctx: AppContext): Promise<{ subject: string; t
       `- ${o.trials90d.ended ? `${o.trials90d.paid} of ${o.trials90d.ended} trials that ended in the last 90 days paid` : "No trials have ended yet"}`,
       `- Estimated spend: ${usd(o.spend30d.total)} in 30 days, ${usd(o.spend30d.perCustomer)} a customer`,
       `- Estimated spend yesterday: ${usd(spent.total)}`,
+      `- Last copy of the database outside the host: ${copyLine(await backupHealth(ctx))}`,
       "",
     );
   } else {
