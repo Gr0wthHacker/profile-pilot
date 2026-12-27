@@ -142,7 +142,7 @@ In the production image, use `node dist/scripts/ops.js status`.
 
 ## Billing emails
 
-One scheduler step (`src/services/billing-notices.ts`) emails what a charge has to be announced with, whether or not setup is finished or texts are on. Each goes once (`billing_notices` holds what was sent) and none goes to a closed or closing account, a paused or disputed one, a subscription set to end before the charge, or an address that bounced.
+One scheduler step (`src/services/billing-notices.ts`) emails what a charge has to be announced with, whether or not setup is finished or texts are on. Each goes once (`billing_notices` holds what was sent) and none goes to a closed or closing account, a paused or disputed one, a subscription set to end before the charge, or an address that bounced (someone who takes texts gets the notices that come before a charge as a text instead).
 
 | Email | When |
 | --- | --- |

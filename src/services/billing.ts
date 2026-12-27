@@ -419,7 +419,7 @@ async function disputeClosed(ctx: AppContext, ev: Extract<BillingEvent, { type: 
   const title = resumed
     ? "card dispute closed in our favour: work resumed"
     : !held
-      ? `card dispute ${DISPUTE_LOST.has(ev.status) ? "lost" : "closed"}: the account isn't on hold for it`
+      ? "card dispute over: the account isn't on hold for it"
     : DISPUTE_LOST.has(ev.status)
       ? "card dispute lost: work stays paused until someone clears the hold or closes the account"
       : "card dispute closed, but the account is still on hold";

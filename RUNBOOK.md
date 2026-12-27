@@ -51,6 +51,11 @@ A job was tried several times and stopped. The type is in the title. Open `/ops/
 - **Means:** the bank gave the money back. The account is still on hold and waits for your decision.
 - **Do:** if it was a misunderstanding and they want to stay, use "Clear the dispute hold". Otherwise use "Close the account", which also cancels the subscription so there isn't a second dispute.
 
+### card dispute over: the account isn't on hold for it
+
+- **Means:** a dispute ended after you had already cleared its hold (or before it ever caused one). Work goes on as it was. The status in the alert says who the bank sided with.
+- **Do:** nothing, unless it was lost and you'd rather not keep them as a customer.
+
 ### card dispute closed, but the account is still on hold
 
 - **Means:** this dispute ended, but another one on the same account is open or was lost, or this one ended in a way we don't treat as a win.

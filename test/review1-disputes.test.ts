@@ -27,7 +27,7 @@ describe("dispute events in an odd order", () => {
     expect((await runAction(t.ctx, a.id, "clear-dispute", { operator: "op@pilot.test", reason: "settled by phone" })).ok).toBe(true);
     await closed(t, "dp_1", "lost");
     expect(await held(t, a.id)).toBe(false);
-    expect(t.mocks.alerts.sent.at(-1)!.title).toBe("card dispute lost: the account isn't on hold for it");
+    expect(t.mocks.alerts.sent.at(-1)!.title).toBe("card dispute over: the account isn't on hold for it");
     await opened(t, "dp_2"); // the next one is a new matter
     expect(await held(t, a.id)).toBe(true);
   });
