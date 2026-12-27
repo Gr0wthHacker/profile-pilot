@@ -3,6 +3,7 @@ import type { AppContext } from "../context.js";
 import type { Db } from "../db/db.js";
 import { normalizeUsPhone, pickTextingLine } from "../lib/phone.js";
 import { stripContactsAndLinks } from "../lib/text.js";
+import { rememberTokenOwner } from "./google-retry.js";
 
 export type Account = {
   id: string;
@@ -215,7 +216,9 @@ export function waitingOnGoogle(a: Account): boolean {
 export async function googleAccessToken(ctx: AppContext, account: Account): Promise<string> {
   const now = ctx.clock.now();
   if (account.google_access_token_enc && account.google_token_expires_at && account.google_token_expires_at.getTime() > now.getTime() + 60_000) {
-    return ctx.cipher.decrypt(account.google_access_token_enc, `${account.id}:access`);
+    const token = ctx.cipher.decrypt(account.google_access_token_enc, `${account.id}:access`);
+    rememberTokenOwner(token, account.id);
+    return token;
   }
   if (!account.google_refresh_token_enc) throw new GoogleDisconnectedError();
   let tokens;
@@ -233,6 +236,7 @@ export async function googleAccessToken(ctx: AppContext, account: Account): Prom
        google_refresh_token_enc = COALESCE($4, google_refresh_token_enc) WHERE id = $1`,
     [account.id, ctx.cipher.encrypt(tokens.accessToken, `${account.id}:access`), tokens.expiresAt, tokens.refreshToken ? ctx.cipher.encrypt(tokens.refreshToken, `${account.id}:refresh`) : null],
   );
+  rememberTokenOwner(tokens.accessToken, account.id);
   return tokens.accessToken;
 }
 

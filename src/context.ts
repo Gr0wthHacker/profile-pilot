@@ -5,6 +5,7 @@ import type { Db } from "./db/db.js";
 import { DEV_SESSION_SECRET, DEV_TOKEN_KEY, hmac, safeEqual, TokenCipher } from "./lib/crypto.js";
 import { redactFields } from "./lib/redact.js";
 import type { Clock } from "./lib/time.js";
+import { retryOn401 } from "./services/google-retry.js";
 
 export type Logger = {
   info: (msg: string, extra?: Record<string, unknown>) => void;
@@ -46,13 +47,15 @@ export const consoleLogger: Logger = {
 export const silentLogger: Logger = { info: () => {}, warn: () => {}, error: () => {} };
 
 export function createContext(parts: { config: Config; db: Db; adapters: Adapters; clock: Clock; log?: Logger }): AppContext {
-  return {
+  const ctx: AppContext = {
     ...parts,
+    adapters: { ...parts.adapters, google: retryOn401(() => ctx, parts.adapters.google) },
     cipher: new TokenCipher(parts.config.TOKEN_ENCRYPTION_KEY ?? DEV_TOKEN_KEY, parts.config.oldTokenKeys),
     sessionSecret: parts.config.SESSION_SECRET ?? DEV_SESSION_SECRET,
     oldSessionSecrets: parts.config.oldSessionSecrets,
     log: parts.log ?? consoleLogger,
   };
+  return ctx;
 }
 
 /** Whether `sig` is ours for `value`, under the current session secret or one being retired. */
