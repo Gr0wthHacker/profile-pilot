@@ -5,6 +5,7 @@ import { clip, clipSentence, publicText, stripContactsAndLinks } from "../lib/te
 import { enqueue, type Job } from "../queue/queue.js";
 import { type Account, businessName, GoogleDisconnectedError, googleAccessToken, isServiceable, requireAccount, waitingOnGoogle } from "./accounts.js";
 import { sendToOwner } from "./messaging.js";
+import { linkMention } from "./review-link.js";
 
 /**
  * Texted job photo → location and other hidden data removed → stored privately → captioned by the LLM from the photo and the
@@ -237,7 +238,7 @@ export async function processPhoto(ctx: AppContext, photoId: string, job: Job): 
     await inTx(ctx, async (tc) => {
       const upd = await tc.db.query(`UPDATE photos SET status = 'posted', posted_at = $2, error = NULL WHERE id = $1 AND status = 'received'`, [photoId, ctx.clock.now()]);
       if (!upd.rowCount) return;
-      await sendToOwner(tc, account, { kind: "photo_posted", body: `Posted your photo to Google with this caption: "${caption}"${link}` });
+      await sendToOwner(tc, account, { kind: "photo_posted", body: `Posted your photo to Google with this caption: "${caption}"${link}${await linkMention(tc, account)}` });
       await enqueue(tc, "photo.check_post", { photoId, attempt: 1 }, { runAt: new Date(ctx.clock.now().getTime() + POST_CHECK_MS[0]!) });
     });
   } catch (e) {
@@ -254,6 +255,14 @@ export async function processPhoto(ctx: AppContext, photoId: string, job: Job): 
 }
 
 const POST_ANYWAY = /\bpost (?:it )?anyway\b[.!]*/i;
+
+/** POST ANYWAY on its own: the words for a photo sent just before, or a photo we held back and no longer have. Never wording for a review. */
+export async function postAnywayWithoutPhoto(ctx: AppContext, account: Account, text: string): Promise<boolean> {
+  if (text.replace(POST_ANYWAY, "").trim() || !text.trim()) return false;
+  if (await attachCaptionToRecentPhoto(ctx, account, text)) return true;
+  await sendToOwner(ctx, account, { kind: "photo_problem", body: "Send the photo again with the words POST ANYWAY in the same text, and I'll put it up." });
+  return true;
+}
 
 /** Tell the owner why a photo can't go up. "Nothing was posted" is only true of the photo they mean when it came on its own. */
 async function refusePhoto(ctx: AppContext, account: Account, photo: PhotoRow, problem: string): Promise<void> {

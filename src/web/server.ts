@@ -7,6 +7,7 @@ import { type AppContext, withLogFields } from "../context.js";
 import { randomToken } from "../lib/crypto.js";
 import { alertOnce } from "../services/alerting.js";
 import { workerHealth } from "../services/health.js";
+import { registerCardPage } from "./card.js";
 import { registerPages } from "./pages.js";
 import { notFoundPage } from "./site/pages.js";
 import { registerSite, siteFacts } from "./site/routes.js";
@@ -139,6 +140,7 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
   registerCallsRoutes(app, ctx);
   registerSite(app, ctx);
   registerPages(app, ctx);
+  registerCardPage(app, ctx);
   return app;
 }
 

@@ -91,7 +91,8 @@ describe("Monday summary", () => {
     expect(textsTo(t).filter((m) => m.startsWith("Your Google week"))).toHaveLength(1);
 
     // nothing about the metrics themselves is stored outside the flagged message log
-    const tables = await t.ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM api_content`);
+    // (the daily profile check keeps its own snapshot of the profile's name, phone and so on)
+    const tables = await t.ctx.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM api_content WHERE kind <> 'profile'`);
     expect(tables.rows[0]?.n).toBe(0);
   });
 });

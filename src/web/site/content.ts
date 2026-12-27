@@ -206,7 +206,7 @@ export const T = {
   reaction: "Reactions don't come through as a reply. Text YES to post the draft, SKIP to skip, or text your own reply.",
   short: "Reply YES to post the draft, SKIP to skip, or text the reply you'd like posted.",
   help: (f: Pick<SiteFacts, "baseUrl" | "supportEmail">) =>
-    `Profile Pilot posts your Google review replies and job photos by text. Reply YES to approve a draft, SKIP to skip it, or text a photo to post it. Account and billing: ${f.baseUrl}/history. Help: ${f.supportEmail}. Reply STOP to cancel.`,
+    `Profile Pilot posts your Google review replies and job photos. Reply YES to approve a draft, SKIP to skip it. Text a photo to post it, "closed Dec 25" to change hours, or LINK for your review link. Account: ${f.baseUrl}/history. Help: ${f.supportEmail}. Reply STOP to cancel.`,
   autoOn: "Auto-replies are on: 4 and 5 star reviews with no written comment get a short thank-you straight away, and I'll text you what was posted. Everything else still waits for your YES. Text AUTO OFF to stop.",
   autoOff: "Auto-replies are off. Every review reply will wait for your YES. Text AUTO ON to turn them back on.",
   /** "{d}" is the closing date. */

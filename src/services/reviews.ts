@@ -4,7 +4,7 @@ import type { Db } from "../db/db.js";
 import { type DraftProblem, draftProblems, plainReply, PROBLEM_ADVICE, SERIOUS } from "../lib/draft-check.js";
 import { guessLanguage, languageName } from "../lib/language.js";
 import { RetryAfterError } from "../lib/http.js";
-import { changeRequest, isNo, isSkip, isSkipAll, isTapback, isYes, mentionsOptOut, ownWording } from "../lib/replies.js";
+import { catchUpWord, changeRequest, isNo, isSkip, isSkipAll, isTapback, isYes, mentionsOptOut, ownWording } from "../lib/replies.js";
 import { clip, clipSentence, fitsSms, hasContact, publicText, reviewerFirstName, reviewerShortName, splitTranslation, stripContactsAndLinks, truncateBytes } from "../lib/text.js";
 import { DAY, HOUR, inQuietHours, nextSendableTime } from "../lib/time.js";
 import { enqueue, type Job } from "../queue/queue.js";
@@ -420,6 +420,8 @@ export async function promptNext(ctx: AppContext, accountId: string, opts: { upd
     const next = await t.query<ReviewDraft>(
       `UPDATE review_drafts SET status = 'awaiting', prompted_at = $2, expires_at = $3, pending_edit = NULL, pending_edit_at = NULL, yes_confirm_asked_at = NULL
        WHERE id = (SELECT id FROM review_drafts WHERE account_id = $1 AND status = 'queued'
+           -- Years-old reviews can wait while a question about the owner's hours is open. Answering it brings us back here.
+           AND NOT (catch_up AND EXISTS (SELECT 1 FROM hours_requests h WHERE h.account_id = $1 AND ((h.status = 'awaiting' AND h.expires_at > $2) OR (h.status = 'checking' AND h.created_at > $2::timestamptz - interval '10 minutes'))))
          ORDER BY catch_up, (COALESCE(star_rating, 3) <= 2) DESC, created_at LIMIT 1)
        RETURNING *`,
       [accountId, now, expiresAt],
@@ -657,6 +659,8 @@ export async function reviseDraft(ctx: AppContext, draftId: string, request: str
       [draftId, text, expiresAt, from, now],
     );
     if (!upd.rowCount) return;
+    // This is now the last question they were asked, so a YES is for it and not for a question about their hours sent meanwhile.
+    await tc.db.query(`UPDATE hours_requests SET yielded_at = $2 WHERE account_id = $1 AND status = 'awaiting' AND yielded_at IS NULL`, [account.id, now]);
     await sendToOwner(tc, account, { kind: "review_prompt", body: `Here's the new version: "${text}"${gist}\n\nReply YES to post it, SKIP to skip, or tell me what else to change.`, containsApiContent: true });
     await enqueue(tc, "review.expire", { draftId }, { runAt: expiresAt });
   });
@@ -865,6 +869,8 @@ export async function reconcileReviews(ctx: AppContext, accountId: string): Prom
     await routeNewDraft(ctx, account, draft, review);
   }
   if (!created && !open.rowCount) await catchUp(ctx, account, token);
+  // Drafts in line with nothing waiting on the owner: whatever held them back is over.
+  else if (!open.rows.some((d) => d.status === "awaiting")) await enqueue(ctx, "review.prompt_next", { accountId });
   return created;
 }
 
@@ -957,9 +963,9 @@ async function stopIgnoredCatchUp(tc: AppContext, accountId: string): Promise<vo
 
 /** CATCHUP starts on the older reviews; CATCHUP OFF stops. */
 async function handleCatchUpWord(ctx: AppContext, account: Account, text: string): Promise<boolean> {
-  const m = /^catch ?-?up( off| stop)?[.!]*$/i.exec(text.trim());
-  if (!m) return false;
-  const off = Boolean(m[1]);
+  const word = catchUpWord(text);
+  if (!word) return false;
+  const off = word === "off";
   await inTx(ctx, async (tc) => {
     await tc.db.query(`UPDATE accounts SET catchup_on_at = $2, catchup_offered_at = COALESCE(catchup_offered_at, $3) WHERE id = $1`, [account.id, off ? null : ctx.clock.now(), ctx.clock.now()]);
     if (off) await tc.db.query(`UPDATE review_drafts SET status = 'skipped', decision = 'skip', decided_at = $2 WHERE account_id = $1 AND catch_up AND status = 'queued'`, [account.id, ctx.clock.now()]);

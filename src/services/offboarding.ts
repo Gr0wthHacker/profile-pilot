@@ -141,6 +141,7 @@ export async function offboard(ctx: AppContext, accountId: string): Promise<void
     // Remember (as keyed hashes) that this person and profile had their trial, before the values are cleared.
     if (a.stripe_subscription_id || a.billing_status !== "none") await recordTrialUse(ctx, a, t);
     await t.query(`DELETE FROM api_content WHERE account_id = $1`, [accountId]);
+    await t.query(`DELETE FROM hours_requests WHERE account_id = $1`, [accountId]);
     await t.query(`UPDATE photos SET storage_deleted_at = $2, storage_key = NULL, source_url = NULL, owner_text = NULL, caption = NULL WHERE account_id = $1`, [accountId, now]);
     // Drafts quote reviewer names: remove their text with the account.
     await t.query(
@@ -254,6 +255,7 @@ export async function purgeExpired(ctx: AppContext): Promise<{ apiContent: numbe
   await ctx.db.query(`UPDATE review_drafts SET star_rating = NULL, reply_state_reason = NULL WHERE created_at < $1 AND (star_rating IS NOT NULL OR reply_state_reason IS NOT NULL)`, [cutoff]);
   await ctx.db.query(`DELETE FROM oauth_states WHERE created_at < $1`, [new Date(now.getTime() - 3600_000)]);
   await ctx.db.query(`DELETE FROM rate_events WHERE at < $1`, [new Date(now.getTime() - 7 * DAY)]);
+  await ctx.db.query(`DELETE FROM hours_requests WHERE created_at < $1`, [new Date(now.getTime() - 90 * DAY)]);
   await purgeRecordings(ctx);
   await releaseExpiredHolds(ctx);
   await ctx.db.query(`DELETE FROM voice_events WHERE received_at < $1`, [new Date(now.getTime() - 7 * DAY)]);
@@ -261,7 +263,7 @@ export async function purgeExpired(ctx: AppContext): Promise<{ apiContent: numbe
   // Job payloads hold only our ids, but last_error can quote a provider's response: keep failures 90 days for debugging.
   await ctx.db.query(`DELETE FROM jobs WHERE status = 'done' AND finished_at < $1`, [cutoff]);
   // Eight a day for every customer, and nobody looks back at one: these would soon be most of the table.
-  await ctx.db.query(`DELETE FROM jobs WHERE status = 'done' AND type = 'review.reconcile' AND finished_at < $1`, [new Date(now.getTime() - 2 * DAY)]);
+  await ctx.db.query(`DELETE FROM jobs WHERE status = 'done' AND type IN ('review.reconcile', 'profile.watch') AND finished_at < $1`, [new Date(now.getTime() - 2 * DAY)]);
   await ctx.db.query(`DELETE FROM jobs WHERE status = 'failed' AND finished_at < $1`, [new Date(now.getTime() - 90 * DAY)]);
   await purgeUnfinishedSignups(ctx, new Date(now.getTime() - 7 * DAY));
   await purgeOldIdentities(ctx);

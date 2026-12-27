@@ -6,6 +6,7 @@ import { safeEqual } from "../lib/crypto.js";
 import { enqueue } from "../queue/queue.js";
 import { alertOnce } from "../services/alerting.js";
 import { handleBillingEvent } from "../services/billing.js";
+import { queueWatchFor } from "../services/profile-watch.js";
 import { recordAddressEvent, recordReceipt } from "../services/delivery.js";
 import { forgetInbound, handleInboundSms } from "../services/inbound.js";
 
@@ -78,7 +79,7 @@ export function registerWebhooks(app: FastifyInstance, ctx: AppContext): void {
     const msg = body?.message;
     if (!msg?.data) return reply.code(204).send();
     // Google documents the notification only in passing. Live messages carry type, location and review (full resource names).
-    let n: { type?: string; review?: string; review_name?: string; reviewName?: string };
+    let n: { type?: string; review?: string; review_name?: string; reviewName?: string; location?: string; location_name?: string; locationName?: string };
     try {
       n = JSON.parse(Buffer.from(msg.data, "base64").toString("utf8"));
     } catch {
@@ -86,6 +87,11 @@ export function registerWebhooks(app: FastifyInstance, ctx: AppContext): void {
     }
     const type = n.type ?? "";
     const named = n.review ?? n.review_name ?? n.reviewName ?? "";
+    // Google changed something on the profile, or stopped (or started) showing it: look now, not at the daily check.
+    if (["GOOGLE_UPDATE", "VOICE_OF_MERCHANT_UPDATED"].includes(type)) {
+      await queueWatchFor(ctx, n.location ?? n.location_name ?? n.locationName ?? "", msg.messageId ?? msg.message_id ?? "");
+      return reply.code(204).send();
+    }
     if (!["NEW_REVIEW", "UPDATED_REVIEW"].includes(type) || !named) return reply.code(204).send();
 
     // accounts/{a}/locations/{l}/reviews/{r}

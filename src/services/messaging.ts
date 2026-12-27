@@ -54,7 +54,13 @@ export type OutboundKind =
   | "calls_still_forwarding"
   | "calls_check"
   | "missed_call"
-  | "email_problem";
+  | "email_problem"
+  | "review_link"
+  | "hours_question"
+  | "hours_changed"
+  | "hours_problem"
+  | "profile_changed"
+  | "profile_standing";
 
 /**
  * What may go between 9 p.m. and 8 a.m. the owner's time.
@@ -93,6 +99,12 @@ const AT_NIGHT: Record<OutboundKind, "any" | "answer" | "day"> = {
   calls_still_forwarding: "day",
   calls_check: "day",
   email_problem: "day",
+  review_link: "answer",
+  hours_question: "answer",
+  hours_changed: "answer",
+  hours_problem: "answer",
+  profile_changed: "day",
+  profile_standing: "day",
 };
 /** How recently the owner must have texted for an "answer" to go at night. */
 const TALKING_WINDOW_MS = 3600_000;
@@ -130,6 +142,12 @@ const SUBJECTS: Record<OutboundKind, string> = {
   calls_check: "Is call forwarding still on?",
   missed_call: "Missed call",
   email_problem: "Our emails aren't reaching you",
+  review_link: "Your Google review link",
+  hours_question: "Check your hours",
+  hours_changed: "Your Google hours",
+  hours_problem: "Your hours weren't changed",
+  profile_changed: "Your Google profile changed",
+  profile_standing: "Your profile on Google",
 };
 
 /**

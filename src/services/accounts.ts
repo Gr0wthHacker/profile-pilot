@@ -56,6 +56,8 @@ export type Account = {
   pending_mobile: string | null;
   pending_mobile_at: Date | null;
   pending_email: string | null;
+  holiday_prompts_off_at: Date | null;
+  link_mentioned_at: Date | null;
 };
 
 export class ValidationError extends Error {}

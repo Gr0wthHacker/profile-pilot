@@ -73,6 +73,12 @@ export function isNo(text: string): boolean {
   return /^(?:no|n|nope|nah|no way)$/.test(norm(text));
 }
 
+/** CATCHUP starts drafts for older reviews, CATCHUP OFF stops them. Null when the text is neither. */
+export function catchUpWord(text: string): "on" | "off" | null {
+  const m = /^catch ?-?up( off| stop)?[.!]*$/i.exec(text.trim());
+  return m ? (m[1] ? "off" : "on") : null;
+}
+
 /** Skip this one and everything else in line: "skip all", "skip them all". */
 export function isSkipAll(text: string): boolean {
   return /^skip (?:all|them all|all of them|everything|the rest)(?: please| pls| thanks)?$/.test(norm(text));

@@ -48,6 +48,12 @@ export type JobPayloads = {
   "billing.sync_customer": { accountId: string };
   "message.receipt": { receipt: DeliveryReceipt };
   "account.texts_failing": { accountId: string; reason: TextFailure };
+  "link.send": { accountId: string };
+  "hours.ask": { accountId: string; requestId: string };
+  "hours.post": { accountId: string; requestId: string };
+  "hours.check": { accountId: string; requestId: string; attempt: number };
+  "hours.remind": { accountId: string; attempt: number };
+  "profile.watch": { accountId: string; recheck?: boolean };
 };
 
 export type JobType = keyof JobPayloads;

@@ -34,7 +34,11 @@ export async function exportAccount(ctx: AppContext, a: Account): Promise<Record
     reviewReplies: await rows(
       `SELECT review_name AS "review", star_rating AS "stars", draft_text AS "draft", final_text AS "posted", status, decision, created_at AS "at", posted_at AS "postedAt" FROM review_drafts WHERE account_id = $1 ORDER BY created_at`,
     ),
-    reviewsFromGoogle: await rows(`SELECT data, fetched_at AS "fetchedAt" FROM api_content WHERE account_id = $1 ORDER BY fetched_at`),
+    reviewsFromGoogle: await rows(`SELECT data, fetched_at AS "fetchedAt" FROM api_content WHERE account_id = $1 AND kind = 'review' ORDER BY fetched_at`),
+    profileFromGoogle: await rows(`SELECT data, fetched_at AS "fetchedAt" FROM api_content WHERE account_id = $1 AND kind = 'profile' ORDER BY fetched_at`),
+    hoursChanges: await rows(
+      `SELECT source, change, prompt_text AS "question", status, created_at AS "at", decided_at AS "answeredAt", finished_at AS "finishedAt" FROM hours_requests WHERE account_id = $1 ORDER BY created_at`,
+    ),
     photos: await rows(`SELECT caption, owner_text AS "yourWords", status, post_url AS "link", created_at AS "at", posted_at AS "postedAt" FROM photos WHERE account_id = $1 ORDER BY created_at`),
     missedCalls: await rows(
       `SELECT c.caller, c.caller_name AS "name", c.job, c.urgency, c.summary, c.started_at AS "at",

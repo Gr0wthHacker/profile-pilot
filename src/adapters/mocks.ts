@@ -16,12 +16,15 @@ import type {
   GoogleBusinessAdapter,
   GoogleLocalPost,
   GoogleLocation,
+  GoogleProfile,
   GoogleReview,
+  GoogleSpecialHours,
   GoogleTokens,
   InboundSms,
   LlmAdapter,
   LocalPostState,
   MetricSeries,
+  ProfileStanding,
   PubSubVerifier,
   ReplyState,
   SmsAdapter,
@@ -159,6 +162,51 @@ export class MockGoogle implements GoogleBusinessAdapter {
       throw new Error("socket hang up");
     }
     return { name: `localPosts/${this.posts.length}`, searchUrl: `https://local.google.com/place?post=${this.posts.length}` };
+  }
+  // Owner tools. No regular hours by default, so nothing asks about holidays until a test sets them.
+  profile: GoogleProfile = {
+    title: "Rivera Plumbing",
+    primaryPhone: "(512) 555-0142",
+    websiteUri: "https://example.com/",
+    category: { name: "categories/gcid:plumber", displayName: "Plumber" },
+    regularHours: [],
+    specialHours: [],
+    openStatus: "OPEN",
+    newReviewUri: "https://g.page/r/CRiveraPlumbing/review",
+    hasVoiceOfMerchant: true,
+    hasGoogleUpdated: false,
+  };
+  /** What customers see, where it differs from `profile`. Setting it is what makes hasGoogleUpdated true. */
+  shownInstead: Partial<GoogleProfile> | null = null;
+  pendingFields: string[] = [];
+  standing: ProfileStanding = "ok";
+  specialHoursUpdates: GoogleSpecialHours[][] = [];
+  profileReads = 0;
+  /** Set to make the next getProfile or updateSpecialHours fail. `after` applies the change first (a lost response). */
+  nextProfileError: Error | null = null;
+  nextHoursError: { error: Error; after?: boolean } | null = null;
+  async getProfile(): Promise<GoogleProfile> {
+    this.profileReads++;
+    const e = this.nextProfileError;
+    this.nextProfileError = null;
+    if (e) throw e;
+    return structuredClone({ ...this.profile, hasGoogleUpdated: Boolean(this.shownInstead) });
+  }
+  async updateSpecialHours(_t: string, _l: string, periods: GoogleSpecialHours[]): Promise<void> {
+    const f = this.nextHoursError;
+    this.nextHoursError = null;
+    if (f && !f.after) throw f.error;
+    this.specialHoursUpdates.push(structuredClone(periods));
+    this.profile.specialHours = structuredClone(periods);
+    if (f) throw f.error;
+  }
+  async getGoogleUpdated() {
+    const names: Record<string, string> = { primaryPhone: "phoneNumbers", category: "categories", openStatus: "openInfo" };
+    const differs = Object.keys(this.shownInstead ?? {}).map((k) => names[k] ?? k);
+    return { profile: structuredClone({ ...this.profile, ...this.shownInstead }), differs, pending: this.pendingFields };
+  }
+  async getStanding(): Promise<ProfileStanding> {
+    return this.standing;
   }
   async fetchDailyMetrics(_t: string, _l: string, start: string, end: string): Promise<MetricSeries> {
     const inRange = (d: string) => d >= start && d <= end;

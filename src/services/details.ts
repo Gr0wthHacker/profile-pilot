@@ -211,6 +211,9 @@ export async function completeMobileChange(ctx: AppContext, account: Account, mo
     // A draft waiting for an answer was texted to the old phone: ask again on the new one.
     await tc.db.query(`UPDATE review_drafts SET status = 'queued', pending_edit = NULL WHERE account_id = $1 AND status = 'awaiting'`, [a.id]);
     await enqueue(tc, "review.prompt_next", { accountId: a.id });
+    // The same for a question about their hours: a YES from this phone counts only once it has been asked here.
+    const hours = await tc.db.query(`UPDATE hours_requests SET yielded_at = $2 WHERE account_id = $1 AND status = 'awaiting' RETURNING id`, [a.id, now]);
+    if (hours.rowCount) await enqueue(tc, "hours.remind", { accountId: a.id, attempt: 1 }, { runAt: new Date(now.getTime() + 60_000) });
   });
 }
 

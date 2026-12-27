@@ -8,6 +8,9 @@ import { accountsDueForNoPostNudge, afterOptIn, dayThreeCheckIn, enableReviewNot
 import { alertOnce } from "../services/alerting.js";
 import { recordReceipt, sendTextsFailingEmail } from "../services/delivery.js";
 import { checkIn, WORKER_CHECK_IN_MS } from "../services/health.js";
+import { askHours, checkHours, postHours, remindHours } from "../services/hours.js";
+import { queueProfileWatch, watchProfile } from "../services/profile-watch.js";
+import { sendReviewLink } from "../services/review-link.js";
 import { deliverMessage, sendEmailCopy } from "../services/messaging.js";
 import { checkPostState, processPhoto } from "../services/photos.js";
 import { checkReplyState, expireDraft, expireOverdue, handleReviewNotification, postReply, promptNext, reconcileReviews, reviseDraft, sendRejectedNotice } from "../services/reviews.js";
@@ -64,6 +67,12 @@ const handlers: { [T in JobType]: Handler<T> } = {
   },
   "calls.mobile_changed": (ctx, p) => onOwnerMobileChanged(ctx, { id: p.accountId }),
   "google.enable_notifications": (ctx, p) => enableReviewNotifications(ctx, p.accountId),
+  "link.send": (ctx, p, job) => sendReviewLink(ctx, p.accountId, job),
+  "hours.ask": (ctx, p, job) => askHours(ctx, p.requestId, job),
+  "hours.post": (ctx, p, job) => postHours(ctx, p.requestId, job),
+  "hours.check": (ctx, p) => checkHours(ctx, p.requestId, p.attempt),
+  "hours.remind": (ctx, p) => remindHours(ctx, p.accountId, p.attempt),
+  "profile.watch": (ctx, p) => watchProfile(ctx, p.accountId, p),
   "account.signup_email": (ctx, p) => sendSignupEmail(ctx, p.accountId, p.kind),
   "message.receipt": async (ctx, p, job) => {
     if (await recordReceipt(ctx, p.receipt)) return;
@@ -88,6 +97,7 @@ export async function schedulerTick(ctx: AppContext): Promise<void> {
     ["closings", () => enqueue(ctx, "retention.offboard_sweep", {}, { dedupeKey: `offboard_sweep:${day}`, reviveFailed: false })],
     ["summaries", () => queueDueSummaries(ctx)],
     ["daily checks", () => queueDailyAccountChecks(ctx, day)],
+    ["profile checks", () => queueProfileWatch(ctx)],
     ["call forwarding checks", () => queueForwardingChecks(ctx)],
   ];
   for (const [name, run] of steps) {
@@ -128,6 +138,7 @@ const ALERT_ON_FAILURE: ReadonlySet<JobType> = new Set<JobType>([
   "billing.ended_notice", // the one warning before a lapsed account's data is deleted
   "review.post_reply",
   "photo.process",
+  "hours.post",
   "retention.purge",
   "message.deliver",
   "call.process",
