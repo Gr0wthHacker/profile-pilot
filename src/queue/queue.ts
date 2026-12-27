@@ -35,6 +35,12 @@ export type JobPayloads = {
   "call.test_timeout": { testId: string };
   "calls.check": { accountId: string };
   "google.enable_notifications": { accountId: string };
+  "link.send": { accountId: string };
+  "hours.ask": { accountId: string; requestId: string };
+  "hours.post": { accountId: string; requestId: string };
+  "hours.check": { accountId: string; requestId: string; attempt: number };
+  "hours.remind": { accountId: string; attempt: number };
+  "profile.watch": { accountId: string; recheck?: boolean };
   "account.signup_email": { accountId: string; kind: "confirm" | "existing" };
 };
 

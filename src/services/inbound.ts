@@ -11,6 +11,8 @@ import { AUTO_REPLY_TEXT, handleOptIn, OPT_IN_TEXT, sendOptInPrompt } from "./on
 import { attachCaptionToRecentPhoto, receivePhoto } from "./photos.js";
 import { enqueue } from "../queue/queue.js";
 import { handleOwnerDecision, yesAfterExpiry } from "./reviews.js";
+import { handleHoursText } from "./hours.js";
+import { handleLinkText } from "./review-link.js";
 
 /**
  * Routes a text that arrived on the shared line. The sender is matched to an account
@@ -33,6 +35,8 @@ export type InboundOutcome =
   | "not_active"
   | "photo"
   | "decision"
+  | "link"
+  | "hours"
   | "other";
 
 export async function handleInboundSms(ctx: AppContext, sms: InboundSms): Promise<InboundOutcome> {
@@ -73,7 +77,7 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
   if (HELP_WORDS.has(keyword)) {
     await sendToOwner(ctx, account, {
       kind: "help",
-      body: `Profile Pilot posts your Google review replies and job photos by text. Reply YES to approve a draft, SKIP to skip it, or text a photo to post it. Account and billing: ${ctx.config.PUBLIC_BASE_URL}/history. Help: ${ctx.config.SUPPORT_EMAIL}. Reply STOP to cancel.`,
+      body: `Profile Pilot: YES approves a draft, SKIP skips it. Text a job photo to post it, "closed Dec 25" to change your Google hours, or LINK for your review link. Account: ${ctx.config.PUBLIC_BASE_URL}/history. Help: ${ctx.config.SUPPORT_EMAIL}. Reply STOP to cancel.`,
     });
     return "help";
   }
@@ -126,6 +130,11 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
     await sendToOwner(ctx, account, { kind: "photo_problem", body: "I can only post photos, not videos or other files. Text a photo of the job and I'll put it on Google." });
     return "photo";
   }
+  // Owner tools come before captions and drafts: LINK or "closed Friday" is never a caption or a review reply.
+  if (await handleLinkText(ctx, account, text)) return "link";
+  const hours = await handleHoursText(ctx, account, text, messageId);
+  if (hours) return hours;
+
   // A phone often sends a photo and its words as two texts. Words right after an uncaptioned photo describe the photo.
   if (!isYes(text) && !isSkip(text) && !isNo(text) && !isTapback(text) && (await attachCaptionToRecentPhoto(ctx, account, text))) return "photo";
 

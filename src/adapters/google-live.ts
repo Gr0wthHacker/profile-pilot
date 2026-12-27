@@ -3,10 +3,14 @@ import type {
   DailyMetric,
   GoogleBusinessAdapter,
   GoogleLocalPost,
+  GoogleHoursPeriod,
   GoogleLocation,
+  GoogleProfile,
   GoogleReview,
+  GoogleSpecialHours,
   GoogleTokens,
   MetricSeries,
+  ProfileStanding,
   PubSubVerifier,
   ReplyState,
   StarRating,
@@ -21,6 +25,7 @@ import { RetryAfterError, retryAfterMs, withTimeout } from "../lib/http.js";
  * Endpoints (Dec 2026):
  * - OAuth 2.0 with business.manage + offline access
  * - Account Management v1 (accounts), Business Information v1 (locations)
+ * - Verifications v1 (getVoiceOfMerchantState)
  * - Notifications v1 (Pub/Sub settings)
  * - My Business v4 (reviews, reply, media, localPosts)
  * - Business Profile Performance v1 (daily metrics)
@@ -28,6 +33,8 @@ import { RetryAfterError, retryAfterMs, withTimeout } from "../lib/http.js";
  * Fields marked VERIFY are ones to confirm against a live response once API access is granted.
  */
 const SCOPE_MANAGE = "https://www.googleapis.com/auth/business.manage";
+const INFO = "https://mybusinessbusinessinformation.googleapis.com/v1";
+const PROFILE_FIELDS = "title,phoneNumbers,categories,websiteUri,regularHours,specialHours,openInfo";
 const V4 = "https://mybusiness.googleapis.com/v4";
 
 export class GoogleApiError extends Error {
@@ -151,7 +158,7 @@ export class LiveGoogle implements GoogleBusinessAdapter {
     await this.call(token, "PATCH", `https://mybusinessnotifications.googleapis.com/v1/${accountName}/notificationSetting?${qs}`, {
       name: `${accountName}/notificationSetting`,
       pubsubTopic: this.pubsubTopic,
-      notificationTypes: ["NEW_REVIEW", "UPDATED_REVIEW"],
+      notificationTypes: ["NEW_REVIEW", "UPDATED_REVIEW", "GOOGLE_UPDATE", "VOICE_OF_MERCHANT_UPDATED"],
     });
   }
 
@@ -231,6 +238,38 @@ export class LiveGoogle implements GoogleBusinessAdapter {
     });
   }
 
+  async getProfile(token: string, locationId: string): Promise<GoogleProfile> {
+    const qs = new URLSearchParams({ readMask: `${PROFILE_FIELDS},metadata` });
+    return toProfile(await this.call<RawLocation>(token, "GET", `${INFO}/locations/${locationId}?${qs}`));
+  }
+
+  async updateSpecialHours(token: string, locationId: string, periods: GoogleSpecialHours[]): Promise<void> {
+    // updateMask names only specialHours, so nothing else on the profile can change. VERIFY: an empty list clears them.
+    const qs = new URLSearchParams({ updateMask: "specialHours" });
+    await this.call(token, "PATCH", `${INFO}/locations/${locationId}?${qs}`, { specialHours: { specialHourPeriods: periods } });
+  }
+
+  async getGoogleUpdated(token: string, locationId: string) {
+    const qs = new URLSearchParams({ readMask: PROFILE_FIELDS });
+    const j = await this.call<{ location?: RawLocation; diffMask?: string; pendingMask?: string }>(token, "GET", `${INFO}/locations/${locationId}:getGoogleUpdated?${qs}`);
+    return { profile: toProfile(j.location ?? {}), differs: maskFields(j.diffMask), pending: maskFields(j.pendingMask) };
+  }
+
+  async getStanding(token: string, locationId: string): Promise<ProfileStanding> {
+    const j = await this.call<{
+      hasVoiceOfMerchant?: boolean;
+      waitForVoiceOfMerchant?: object;
+      verify?: { hasPendingVerification?: boolean };
+      resolveOwnershipConflict?: object;
+      complyWithGuidelines?: { recommendationReason?: string };
+    }>(token, "GET", `https://mybusinessverifications.googleapis.com/v1/locations/${locationId}/VoiceOfMerchantState`);
+    if (j.hasVoiceOfMerchant) return "ok";
+    if (j.complyWithGuidelines) return j.complyWithGuidelines.recommendationReason === "BUSINESS_LOCATION_DISABLED" ? "disabled" : "suspended";
+    if (j.resolveOwnershipConflict) return "duplicate";
+    if (j.verify) return j.verify.hasPendingVerification ? "verifying" : "unverified";
+    return j.waitForVoiceOfMerchant ? "review" : "unknown";
+  }
+
   async fetchDailyMetrics(token: string, locationId: string, start: string, end: string): Promise<MetricSeries> {
     const metrics: DailyMetric[] = ["CALL_CLICKS", "WEBSITE_CLICKS", "BUSINESS_DIRECTION_REQUESTS"];
     const [sy, sm, sd] = start.split("-");
@@ -261,6 +300,39 @@ export class LiveGoogle implements GoogleBusinessAdapter {
     }
     return out;
   }
+}
+
+type RawLocation = {
+  title?: string;
+  phoneNumbers?: { primaryPhone?: string };
+  categories?: { primaryCategory?: { name?: string; displayName?: string } };
+  websiteUri?: string;
+  regularHours?: { periods?: GoogleHoursPeriod[] };
+  specialHours?: { specialHourPeriods?: GoogleSpecialHours[] };
+  openInfo?: { status?: string };
+  metadata?: { newReviewUri?: string; hasVoiceOfMerchant?: boolean; hasGoogleUpdated?: boolean };
+};
+
+function toProfile(l: RawLocation): GoogleProfile {
+  const c = l.categories?.primaryCategory;
+  return {
+    title: l.title ?? "",
+    primaryPhone: l.phoneNumbers?.primaryPhone || undefined,
+    websiteUri: l.websiteUri || undefined,
+    category: c?.name ? { name: c.name, displayName: c.displayName ?? "" } : undefined,
+    regularHours: l.regularHours?.periods ?? [],
+    specialHours: l.specialHours?.specialHourPeriods ?? [],
+    openStatus: l.openInfo?.status,
+    newReviewUri: l.metadata?.newReviewUri || undefined,
+    hasVoiceOfMerchant: l.metadata?.hasVoiceOfMerchant,
+    hasGoogleUpdated: l.metadata?.hasGoogleUpdated === true,
+  };
+}
+
+/** "phoneNumbers.primaryPhone,website_uri" names the top-level fields phoneNumbers and websiteUri. */
+function maskFields(mask: string | undefined): string[] {
+  const top = (mask ?? "").split(",").map((p) => p.trim().split(".")[0]!.replace(/_([a-z])/g, (_m, c: string) => c.toUpperCase()));
+  return [...new Set(top.filter(Boolean))];
 }
 
 type RawReview = {

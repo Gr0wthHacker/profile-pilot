@@ -46,7 +46,13 @@ export type OutboundKind =
   | "calls_released"
   | "calls_still_forwarding"
   | "calls_check"
-  | "missed_call";
+  | "missed_call"
+  | "review_link"
+  | "hours_question"
+  | "hours_changed"
+  | "hours_problem"
+  | "profile_changed"
+  | "profile_standing";
 
 const SUBJECTS: Record<OutboundKind, string> = {
   opt_in_prompt: "Confirm your texting line",
@@ -76,6 +82,12 @@ const SUBJECTS: Record<OutboundKind, string> = {
   calls_still_forwarding: "Call forwarding is still on",
   calls_check: "Is call forwarding still on?",
   missed_call: "Missed call",
+  review_link: "Your Google review link",
+  hours_question: "Check your hours",
+  hours_changed: "Your Google hours",
+  hours_problem: "Your hours weren't changed",
+  profile_changed: "Your Google profile changed",
+  profile_standing: "Your profile on Google",
 };
 
 /**

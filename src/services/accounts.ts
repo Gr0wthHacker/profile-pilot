@@ -48,6 +48,8 @@ export type Account = {
   email_confirmed_at: Date | null;
   disputed_at: Date | null;
   billing_paused_at: Date | null;
+  holiday_prompts_off_at: Date | null;
+  link_mentioned_at: Date | null;
 };
 
 export class ValidationError extends Error {}

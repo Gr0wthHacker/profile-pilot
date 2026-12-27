@@ -4,6 +4,7 @@ import { clip, stripContactsAndLinks } from "../lib/text.js";
 import { enqueue, type Job } from "../queue/queue.js";
 import { type Account, businessName, GoogleDisconnectedError, googleAccessToken, isServiceable, requireAccount, waitingOnGoogle } from "./accounts.js";
 import { sendToOwner } from "./messaging.js";
+import { linkMention } from "./review-link.js";
 
 /**
  * Texted job photo → stored privately → captioned by the LLM from the photo and the
@@ -196,7 +197,7 @@ export async function processPhoto(ctx: AppContext, photoId: string, job: Job): 
     const link = postUrl ? `\n\nSee it: ${postUrl}` : "";
     await inTx(ctx, async (tc) => {
       const upd = await tc.db.query(`UPDATE photos SET status = 'posted', posted_at = $2, error = NULL WHERE id = $1 AND status = 'received'`, [photoId, ctx.clock.now()]);
-      if (upd.rowCount) await sendToOwner(tc, account, { kind: "photo_posted", body: `Posted your photo to Google with this caption: "${caption}"${link}` });
+      if (upd.rowCount) await sendToOwner(tc, account, { kind: "photo_posted", body: `Posted your photo to Google with this caption: "${caption}"${link}${await linkMention(tc, account)}` });
     });
   } catch (e) {
     if (job.attempts < job.max_attempts || e instanceof GoogleDisconnectedError) throw e;

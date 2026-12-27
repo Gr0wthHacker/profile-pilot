@@ -3,6 +3,7 @@ import { WebhookAuthError } from "../adapters/types.js";
 import type { AppContext } from "../context.js";
 import { enqueue } from "../queue/queue.js";
 import { handleBillingEvent } from "../services/billing.js";
+import { queueWatchFor } from "../services/profile-watch.js";
 import { handleInboundSms } from "../services/inbound.js";
 
 /**
@@ -37,6 +38,11 @@ export function registerWebhooks(app: FastifyInstance, ctx: AppContext): void {
     }
     const type = n.type ?? "";
     const reviewName = n.review ?? n.reviewName ?? "";
+    // Google changed something on the profile, or stopped (or started) showing it: look now, not at the daily check.
+    if (["GOOGLE_UPDATE", "VOICE_OF_MERCHANT_UPDATED"].includes(type)) {
+      await queueWatchFor(ctx, n.location ?? n.locationName ?? "", msg.messageId ?? msg.message_id ?? "");
+      return reply.code(204).send();
+    }
     if (!["NEW_REVIEW", "UPDATED_REVIEW"].includes(type) || !reviewName) return reply.code(204).send();
 
     // accounts/{a}/locations/{l}/reviews/{r} → match the account that connected that profile

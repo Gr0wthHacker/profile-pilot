@@ -47,6 +47,33 @@ export type DailyMetric = "CALL_CLICKS" | "WEBSITE_CLICKS" | "BUSINESS_DIRECTION
 
 export type MetricSeries = Record<DailyMetric, Array<{ date: string; value: number }>>;
 
+// Owner tools: the profile itself (Business Information v1) and whether Google shows it (Verifications v1).
+
+/** Google leaves out zero fields: midnight at the start of the day is {}. 24:00 is midnight at the end of it. */
+export type GoogleTimeOfDay = { hours?: number; minutes?: number };
+export type GoogleDate = { year: number; month: number; day: number };
+export type GoogleHoursPeriod = { openDay: string; openTime?: GoogleTimeOfDay; closeDay: string; closeTime?: GoogleTimeOfDay };
+/** endDate may be at most one day after startDate, so days closed in a row are one period each. */
+export type GoogleSpecialHours = { startDate: GoogleDate; endDate?: GoogleDate; closed?: boolean; openTime?: GoogleTimeOfDay; closeTime?: GoogleTimeOfDay };
+
+export type GoogleProfile = {
+  title: string;
+  primaryPhone?: string;
+  websiteUri?: string;
+  category?: { name: string; displayName: string };
+  regularHours: GoogleHoursPeriod[];
+  specialHours: GoogleSpecialHours[];
+  openStatus?: string; // OPEN | CLOSED_TEMPORARILY | CLOSED_PERMANENTLY
+  newReviewUri?: string;
+  /** Undefined when Google left it out, which can also mean false. */
+  hasVoiceOfMerchant?: boolean;
+  /** What customers see differs from these values: getGoogleUpdated says how. */
+  hasGoogleUpdated: boolean;
+};
+
+/** Whether Google shows the profile and lets edits through. "unknown": Google's answer named no reason. */
+export type ProfileStanding = "ok" | "suspended" | "disabled" | "unverified" | "verifying" | "duplicate" | "review" | "unknown";
+
 export interface GoogleBusinessAdapter {
   authUrl(params: { state: string; redirectUri: string; purpose: "connect" | "login" }): string;
   exchangeCode(code: string, redirectUri: string): Promise<GoogleTokens>;
@@ -78,6 +105,13 @@ export interface GoogleBusinessAdapter {
 
   /** The location's newest local posts (anyone's, not just ours), newest first. */
   listLocalPosts(accessToken: string, accountName: string, locationId: string, pageSize?: number): Promise<GoogleLocalPost[]>;
+
+  getProfile(accessToken: string, locationId: string): Promise<GoogleProfile>;
+  /** Replaces the whole list of special hours, so always pass the ones already there too. */
+  updateSpecialHours(accessToken: string, locationId: string, periods: GoogleSpecialHours[]): Promise<void>;
+  /** The profile as customers see it, with the fields that differ from the owner's values and those still being published. */
+  getGoogleUpdated(accessToken: string, locationId: string): Promise<{ profile: GoogleProfile; differs: string[]; pending: string[] }>;
+  getStanding(accessToken: string, locationId: string): Promise<ProfileStanding>;
 
   /** Daily metrics for an inclusive date range (YYYY-MM-DD). Fetched live; never stored. */
   fetchDailyMetrics(accessToken: string, locationId: string, start: string, end: string): Promise<MetricSeries>;

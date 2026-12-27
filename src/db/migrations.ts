@@ -328,4 +328,33 @@ CREATE INDEX jobs_runnable_priority ON jobs (status, priority DESC, run_at, seq)
 ALTER TABLE accounts ADD COLUMN carrier_chosen_at timestamptz;
 `,
   },
+  {
+    id: "011_owner_tools",
+    sql: `
+-- A change to one or more days' hours the owner texted (or a holiday we asked about), and where it stands.
+-- Holds only the owner's own dates and the question we asked, never what Google had there before.
+CREATE TABLE hours_requests (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  account_id uuid NOT NULL REFERENCES accounts(id),
+  source text NOT NULL,             -- owner | holiday
+  change jsonb NOT NULL,
+  status text NOT NULL,             -- checking | awaiting | approved | posting | posted | declined | superseded | expired | failed
+  prompt_text text,                 -- the question exactly as texted, copied to consent_records on YES
+  created_at timestamptz NOT NULL,
+  asked_at timestamptz,             -- when it was last asked: compared with review_drafts.prompted_at to see which question is newest
+  yielded_at timestamptz,           -- the owner turned to the review draft instead, so a YES is for that until we ask again
+  asks int NOT NULL DEFAULT 0,
+  expires_at timestamptz,
+  decided_at timestamptz,
+  posting_at timestamptz,
+  finished_at timestamptz,
+  error text
+);
+CREATE INDEX hours_requests_account ON hours_requests (account_id, status);
+-- One hours question at a time, as with review drafts.
+CREATE UNIQUE INDEX hours_requests_one_open ON hours_requests (account_id) WHERE status IN ('checking', 'awaiting');
+ALTER TABLE accounts ADD COLUMN holiday_prompts_off_at timestamptz; -- texted HOLIDAYS OFF
+ALTER TABLE accounts ADD COLUMN link_mentioned_at timestamptz;      -- last told about LINK after a photo post
+`,
+  },
 ];
