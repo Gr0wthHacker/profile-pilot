@@ -9,7 +9,7 @@ import { PLAN_PRICE, PLAN_YEARLY_PRICE, TRIAL_TEXT_DAYS_BEFORE } from "./billing
 import { businessDaysBetween, REMOVAL_ALERT_BUSINESS_DAYS, REMOVAL_DEADLINE_BUSINESS_DAYS, requestCancellation } from "./offboarding.js";
 import { onboardingStep, sendOptInPrompt } from "./onboarding.js";
 import { emailIsDead } from "./delivery.js";
-import { type AnnouncementInput, checkInput, queueTest, saveAnnouncement, sendToCustomers, unreachedNotices } from "./announcements.js";
+import { type AnnouncementInput, checkInput, notSentYet, queueTest, saveAnnouncement, sendToCustomers, unreachedNotices } from "./announcements.js";
 import { hitRateLimit } from "./ratelimit.js";
 import { CANCEL_LEAD_MS, cancelsUnfinished } from "./unfinished.js";
 import { createResumeToken, EMAILS_PER_DAY } from "./signup.js";
@@ -467,6 +467,10 @@ export async function needsYou(ctx: AppContext): Promise<NeedsYou[]> {
 
   for (const n of await unreachedNotices(ctx)) {
     out.push({ kind: "notice", link: `/ops/notices/${n.id}`, daily: n.sent_at >= ago(3), text: `Your notice "${n.subject}" didn't reach ${n.n} ${n.n === 1 ? "customer" : "customers"}. It starts ${n.starts}: reach them another way before then.` });
+  }
+
+  for (const n of await notSentYet(ctx)) {
+    out.push({ kind: "notice", link: `/ops/notices/${n.id}`, daily: true, text: `Your notice "${n.subject}" hasn't gone to ${n.n} ${n.n === 1 ? "customer" : "customers"} who joined or came back since you sent it. Send it to them from its page before it starts on ${n.starts}.` });
   }
 
   // Setups with a card on file: the trial is running and they are getting nothing. Without a card they are only counted.

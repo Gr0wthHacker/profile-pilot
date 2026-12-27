@@ -6,7 +6,8 @@ import { catchUpWithStripe } from "../src/services/backup.js";
 import { dueNotices, noticeEmail } from "../src/services/billing-notices.js";
 import { handleBillingEvent } from "../src/services/billing.js";
 import { requestCancellation } from "../src/services/offboarding.js";
-import { blockers } from "../src/services/operator.js";
+import { handleInboundSms } from "../src/services/inbound.js";
+import { blockers, needsYou, sendNotice, testNotice, writeNotice } from "../src/services/operator.js";
 import { createActiveAccount, createTestEnv, drain, OWNER_MOBILE, ownerTexts, type TestEnv, textsTo } from "./helpers.js";
 
 const MIN = 60_000;
@@ -211,6 +212,31 @@ describe("a yearly renewal while a payment is disputed", () => {
     expect((await requireAccount(t.ctx, a.id)).disputed_at).not.toBeNull();
     await until(t, renews, 6 * HOUR);
     expect(subjects(t).filter((s) => s.includes("yearly plan renews"))).toHaveLength(2);
+  });
+});
+
+describe("a price notice and people who come and go", () => {
+  it("reaches someone who was leaving when it went out and stayed, and says who still has to get it", async () => {
+    const t = await createTestEnv({ OPERATOR_EMAILS: "op@example.com" });
+    const a = await createActiveAccount(t);
+    await sub(t, a.id, { subscriptionId: "sub_1", status: "active", periodEnd: new Date(t.clock.now().getTime() + 25 * DAY) });
+    const saved = await writeNotice(t.ctx, "op@example.com", { subject: "New price", body: "Pilot goes from $24 to $29 a month.", audience: "all", effectiveOn: "2027-02-15" });
+    await testNotice(t.ctx, saved.id!, "op@example.com", "op@example.com");
+    await drain(t.ctx);
+    expect(await sendNotice(t.ctx, saved.id!, "op@example.com", "SEND 1")).toMatchObject({ ok: true });
+    await handleInboundSms(t.ctx, { providerId: "in-stop", from: OWNER_MOBILE, to: "+15555550100", text: "STOP", media: [] }); // before its job runs
+    await drain(t.ctx);
+    expect(subjects(t)).not.toContain("New price");
+    await ownerTexts(t, "START");
+    // Someone else signs up at the old price.
+    const b = await createActiveAccount(t, { mobile: "+15125550177", locationId: "3003" });
+    await t.ctx.db.query(`UPDATE accounts SET stripe_subscription_id = 'sub_b', stripe_customer_id = 'cus_b' WHERE id = $1`, [b.id]);
+    expect((await needsYou(t.ctx)).map((n) => n.text)).toContain('Your notice "New price" hasn\'t gone to 2 customers who joined or came back since you sent it. Send it to them from its page before it starts on Feb 15.');
+    expect(await sendNotice(t.ctx, saved.id!, "op@example.com", "SEND 2")).toMatchObject({ ok: true });
+    t.clock.advance(1000);
+    await drain(t.ctx);
+    expect(subjects(t).filter((s) => s === "New price")).toHaveLength(2);
+    expect((await needsYou(t.ctx)).filter((n) => n.kind === "notice")).toEqual([]);
   });
 });
 

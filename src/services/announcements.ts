@@ -123,14 +123,15 @@ const jobKey = (id: string, accountId: string, round: number) => `announcement:$
 
 /**
  * Who would get it if it were sent now. The first time that is everyone in the audience. After that it is
- * whoever joined since, and whoever it didn't reach: gave up on, or bounced and has a working address again.
+ * whoever joined since, was leaving then and stayed, and whoever it didn't reach: gave up on, or bounced and has a
+ * working address again.
  */
 export async function waitingFor(ctx: AppContext, n: Announcement, db: Db = ctx.db): Promise<Waiting[]> {
   const r = await db.query<Waiting>(
-    `SELECT a.id AS account_id, CASE WHEN s.status = 'bounced' THEN s.round + 1 ELSE COALESCE(s.round, 1) END AS round
+    `SELECT a.id AS account_id, CASE WHEN s.status IN ('bounced', 'left') THEN s.round + 1 ELSE COALESCE(s.round, 1) END AS round
      FROM accounts a LEFT JOIN announcement_sends s ON s.announcement_id = $1 AND s.account_id = a.id
      WHERE ${RUNNING} AND ($2 = 'all' OR a.plan = $2)
-       AND (s.account_id IS NULL OR s.status = 'failed' OR (s.status = 'bounced' AND a.email_failed_address IS DISTINCT FROM lower(a.email))
+       AND (s.account_id IS NULL OR s.status IN ('failed', 'left') OR (s.status = 'bounced' AND a.email_failed_address IS DISTINCT FROM lower(a.email))
             -- cut off for good: its job is gone or gave up without saying so here
             OR (s.status IN ('queued', 'sending') AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.dedupe_key = 'announcement:' || s.announcement_id || ':' || s.account_id || ':' || s.round AND j.status IN ('queued', 'running'))))
      ORDER BY a.created_at, a.id`,
@@ -272,6 +273,19 @@ export async function progress(ctx: AppContext, id: string): Promise<Progress> {
     unreached: lost.map((x) => ({ ...row(x), why: x.error ?? x.status })),
     rows: r.rows.map((x) => ({ ...row(x), status: x.status, sent_at: x.sent_at })),
   };
+}
+
+/** Notices still ahead of their date that people who joined or came back since have never been sent, for "Needs you". They signed up at the old price. */
+export async function notSentYet(ctx: AppContext): Promise<Array<{ id: string; subject: string; n: number; starts: string }>> {
+  const r = await ctx.db.query<Announcement>(`SELECT ${COLUMNS} FROM announcements WHERE sent_at IS NOT NULL AND effective_on > $1::date ORDER BY announcements.effective_on`, [isoDate(today(ctx))]);
+  const out = [];
+  for (const n of r.rows) {
+    const waiting = (await waitingFor(ctx, n)).map((w) => w.account_id);
+    if (!waiting.length) continue;
+    const known = await ctx.db.query(`SELECT 1 FROM announcement_sends WHERE announcement_id = $1 AND account_id = ANY($2::uuid[]) AND status <> 'left'`, [n.id, waiting]); // those are in unreachedNotices, or on their way
+    if (waiting.length > known.rowCount) out.push({ id: n.id, subject: n.subject, n: waiting.length - known.rowCount, starts: shortDate(parseDay(n.effective_on)!) });
+  }
+  return out;
 }
 
 /** Notices still ahead of their date that didn't reach someone, for "Needs you". */
