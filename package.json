@@ -16,6 +16,7 @@
     "texting-registration": "tsx scripts/texting-registration.ts",
     "eval:drafts": "tsx scripts/eval-drafts.ts",
     "ops": "tsx scripts/ops.ts",
+    "doctor": "tsx --env-file-if-exists=.env scripts/doctor.ts",
     "backup": "tsx scripts/backup.ts"
   },
   "license": "UNLICENSED",

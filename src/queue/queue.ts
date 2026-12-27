@@ -61,6 +61,7 @@ export type JobPayloads = {
   "ops.digest": { day: string; to: string };
   "backup.run": Record<string, never>;
   "backup.tidy": Record<string, never>;
+  "ops.setup_check": { checkId: string };
 };
 
 export type JobType = keyof JobPayloads;

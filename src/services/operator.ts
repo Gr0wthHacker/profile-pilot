@@ -754,6 +754,7 @@ export const ACTION_NAMES: Record<string, string> = {
   "notice-write": "Wrote a notice",
   "notice-test": "Tested a notice",
   "notice-send": "Sent a notice",
+  "setup-check": "Ran the setup check",
   viewed: "Viewed a customer",
   searched: "Searched customers",
 };
@@ -987,6 +988,7 @@ const JOB_LABELS: Record<JobType, string> = {
   "ops.digest": "This console's morning email",
   "backup.run": "Copying the database to other storage",
   "backup.tidy": "Deleting old copies of the database",
+  "ops.setup_check": "Checking the setup",
 };
 export const jobLabel = (type: string): string => JOB_LABELS[type as JobType] ?? type;
 
@@ -1028,7 +1030,7 @@ export async function jobAccount(ctx: AppContext, job: Pick<FailedJob, "payload"
 /** Jobs that text the owner at a set time: a retry at night waits for the morning. */
 const TEXTS_THE_OWNER = new Set(["message.deliver", "summary.send", "onboarding.after_opt_in", "onboarding.day3", "billing.trial_ending", "billing.ended_notice", "review.rejected_notice", "link.send", "hours.ask", "hours.remind", "calls.mobile_changed"]);
 /** Jobs that come round again by themselves, so a retry adds nothing. */
-const COMES_ROUND = new Set(["scheduler.tick", "billing.cancel_unfinished", "review.reconcile", "calls.check", "call.test_timeout", "nudge.no_post", "ops.digest", "billing.checkout_reminder", "review.expire", "profile.watch", "photo.check_post", "message.receipt", "account.texts_failing", "hours.remind", "backup.tidy"]);
+const COMES_ROUND = new Set(["scheduler.tick", "billing.cancel_unfinished", "review.reconcile", "calls.check", "call.test_timeout", "nudge.no_post", "ops.digest", "billing.checkout_reminder", "review.expire", "profile.watch", "photo.check_post", "message.receipt", "account.texts_failing", "hours.remind", "backup.tidy", "ops.setup_check"]);
 /** Carrier-required answers, which go even after STOP. */
 const REQUIRED_TEXTS = new Set(["stop_confirm", "help"]);
 

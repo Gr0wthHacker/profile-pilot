@@ -41,6 +41,7 @@ export const LEFT_OUT: Record<string, string> = {
   forwarding_tests: "test calls of the last minutes",
   worker_heartbeats: "which workers are running",
   alert_log: "when alerts last went out",
+  setup_checks: "what the setup check found, which is out of date the day after",
   backups: "where the copies are, which the store itself knows",
   schema_migrations: "written by the restore",
 };

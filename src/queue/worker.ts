@@ -6,6 +6,7 @@ import { type AppContext, withLogFields } from "../context.js";
 import { offboard, purgeExpired, sendClosedEmail, sweepOffboarding } from "../services/offboarding.js";
 import { queueBackups, runBackup, tidyBackups } from "../services/backup.js";
 import { sendAnnouncement, sendTestAnnouncement } from "../services/announcements.js";
+import { runSetupCheck } from "../services/setup-check.js";
 import { cancelUnfinished, queueUnfinishedSetups } from "../services/unfinished.js";
 import { sendBillingEndedNotice, sendCheckoutReminder, sendTrialEndingText, syncStripeCustomer } from "../services/billing.js";
 import { accountsDueForNoPostNudge, afterOptIn, dayThreeCheckIn, enableReviewNotifications, sendNoPostNudge } from "../services/onboarding.js";
@@ -101,6 +102,7 @@ const handlers: { [T in JobType]: Handler<T> } = {
   },
   "billing.cancel_unfinished": (ctx, p) => cancelUnfinished(ctx, p.accountId),
   "announcement.send": (ctx, p, job) => sendAnnouncement(ctx, p.announcementId, p.accountId, job),
+  "ops.setup_check": (ctx, p) => runSetupCheck(ctx, p.checkId),
   "announcement.test": (ctx, p) => sendTestAnnouncement(ctx, p.announcementId, p.to),
 };
 
