@@ -573,4 +573,11 @@ CREATE TABLE backups (
 );
 `,
   },
+  {
+    id: "020_review3",
+    sql: `
+-- Setup was unfinished in a database copy we restored. They may have finished since, so nothing cancels them by itself.
+ALTER TABLE accounts ADD COLUMN setup_unsure_at timestamptz;
+`,
+  },
 ];

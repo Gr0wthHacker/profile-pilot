@@ -2,6 +2,7 @@ import { PassThrough, Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGunzip, createGzip } from "node:zlib";
 import type { Transform } from "node:stream";
+import type { BillingEvent } from "../adapters/types.js";
 import type { AppContext } from "../context.js";
 import type { Db } from "../db/db.js";
 import { migrate } from "../db/migrate.js";
@@ -354,12 +355,19 @@ export async function restoreCopy(db: Db, file: Readable, opener: Transform, now
  * paying customers, failed cards. Ask Stripe how every subscription stands now and apply it as if the events had
  * just come in. Someone who left since is closed again. Run it before the worker starts, or people who left get texts.
  */
-export async function catchUpWithStripe(ctx: AppContext): Promise<{ looked: number; left: number; strangers: string[] }> {
+export async function catchUpWithStripe(ctx: AppContext): Promise<{ looked: number; left: number; strangers: string[]; unfinished: string[] }> {
   const strangers: string[] = [];
   let looked = 0;
   let left = 0;
-  for await (const ev of ctx.adapters.billing.allSubscriptions()) {
-    if (ev.type !== "subscription_updated" && ev.type !== "subscription_deleted") continue;
+  const all: Array<Extract<BillingEvent, { type: "subscription_updated" | "subscription_deleted" }>> = [];
+  for await (const ev of ctx.adapters.billing.allSubscriptions()) if (ev.type === "subscription_updated" || ev.type === "subscription_deleted") all.push(ev);
+  // Someone whose plan ended and who paid again since: the old one only makes room. Taken as it comes (Stripe lists the
+  // newest first), the one they pay for would look like a duplicate and be cancelled.
+  const paysAgain = new Set(all.flatMap((ev) => (ev.type === "subscription_updated" && ev.status !== "incomplete_expired" && ev.accountId ? [ev.accountId] : [])));
+  for (const ev of all) {
+    if (ev.type === "subscription_deleted" && ev.accountId && paysAgain.has(ev.accountId)) await ctx.db.query(`UPDATE accounts SET billing_status = 'canceled' WHERE id::text = $1 AND stripe_subscription_id = $2 AND status IN ('pending', 'active')`, [ev.accountId, ev.subscriptionId]);
+  }
+  for (const ev of all) {
     looked++;
     const ended = ev.type === "subscription_deleted";
     const find = () =>
@@ -378,5 +386,11 @@ export async function catchUpWithStripe(ctx: AppContext): Promise<{ looked: numb
     await handleBillingEvent(ctx, ev);
     if ((await find()).rows[0]?.status === "cancelled" && a.status !== "cancelled") left++;
   }
-  return { looked, left, strangers };
+  // Here they are half way through setup. By now they may have finished it and be paying for it, so the rule that cancels
+  // unfinished setups must leave them alone: a person asks them to go through the last steps again.
+  const unsure = await ctx.db.query<{ id: string }>(
+    `UPDATE accounts SET setup_unsure_at = COALESCE(setup_unsure_at, $1) WHERE status = 'pending' AND offboard_at IS NULL AND stripe_subscription_id IS NOT NULL AND billing_status IN ('trialing', 'active', 'past_due', 'unpaid', 'paused') RETURNING id`,
+    [ctx.clock.now()],
+  );
+  return { looked, left, strangers, unfinished: unsure.rows.map((r) => r.id) };
 }

@@ -7,7 +7,7 @@ import { type Account, firstName, getAccount } from "./accounts.js";
 import { priceLabel } from "./billing.js";
 import { emailIsDead, recordAddressEvent } from "./delivery.js";
 import { sendToOwner } from "./messaging.js";
-import { CANCEL_LEAD_MS, cancelsUnfinished, finishBy } from "./unfinished.js";
+import { CANCEL_LEAD_MS, cancelsUnfinished, endsUnfinished, finishBy } from "./unfinished.js";
 
 /**
  * Emails about money that has to be announced before (or right after) it moves.
@@ -51,7 +51,7 @@ export async function dueNotices(ctx: AppContext, accountId: string | null = nul
   const r = await ctx.db.query<DueNotice>(
     `WITH a AS (
        SELECT id, stripe_subscription_id AS sub, billing_status, billing_interval, trial_ends_at, current_period_ends_at, subscription_ends_at, subscription_started_at AS started,
-              status = 'pending' AND $10::boolean AS unfinished, -- cancelled, not charged, unless they finish
+              status = 'pending' AND $10::boolean AND setup_unsure_at IS NULL AS unfinished, -- cancelled, not charged, unless they finish
               email_failed_address IS NOT DISTINCT FROM lower(email) AS by_text,
               -- the next twelve-month mark at least 15 days away
               ((subscription_started_at AT TIME ZONE 'UTC') + make_interval(years => 1 + GREATEST(0, extract(year FROM age($6::timestamptz AT TIME ZONE 'UTC', subscription_started_at AT TIME ZONE 'UTC'))::int))) AT TIME ZONE 'UTC' AS mark
@@ -156,7 +156,7 @@ export function noticeEmail(ctx: AppContext, a: Account, n: Pick<DueNotice, "kin
   const wrap = (body: string) => `Hi ${firstName(a.owner_name)},\n\n${body}\n\nQuestions? Write to ${support}.\n\nProfile Pilot`;
 
   // Setup unfinished: that date brings a cancellation instead of the charge, until the moment they finish.
-  const unfinished = a.status === "pending" && cancelsUnfinished(ctx);
+  const unfinished = endsUnfinished(ctx, a);
   const plan = a.billing_status === "trialing" ? "trial" : "subscription";
   const by = unfinished ? finishBy(n.charge_at, a.timezone, ctx.clock.now()) : null;
   const orCancelled = by ? `Finish by ${by}. If you don't, we'll cancel your ${plan} and you won't be charged${plan === "trial" ? "" : " again"}.` : "";

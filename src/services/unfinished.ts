@@ -1,6 +1,7 @@
 import { type AppContext, inTx } from "../context.js";
 import { addDays, compareDate, HOUR, localParts, localTime, longDate } from "../lib/time.js";
-import { enqueue } from "../queue/queue.js";
+import { enqueue, reopenDone } from "../queue/queue.js";
+import type { Account } from "./accounts.js";
 import { alertOnce } from "./alerting.js";
 import { requestCancellation } from "./offboarding.js";
 
@@ -25,6 +26,12 @@ const FIRST_TRY_MS = 4 * 60_000;
 export const cancelsUnfinished = (ctx: Pick<AppContext, "config">): boolean => ctx.config.UNFINISHED_SETUP === "cancel";
 
 /**
+ * What an unfinished setup leads to for this account. Not a cancellation when the database came back from a copy: they may have
+ * finished since it was made, and paid, so a person asks them (services/backup.ts).
+ */
+export const endsUnfinished = (ctx: Pick<AppContext, "config">, a: Pick<Account, "status" | "setup_unsure_at">): boolean => a.status === "pending" && cancelsUnfinished(ctx) && !a.setup_unsure_at;
+
+/**
  * The last moment to finish, in words that are true whatever the hour: a whole day in their time zone that ends before
  * we cancel, or the hour itself when no whole day is left. Null once it is too late.
  */
@@ -44,7 +51,7 @@ const CHARGE_AT = `COALESCE(setup_charge_at, CASE WHEN billing_status = 'trialin
  * does a card Stripe is retrying. Not here: anyone already closing (a STOP closes before the charge by itself), a
  * paused subscription, which charges nothing, and one that ends by itself before the charge.
  */
-const DUE = `status = 'pending' AND stripe_subscription_id IS NOT NULL AND offboard_at IS NULL AND billing_paused_at IS NULL
+const DUE = `status = 'pending' AND stripe_subscription_id IS NOT NULL AND offboard_at IS NULL AND billing_paused_at IS NULL AND setup_unsure_at IS NULL
   AND billing_status IN ('trialing', 'active', 'past_due', 'unpaid')
   AND (billing_status IN ('past_due', 'unpaid') OR ${CHARGE_AT} <= $1)
   AND (subscription_ends_at IS NULL OR subscription_ends_at > ${CHARGE_AT} + interval '1 hour')`;
@@ -65,6 +72,8 @@ const jobKey = (d: Due) => `cancel_unfinished:${d.id}:${d.charge_at?.toISOString
 export async function queueUnfinishedSetups(ctx: AppContext): Promise<void> {
   if (!cancelsUnfinished(ctx)) return;
   const due = await dueNow(ctx);
+  // Still due after its job ran: something stood in the way then (a STOP they took back, a pause that ended).
+  await reopenDone(ctx, due.map(jobKey));
   for (const d of due) await enqueue(ctx, "billing.cancel_unfinished", { accountId: d.id }, { dedupeKey: jobKey(d), maxAttempts: 5 });
   await alertIfLate(ctx, due);
 }

@@ -127,6 +127,10 @@ async function main([command, which]: string[]): Promise<number> {
           print("Being charged with no account here, because they signed up after the copy was made. Write to them, or cancel and refund in Stripe:");
           for (const s of r.strangers) print(`  ${s}`);
         }
+        if (r.unfinished.length) {
+          print("Setup wasn't finished when the copy was made, and may be by now. Nothing cancels them by itself. Write to each and ask them to go through the last steps again (/ops/customers/ID):");
+          for (const id of r.unfinished) print(`  ${id}`);
+        }
         return 0;
       });
     default:

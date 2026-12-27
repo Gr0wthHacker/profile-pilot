@@ -3,7 +3,7 @@ import { checkForwarding, followUpCall, forwardingTestTimeout, onOwnerMobileChan
 import { randomUUID } from "node:crypto";
 import { SendRejectedError } from "../adapters/types.js";
 import { type AppContext, withLogFields } from "../context.js";
-import { offboard, purgeExpired, sendClosedEmail, sweepOffboarding } from "../services/offboarding.js";
+import { offboard, purgeExpired, queueDueClosings, sendClosedEmail, sweepOffboarding } from "../services/offboarding.js";
 import { queueBackups, runBackup, tidyBackups } from "../services/backup.js";
 import { sendAnnouncement, sendTestAnnouncement } from "../services/announcements.js";
 import { cancelUnfinished, queueUnfinishedSetups } from "../services/unfinished.js";
@@ -112,6 +112,7 @@ export async function schedulerTick(ctx: AppContext): Promise<void> {
     ["expire", () => expireOverdue(ctx)],
     ["purge", () => enqueue(ctx, "retention.purge", {}, { dedupeKey: `purge:${day}`, reviveFailed: false })],
     ["closings", () => enqueue(ctx, "retention.offboard_sweep", {}, { dedupeKey: `offboard_sweep:${day}`, reviveFailed: false })],
+    ["closings that would be charged", () => queueDueClosings(ctx)],
     ["unfinished setups", () => queueUnfinishedSetups(ctx)],
     ["billing notices", () => queueBillingNotices(ctx)],
     ["summaries", () => queueDueSummaries(ctx)],

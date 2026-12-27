@@ -71,6 +71,8 @@ export type Account = {
   setup_charge_at: Date | null;
   /** What Stripe took before we got to cancel. A person refunds it. */
   setup_charged_cents: number | null;
+  /** Unfinished in a database copy that was restored: they may have finished since. */
+  setup_unsure_at: Date | null;
 };
 
 export class ValidationError extends Error {}

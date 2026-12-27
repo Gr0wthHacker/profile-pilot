@@ -9,7 +9,7 @@ import { sendToOwner } from "./messaging.js";
 import { requestCancellation, scheduleLapsedClosing, undoScheduledCancellation } from "./offboarding.js";
 import { hitRateLimit } from "./ratelimit.js";
 import { recordTrialUse, trialUsedBefore } from "./trials.js";
-import { cancelsUnfinished } from "./unfinished.js";
+import { cancelsUnfinished, endsUnfinished } from "./unfinished.js";
 
 /** Subscription states in which the account still has a live Stripe subscription. */
 const LIVE = new Set(["trialing", "active", "past_due", "unpaid", "paused"]);
@@ -117,7 +117,11 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
       if (a.stripe_subscription_id && a.stripe_subscription_id !== ev.subscriptionId && LIVE.has(a.billing_status)) return cancelDuplicate(ctx, a.id, ev.subscriptionId);
       // The same check again inside the update: two checkouts finishing at the same moment both pass the one above.
       const upd = await ctx.db.query(
+        // Dates of an earlier subscription say nothing about this one: its own arrive with its next event.
         `UPDATE accounts SET stripe_customer_id = $2, stripe_subscription_id = $3,
+           trial_ends_at = CASE WHEN stripe_subscription_id = $3 THEN trial_ends_at END,
+           current_period_ends_at = CASE WHEN stripe_subscription_id = $3 THEN current_period_ends_at END,
+           setup_charge_at = CASE WHEN stripe_subscription_id = $3 THEN setup_charge_at END,
            billing_status = CASE WHEN billing_status IN ('none', 'incomplete', 'incomplete_expired') THEN 'trialing'
              WHEN billing_status = 'canceled' AND stripe_subscription_id IS DISTINCT FROM $3 THEN 'active' ELSE billing_status END
          WHERE id = $1 AND (stripe_subscription_id IS NULL OR stripe_subscription_id = $3 OR NOT (billing_status = ANY($4::text[])))`,
@@ -152,7 +156,7 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
         const pausedAt = ev.collectionPaused === undefined ? before.billing_paused_at : ev.collectionPaused ? (before.billing_paused_at ?? now) : null;
         await t.query(
           `UPDATE accounts SET stripe_customer_id = $2, stripe_subscription_id = $3, billing_status = $4, trial_ends_at = $5, billing_event_at = COALESCE($6, billing_event_at),
-             billing_interval = COALESCE($7, billing_interval), billing_paused_at = $8, subscription_ends_at = $9,
+             billing_interval = COALESCE($7, billing_interval), setup_charge_at = CASE WHEN stripe_subscription_id = $3 THEN setup_charge_at END, billing_paused_at = $8, subscription_ends_at = $9,
              current_period_ends_at = COALESCE($11, current_period_ends_at),
              subscription_started_at = COALESCE($12, CASE WHEN stripe_subscription_id = $3 THEN subscription_started_at END, $13),
              payment_action_url = CASE WHEN $4::text = 'past_due' THEN payment_action_url END,
@@ -183,7 +187,8 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
         const after: Account = { ...before, billing_status: ev.status, billing_paused_at: pausedAt };
         // A lapsed subscription restarted: paying again is a decision to stay, so the scheduled closing is off.
         const restarted = goodStanding && before.billing_ended_at !== null;
-        if (restarted) await undoScheduledCancellation({ ...ctx, db: t }, a.id);
+        // Failing here has Stripe send the event again: by then the closing that was running is over, one way or the other.
+        if (restarted && before.offboard_at && !(await undoScheduledCancellation({ ...ctx, db: t }, a.id, { paid: true }))) throw new Error("the account is closing this very moment");
         const texting = before.status === "active" && before.sms_opt_in_at !== null && before.sms_opted_out_at === null;
         const paused = !before.billing_paused_at && pausedAt;
         const unpaused = before.billing_paused_at && !pausedAt;
@@ -513,7 +518,7 @@ export async function sendTrialEndingText(ctx: AppContext, accountId: string, tr
   if (a.subscription_ends_at && trialEnd && a.subscription_ends_at.getTime() <= trialEnd.getTime() + HOUR) return;
   if (a.status === "pending" && LIVE.has(a.billing_status)) {
     // Unfinished trials are cancelled, not charged: their reminder is one of the billing notices, which go by our own dates.
-    if (cancelsUnfinished(ctx)) return;
+    if (endsUnfinished(ctx, a)) return;
     return sendUnfinishedTrialEmail(ctx, a, trialEnd);
   }
   if (a.status !== "active" || !a.sms_opt_in_at) return;

@@ -113,6 +113,14 @@ export async function enqueue<T extends JobType>(ctx: AppContext, type: T, paylo
 }
 
 /**
+ * Jobs that ran and rightly did nothing (a STOP had come first, Stripe said paused), and are needed after all. A job
+ * that is done stays done for enqueue; from here on it counts as failed, so the next enqueue of its key starts it again.
+ */
+export async function reopenDone(ctx: AppContext, dedupeKeys: string[]): Promise<void> {
+  if (dedupeKeys.length) await ctx.db.query(`UPDATE jobs SET status = 'failed' WHERE dedupe_key = ANY($1::text[]) AND status = 'done'`, [dedupeKeys]);
+}
+
+/**
  * Enqueue the same kind of job for many accounts in one statement, `spacingMs` apart. Spacing keeps a
  * Monday morning inside Google's 300 calls a minute and the carriers' texts-per-minute limits.
  */

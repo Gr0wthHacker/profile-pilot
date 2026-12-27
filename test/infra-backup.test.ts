@@ -351,7 +351,7 @@ describe("catching up with Stripe after a restore", () => {
       { type: "subscription_updated", accountId: "7d0c1c1e-0000-4000-8000-000000000000", customerId: "cus_new", subscriptionId: "sub_new", status: "trialing", trialEnd: null },
       { type: "subscription_deleted", customerId: "cus_old", subscriptionId: "sub_old" },
     ];
-    expect(await catchUpWithStripe(t.ctx)).toEqual({ looked: 4, left: 1, strangers: ["cus_new"] });
+    expect(await catchUpWithStripe(t.ctx)).toEqual({ looked: 4, left: 1, strangers: ["cus_new"], unfinished: [] });
     expect((await getAccount(t.ctx, stays.id))!.billing_status).toBe("active");
     await drain(t.ctx);
     expect((await getAccount(t.ctx, left.id))!.status).toBe("deleted");

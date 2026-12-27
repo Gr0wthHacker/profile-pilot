@@ -470,8 +470,8 @@ export async function needsYou(ctx: AppContext): Promise<NeedsYou[]> {
   }
 
   // Setups with a card on file: the trial is running and they are getting nothing. Without a card they are only counted.
-  const stuck = await ctx.db.query<{ id: string; name: string; state: State; created_at: Date; trial_ends_at: Date | null }>(
-    `SELECT * FROM (SELECT a.id, ${NAME_SQL} AS name, ${STATE_SQL} AS state, a.created_at, a.trial_ends_at FROM accounts a WHERE a.status = 'pending' AND a.billing_status <> 'none' AND a.created_at < $1) s
+  const stuck = await ctx.db.query<{ id: string; name: string; state: State; created_at: Date; trial_ends_at: Date | null; setup_unsure_at: Date | null }>(
+    `SELECT * FROM (SELECT a.id, ${NAME_SQL} AS name, ${STATE_SQL} AS state, a.created_at, a.trial_ends_at, a.setup_unsure_at FROM accounts a WHERE a.status = 'pending' AND a.billing_status <> 'none' AND a.created_at < $1) s
      WHERE s.state LIKE 'setup%' ORDER BY s.trial_ends_at NULLS LAST, s.created_at LIMIT 50`,
     [ago(1)],
   );
@@ -481,7 +481,7 @@ export async function needsYou(ctx: AppContext): Promise<NeedsYou[]> {
     const chargeSoon = left !== null && left < 3 * DAY && left > -DAY;
     const charge = !s.trial_ends_at
       ? ""
-      : cancelsUnfinished(ctx)
+      : cancelsUnfinished(ctx) && !s.setup_unsure_at
         ? left! > 0
           ? `. The trial is cancelled ${when(new Date(s.trial_ends_at.getTime() - CANCEL_LEAD_MS))} unless they finish`
           : ", and the trial is over. It should have been cancelled: look at it in Stripe"
@@ -571,9 +571,10 @@ export function blockers(a: Account, now: Date, opts: { cancelsUnfinished?: bool
     if (step === "google") out.push("They haven't connected Google.");
     if (step === "location") out.push("They connected Google but haven't picked their business profile.");
     if (step === "consent") out.push("They haven't ticked the permission box.");
+    if (a.setup_unsure_at) out.push("They may have finished since the database copy we restored was made, so nothing cancels them by itself. Ask them to finish again, or close the account and refund.");
     if (step === "texting") out.push(a.opt_in_prompted_at ? `They haven't answered YES to the setup text sent ${when(a.opt_in_prompted_at)}.` : "They haven't been sent the setup text.");
     if (step !== "billing" && a.trial_ends_at && a.trial_ends_at > now) {
-      out.push(opts.cancelsUnfinished ? `Their trial is running. If they haven't finished by ${when(new Date(a.trial_ends_at.getTime() - CANCEL_LEAD_MS))}, it is cancelled and they aren't charged.` : `Their trial is running and the first charge is ${day(a.trial_ends_at)}.`);
+      out.push(opts.cancelsUnfinished && !a.setup_unsure_at ? `Their trial is running. If they haven't finished by ${when(new Date(a.trial_ends_at.getTime() - CANCEL_LEAD_MS))}, it is cancelled and they aren't charged.` : `Their trial is running and the first charge is ${day(a.trial_ends_at)}.`);
     }
   } else if (a.google_disconnected_at || !a.google_refresh_token_enc) {
     out.push(`We lost access to their Google profile${a.google_disconnected_at ? ` on ${day(a.google_disconnected_at)}` : ""}. They have to reconnect it themselves at the setup page.`);

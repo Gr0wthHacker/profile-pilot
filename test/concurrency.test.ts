@@ -201,8 +201,19 @@ describe.skipIf(!realPg)("real Postgres: texts arriving at the same time", () =>
       const own = `Thank you so much, round ${round}. See you next time!`;
       const before = t.mocks.google.replies.length;
       const textsBefore = textsTo(t).length;
-      await Promise.all([handleInboundSms(w1, sms("YES")), handleInboundSms(w2, sms(own))]);
+      if (round > 0) await Promise.all([handleInboundSms(w1, sms("YES")), handleInboundSms(w2, sms(own))]);
+      else for (const text of [own, "YES"]) await handleInboundSms(w1, sms(text)); // the order that is rare by chance, every time
       await Promise.all([drain(w1), drain(w2)]);
+      // The YES can land after their wording was taken but before its read-back went out. They haven't seen that question
+      // yet, so the YES can't be the answer to it (and may have been for the draft): nothing is posted, the read-back
+      // goes, and their next YES decides. This is the app being careful, not a lost YES.
+      if (t.mocks.google.replies.length === before) {
+        const open = await t.ctx.db.query<{ status: string; pending_edit: string }>(`SELECT status, pending_edit FROM review_drafts WHERE id = $1`, [draft.id]);
+        expect(open.rows[0]).toEqual({ status: "awaiting", pending_edit: own });
+        expect(textsTo(t).at(-1)).toContain(`I'll post this as your reply to Reviewer J.: "${own}"`);
+        await handleInboundSms(w1, sms("YES"));
+        await drain(w1);
+      }
       const posted = t.mocks.google.replies.slice(before);
       expect(posted).toHaveLength(1);
       expect(posted[0]!.reviewName).toBe(review.name);
