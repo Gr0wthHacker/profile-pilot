@@ -391,7 +391,7 @@ async function keepOwnerWordingAfterUpdate(ctx: AppContext, account: Account, dr
     const excerpt = excerptOf(stored);
     await sendToOwner(ctx, account, {
       kind: "review_prompt",
-      body: `${capitalize(who)} updated their review, now ${review.starRating} stars${excerpt}\n\nYour reply hasn't been posted yet: "${draft.pending_edit}"\n\nReply YES to post it as is, or text a different reply.`,
+      body: `${capitalize(who)} updated their review, now ${starsText(review.starRating)}${excerpt}\n\nYour reply hasn't been posted yet: "${draft.pending_edit}"\n\nReply YES to post it as is, or text a different reply.`,
       containsApiContent: true,
       db: t,
     });
@@ -448,6 +448,8 @@ export async function promptNext(ctx: AppContext, accountId: string, opts: { upd
   });
 }
 
+const starsText = (n: number | null) => `${n} ${n === 1 ? "star" : "stars"}`;
+
 /** The review in a few words: in English when it wasn't, since that's what the owner needs to judge the reply. */
 function excerptOf(stored: StoredReview | null): string {
   if (!stored?.comment) return " (no comment, stars only)";
@@ -457,7 +459,7 @@ function excerptOf(stored: StoredReview | null): string {
 
 function promptBody(draft: ReviewDraft, stored: StoredReview | null, who: string, o: { updated?: boolean; again?: boolean; behind: number }): string {
   const age = draft.catch_up && stored ? "Older" : "New";
-  const lead = o.updated ? `${capitalize(who)} updated their review, ${draft.star_rating} stars` : `${o.again ? "That draft expired after 48 hours, so nothing was posted. Here it is again. " : ""}${age} ${draft.star_rating}-star review from ${who}`;
+  const lead = o.updated ? `${capitalize(who)} updated their review, ${starsText(draft.star_rating)}` : `${o.again ? "That draft expired after 48 hours, so nothing was posted. Here it is again. " : ""}${age} ${draft.star_rating}-star review from ${who}`;
   const head = `${lead}${excerptOf(stored)}`;
   const behind = o.behind ? ` ${o.behind} more ${o.behind === 1 ? "review is" : "reviews are"} waiting after this one.` : "";
   if (!draft.draft_text) return `${head}\n\nI couldn't write a draft this time. Text the reply you'd like posted and I'll read it back first, or reply SKIP.${behind}`;
@@ -646,9 +648,9 @@ export async function reviseDraft(ctx: AppContext, draftId: string, request: str
     const upd = await tc.db.query(
       // After a rejection a plain YES can't mean "the draft" (Google turned that one down), so it's kept as their wording.
       `UPDATE review_drafts SET draft_text = CASE WHEN reply_state = 'REJECTED' THEN draft_text ELSE $2 END, pending_edit = CASE WHEN reply_state = 'REJECTED' THEN $2 END,
-         pending_edit_at = NULL, expires_at = GREATEST(expires_at, $3), yes_confirm_asked_at = NULL
+         pending_edit_at = NULL, expires_at = GREATEST(expires_at, $3), yes_confirm_asked_at = $5 -- they are plainly talking about this one: no "just checking" on the YES
        WHERE id = $1 AND status = 'awaiting' AND COALESCE(pending_edit, draft_text) = $4`,
-      [draftId, text, expiresAt, from],
+      [draftId, text, expiresAt, from, now],
     );
     if (!upd.rowCount) return;
     await sendToOwner(tc, account, { kind: "review_prompt", body: `Here's the new version: "${text}"${gist}\n\nReply YES to post it, SKIP to skip, or tell me what else to change.`, containsApiContent: true });

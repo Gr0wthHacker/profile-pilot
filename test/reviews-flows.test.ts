@@ -133,6 +133,17 @@ describe("how owners really answer", () => {
     expect((await row(t, r.name))!.final_text).toContain("(take out my name)");
   });
 
+  it("a YES to the changed version is taken at once, even seconds after the reply before it", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    await newReview(t, a.id);
+    await newReview(t, a.id, { reviewer: "Lee Park" });
+    await ownerTexts(t, "YES");
+    await ownerTexts(t, "make it shorter");
+    await ownerTexts(t, "YES");
+    expect(t.mocks.google.replies).toHaveLength(2);
+  });
+
   it("a YES that beats the rewrite posts the draft they had seen", async () => {
     const t = await createTestEnv();
     const a = await createActiveAccount(t);
@@ -206,7 +217,7 @@ describe("the review changes behind our back", () => {
     Object.assign(t.mocks.google.reviews.get(r.name)!, { starRating: 1, comment: "It leaked overnight. Avoid." }); // Google never told us
     await ownerTexts(t, "YES");
     expect(t.mocks.google.replies).toHaveLength(0);
-    expect(lastText(t)).toContain('Sam C. updated their review, 1 stars: "It leaked overnight. Avoid."');
+    expect(lastText(t)).toContain('Sam C. updated their review, 1 star: "It leaked overnight. Avoid."');
     t.clock.advance(5 * MIN);
     await ownerTexts(t, "YES");
     expect(t.mocks.google.replies[0]!.comment).toContain("sorry to hear this");
