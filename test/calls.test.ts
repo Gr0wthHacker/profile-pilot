@@ -58,7 +58,7 @@ describe("Calls tier: missed-call catching", () => {
     const a = await callsAccount(t);
     await guidedCall(t, a.voice_number, ["This is Dana Lee.", "Burst pipe under the kitchen sink at 12 Oak St", "It's leaking now, urgent"]);
     const spoken = t.mocks.voice.commands.filter((c) => c.action === "speak").map((c) => c.text);
-    expect(spoken[0]).toBe("Thanks for calling Rivera Plumbing. Sorry we couldn't pick up. This call is recorded so we can pass your message on. After the tone, please say your name.");
+    expect(spoken[0]).toBe("You've reached Rivera Plumbing, and this call is being recorded. We can't pick up right now, so an automated system will write down your message and send it to us. If anyone is in danger, hang up and call 911. After the tone, please say your name.");
     expect(spoken).toHaveLength(4);
     expect(t.mocks.voice.commands.filter((c) => c.action === "record")).toHaveLength(3);
     expect(lastText(t)).toBe("URGENT. Missed call from Dana Lee, (512) 555-0199: Burst pipe under the kitchen sink at 12 Oak St.\n\nCall back: (512) 555-0199");

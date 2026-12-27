@@ -5,7 +5,7 @@ import { type Account, getAccount } from "../services/accounts.js";
 import { hitRateLimit } from "../services/ratelimit.js";
 import { checkCsrf, csrfToken, readSession } from "../web/session.js";
 import { html, page } from "../web/views.js";
-import { CARRIER_CHOICES, forwardingSteps } from "./forwarding.js";
+import { CARRIER_CHOICES, carrierGroup, forwardingSteps } from "./forwarding.js";
 import { callsEnabled, displayPhone, handleVoiceEvent, latestForwardingTest, startForwardingTest } from "./service.js";
 
 /** Calls tier pages and the voice webhook. Everything here 404s unless CALLS_TIER_ENABLED=true. */
@@ -74,10 +74,11 @@ ${CARRIER_CHOICES.map((c) => (c === s.carrierLabel ? html`<option selected>${c}<
 ${s.turnOff ? html`<p class="muted">To turn it off later, dial ${s.turnOff}.</p>` : ""}
 ${s.tips.map((t) => html`<p class="muted">${t}</p>`)}
 <h2>2. Test it</h2>
+<p class="muted">The call comes from ${displayPhone(ctx.config.CALLS_TEST_FROM_NUMBER ?? "")} and rings ${displayPhone(a.mobile)}. If customers call a different number, dial the code on that phone or line instead. This test can't check it, so ask someone to ring it and let it go unanswered.</p>
 ${status}
 <form method="post" action="/calls/test"><input type="hidden" name="csrf" value="${csrf}"><button type="submit">Place a test call</button></form>
 </div>
-<p class="muted">Callers hear a short greeting and three questions. We text and email you their name, the job and how urgent it is. We never text your callers.</p>`,
+<p class="muted">Callers hear a short greeting and three questions. The greeting starts by saying the call is recorded, and that an automated system writes the message down. We text and email you their name, the job and how urgent it is. We never text your callers.</p>`,
       ),
     );
   });
@@ -107,7 +108,17 @@ ${status}
     const b = req.body as Record<string, string | undefined>;
     if (!a || !checkCsrf(ctx, a.id, a.session_version, b.csrf)) return reply.redirect("/login");
     const choice = (CARRIER_CHOICES as readonly string[]).find((c) => c === b.carrier);
-    if (choice && a.plan === "calls") await ctx.db.query(`UPDATE accounts SET carrier = $2, carrier_chosen_at = $3 WHERE id = $1`, [a.id, choice, ctx.clock.now()]);
+    if (choice && a.plan === "calls") {
+      // A move to a carrier with different codes takes forwarding with it, so an earlier passed test no longer counts.
+      const was = carrierGroup(a.carrier);
+      const moved = was !== "unknown" && was !== carrierGroup(choice);
+      await ctx.db.query(`UPDATE accounts SET carrier = $2, carrier_chosen_at = $3, forwarding_verified_at = CASE WHEN $4::boolean THEN NULL ELSE forwarding_verified_at END WHERE id = $1`, [
+        a.id,
+        choice,
+        ctx.clock.now(),
+        moved,
+      ]);
+    }
     return reply.redirect("/calls/setup");
   });
 }

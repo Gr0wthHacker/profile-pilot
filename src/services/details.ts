@@ -195,11 +195,12 @@ export async function completeMobileChange(ctx: AppContext, account: Account, mo
     await recordConsent(tc, a.id, "sms_opt_in", true, mobileChangeText(a), messageId ? `message:${messageId}` : "sms", tc.db, mobile);
     // Forwarding was set on the old phone, by the old phone's carrier.
     await tc.db.query(
-      `UPDATE accounts SET mobile = $2, pending_mobile = NULL, pending_mobile_at = NULL, sms_opted_out_at = NULL, forwarding_verified_at = NULL, carrier = NULL, carrier_chosen_at = NULL WHERE id = $1`,
+      `UPDATE accounts SET mobile = $2, pending_mobile = NULL, pending_mobile_at = NULL, sms_opted_out_at = NULL, forwarding_verified_at = NULL WHERE id = $1`,
       [a.id, mobile],
     );
-    const calls = a.plan === "calls" && a.voice_number ? ` Missed calls need setting up on this phone too: ${tc.config.PUBLIC_BASE_URL}/calls/setup` : "";
-    await sendToOwner(tc, { ...a, mobile, sms_opted_out_at: null }, { kind: "account_changed", body: `Profile Pilot: done. Your review drafts and Monday report come to this number now.${calls} Reply HELP for help, STOP to cancel.` });
+    // Looks up the new carrier and texts the new phone its forwarding code.
+    if (a.plan === "calls") await enqueue(tc, "calls.mobile_changed", { accountId: a.id });
+    await sendToOwner(tc, { ...a, mobile, sms_opted_out_at: null }, { kind: "account_changed", body: `Profile Pilot: done. Your review drafts and Monday report come to this number now. Reply HELP for help, STOP to cancel.` });
     if (!a.sms_opted_out_at) {
       await sendToOwner(tc, a, {
         kind: "account_changed",

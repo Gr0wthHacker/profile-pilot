@@ -85,6 +85,8 @@ const schema = z.object({
   CALL_RECORDING_RETENTION_DAYS: z.coerce.number().int().default(30),
   TELNYX_TTS_VOICE: z.string().optional(), // voice for the spoken prompts, Provider.Model.VoiceId (default AWS.Polly.Joanna-Neural)
   CALLS_QUIET_DAYS: z.coerce.number().int().min(3).default(14), // a working line with no calls for this long gets a "check forwarding" text
+  CALLS_MINUTES_ALERT: z.coerce.number().int().min(1).default(300), // answered minutes in a month on one line that alert us (the price assumes 45)
+  CALLS_MINUTES_MAX: z.coerce.number().int().min(1).default(1500), // past this the line stops taking messages for the month (about $20 of calls); the owner still hears who called
 
   // Behaviour
   APPROVAL_WINDOW_HOURS: z.coerce.number().default(48),

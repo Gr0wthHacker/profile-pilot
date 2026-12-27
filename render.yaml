@@ -30,6 +30,8 @@ envVarGroups:
       - { key: S3_REGION, value: auto } # auto for Cloudflare R2; the bucket's region on AWS
       - { key: WORKER_CONCURRENCY, value: "8" }
       - { key: CALLS_TIER_ENABLED, value: "false" }
+      - { key: CALLS_MINUTES_ALERT, value: "300" } # answered minutes a month on one line before we hear about it
+      - { key: CALLS_MINUTES_MAX, value: "1500" } # past this, callers hear a short notice and the owner is told who called
       - { key: BILLING_GRACE_DAYS, value: "14" } # how long an account is kept after its subscription lapses
       - { key: CONSENT_RETENTION_YEARS, value: "5" }
 

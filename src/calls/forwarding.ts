@@ -68,12 +68,14 @@ export function forwardingSteps(carrierName: string | null, voiceNumber: string)
   const label = carrierLabel(carrierName);
   const tips = [
     "On an iPhone, turn off Live Voicemail first (Settings > Apps > Phone > Live Voicemail), or it answers before forwarding.",
+    'Also on an iPhone, set Screen Unknown Callers to Never (Settings > Apps > Phone). With "Ask Reason for Calling" the phone answers new customers itself, and they never reach your line.',
     "On a Google Pixel, turn off automatic Call Screen for unknown callers, or it can pick up before forwarding.",
   ];
   if (carrierName && LIMITED.test(carrierName)) tips.push(`${label} supports little conditional forwarding. If the test call fails, call their support and ask for "forward when unanswered".`);
 
   if (group === "verizon") {
     tips.push("Verizon forwards after 3 to 4 rings and the ring time can't be changed.");
+    tips.push("Dial it while you're in the US on Verizon's own network. It keeps working when you travel.");
     tips.push("Verizon can't forward calls while your phone is off or has no signal; those still go to Verizon voicemail.");
     return {
       group,

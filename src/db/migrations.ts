@@ -344,7 +344,7 @@ ALTER TABLE accounts ADD COLUMN current_period_ends_at timestamptz;
 `,
   },
   {
-    id: "007_platform",
+    id: "008_platform",
     sql: `
 -- One running job per customer at a time (lane = account id), so several jobs can run at once without
 -- one owner's texts swapping places. Urgent jobs have no lane.
@@ -397,7 +397,7 @@ CREATE TABLE alert_log (
 `,
   },
   {
-    id: "008_accounts",
+    id: "009_accounts",
     sql: `
 -- A subscription that lapsed (failed payments, not a request to leave) keeps the account until offboard_at, so the owner can restart it.
 ALTER TABLE accounts ADD COLUMN billing_ended_at timestamptz;
@@ -419,7 +419,7 @@ ALTER TABLE messages ADD COLUMN to_mobile text;
 `,
   },
   {
-    id: "009_reviews",
+    id: "010_reviews",
     sql: `
 -- Older unanswered reviews: offered once by text, and drafted a few a day after the owner says CATCHUP.
 ALTER TABLE accounts ADD COLUMN catchup_offered_at timestamptz;
@@ -430,6 +430,21 @@ ALTER TABLE review_drafts ADD COLUMN catch_up boolean NOT NULL DEFAULT false;
 ALTER TABLE review_drafts ADD COLUMN bumped_at timestamptz;       -- put back in line so a bad review could go first
 ALTER TABLE review_drafts ADD COLUMN pending_edit_at timestamptz; -- when the owner's own wording arrived
 ALTER TABLE photos ADD COLUMN gallery_only boolean NOT NULL DEFAULT false; -- second and later photos of one text
+`,
+  },
+  {
+    id: "011_calls",
+    sql: `
+-- Set once an event's work is finished. An event seen but never finished (we were restarted half way) is done again when Telnyx retries it.
+ALTER TABLE voice_events ADD COLUMN done_at timestamptz;
+UPDATE voice_events SET done_at = received_at;
+-- An order Telnyx hasn't finished yet: the owner isn't told to forward calls to the number until it has.
+ALTER TABLE voice_numbers ADD COLUMN pending_order_id text;
+ALTER TABLE calls ADD COLUMN carrier_spam boolean NOT NULL DEFAULT false; -- the carrier's call screening marked the caller
+ALTER TABLE calls ADD COLUMN sales_call boolean NOT NULL DEFAULT false;   -- the message was plainly a recorded sales or scam call
+ALTER TABLE calls ADD COLUMN limited text;                               -- why no message was taken: busy | usage
+ALTER TABLE calls ADD COLUMN answers_told int NOT NULL DEFAULT 0;        -- answers whose words the owner has been sent
+ALTER TABLE accounts ADD COLUMN calls_usage_alert text;                  -- last usage alert raised to us, such as 2026-12:max
 `,
   },
 ];

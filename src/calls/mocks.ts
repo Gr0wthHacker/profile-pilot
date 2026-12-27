@@ -1,5 +1,5 @@
 import { WebhookAuthError } from "../adapters/types.js";
-import type { CallState, TranscriptionAdapter, VoiceAdapter, VoiceEvent } from "./types.js";
+import type { CallState, NumberOrderStatus, TranscriptionAdapter, VoiceAdapter, VoiceEvent } from "./types.js";
 
 /** In-memory voice carrier. Tests drive calls by feeding VoiceEvents to handleVoiceEvent. */
 export class MockVoice implements VoiceAdapter {
@@ -11,6 +11,11 @@ export class MockVoice implements VoiceAdapter {
   ordered: string[] = [];
   released: string[] = [];
   carrier: string | null = "Verizon Wireless";
+  /** Set to make new orders come back pending; `orderStatus` is what a later check answers. */
+  orderPending = false;
+  orderStatus: NumberOrderStatus = "pending";
+  /** Fresh links the carrier hands out by recording id (links in events expire). */
+  freshUrls = new Map<string, string>();
   private nextNumber = 5550170;
 
   parseEvent(rawBody: string, headers: Record<string, string | string[] | undefined>): VoiceEvent | null {
@@ -35,6 +40,9 @@ export class MockVoice implements VoiceAdapter {
   async record(id: string, _o: { maxSeconds: number; silenceSeconds: number }, state: CallState, commandId?: string) {
     this.push({ callControlId: id, action: "record", state, commandId });
   }
+  async recordingUrl(recordingId: string) {
+    return this.freshUrls.get(recordingId) ?? null;
+  }
   async deleteRecording(recordingId: string) {
     this.deletedRecordings.push(recordingId);
   }
@@ -51,11 +59,14 @@ export class MockVoice implements VoiceAdapter {
     if (!data) throw new Error(`No mock recording at ${url}`);
     return { data, contentType: "audio/mpeg" };
   }
-  async orderNumber(areaCode: string | null, avoid: string[] = []) {
+  async orderNumber(areaCode: string | null, avoid: string[] = []): Promise<{ phoneNumber: string; pendingOrderId?: string }> {
     let phoneNumber = `+1${areaCode ?? "512"}${this.nextNumber++}`;
     while (avoid.includes(phoneNumber)) phoneNumber = `+1${areaCode ?? "512"}${this.nextNumber++}`;
     this.ordered.push(phoneNumber);
-    return { phoneNumber };
+    return { phoneNumber, pendingOrderId: this.orderPending ? `order-${this.ordered.length}` : undefined };
+  }
+  async numberOrderStatus(_orderId: string) {
+    return this.orderStatus;
   }
   async releaseNumber(phoneNumber: string) {
     this.released.push(phoneNumber);

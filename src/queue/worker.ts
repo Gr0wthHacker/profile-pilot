@@ -1,4 +1,4 @@
-import { checkForwarding, forwardingTestTimeout, processCall, provisionNumber, queueForwardingChecks, releaseNumber, sweepCall } from "../calls/service.js";
+import { checkForwarding, followUpCall, forwardingTestTimeout, onOwnerMobileChanged, processCall, provisionNumber, queueForwardingChecks, releaseNumber, sweepCall } from "../calls/service.js";
 import { randomUUID } from "node:crypto";
 import { SendRejectedError } from "../adapters/types.js";
 import { type AppContext, withLogFields } from "../context.js";
@@ -57,10 +57,12 @@ const handlers: { [T in JobType]: Handler<T> } = {
   "calls.release": (ctx, p) => releaseNumber(ctx, p.accountId),
   "call.process": (ctx, p) => processCall(ctx, p.callId, p.wait),
   "call.sweep": (ctx, p) => sweepCall(ctx, p.callId),
+  "call.followup": (ctx, p) => followUpCall(ctx, p.callId, p.attempt),
   "call.test_timeout": (ctx, p) => forwardingTestTimeout(ctx, p.testId),
   "calls.check": async (ctx, p) => {
     await checkForwarding(ctx, p.accountId);
   },
+  "calls.mobile_changed": (ctx, p) => onOwnerMobileChanged(ctx, { id: p.accountId }),
   "google.enable_notifications": (ctx, p) => enableReviewNotifications(ctx, p.accountId),
   "account.signup_email": (ctx, p) => sendSignupEmail(ctx, p.accountId, p.kind),
   "message.receipt": async (ctx, p, job) => {
