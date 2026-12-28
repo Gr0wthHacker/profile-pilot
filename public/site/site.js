@@ -254,7 +254,7 @@
     const monday = () => {
       today = 14;
       stamp("Monday 8:00 AM");
-      const week = trade.week.replace(/posted \d+ repl(?:y|ies)/, `posted ${posted} ${posted === 1 ? "reply" : "replies"}`);
+      const week = trade.week.replace(/\d+ repl(?:y|ies) and/, `${posted} ${posted === 1 ? "reply" : "replies"} and`);
       receive(week, () => {
         state = "idle";
         choose(trade.call ? [["Miss a call", call], again] : [again]);

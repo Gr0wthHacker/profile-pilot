@@ -11,6 +11,10 @@ import { PRICE, type SiteFacts, T, type Trade, YEARLY } from "./content.js";
 
 const STAR = "M10 1.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8L10 14.9l-5.2 2.7 1-5.8L1.6 7.7l5.8-.8z";
 
+/** Said wherever a page asks people to start while SIGNUP_INVITE_CODE is set, so nobody has to open the form to find out. */
+export const BY_INVITE = "Sign-up is by invitation for now.";
+export const byInvite = (f: SiteFacts): string => (f.inviteOnly && !f.invited ? ` ${BY_INVITE}` : "");
+
 export const stars = (n: number): Html =>
   html`<span class="stars" role="img" aria-label="${n} out of 5 stars">${[1, 2, 3, 4, 5].map((i) => html`<svg viewBox="0 0 20 20" class="${i <= n ? "on" : ""}" aria-hidden="true"><path d="${STAR}"/></svg>`)}</span>`;
 
@@ -49,7 +53,7 @@ const earlier = (o: Trade["older"]): Html =>
 export function listing(t: Trade): Html {
   return html`<section class="listing" id="listing" aria-label="What customers see on the example profile" tabindex="0">
 <p class="listing-tag">On your Google profile</p>
-<h3 id="l-name">${t.business}</h3>
+<h2 id="l-name">${t.business}</h2>
 <p class="rate"><strong id="l-rating">${t.week.rating}</strong> ${stars(5)} <span id="l-total">${t.week.total} reviews</span></p>
 <div id="l-items"><article class="rev"><p class="who">${t.first.full} ${stars(t.first.stars)}</p><p>${t.first.text}</p><div class="reply"><p class="who">Reply from the owner</p><p>${t.first.draft}</p></div></article>${earlier(t.older)}</div>
 </section>`;
@@ -154,7 +158,7 @@ export function signupForm(f: SiteFacts, token: string, error?: string, values: 
 <input type="hidden" name="form_token" value="${token}">
 <input type="hidden" name="timezone" id="tz">
 ${error ? html`<p class="error" role="alert" id="form-error" tabindex="-1"${bad ? "" : html` autofocus`}>${error}</p>` : ""}
-${f.invited ? html`<input type="hidden" name="invite" value="${f.invited.token}">` : f.inviteOnly ? html`<div class="field"><label for="invite">Invite code</label><input id="invite" name="invite" type="text" autocomplete="off" autocapitalize="characters" maxlength="60" required${flag("invite", "invite-h")} value="${values.invite ?? ""}"><small id="invite-h">Sign-up is by invitation for now. To ask for a code, write to <a href="mailto:${f.supportEmail}">${f.supportEmail}</a>.</small></div>` : ""}
+${f.invited ? html`<input type="hidden" name="invite" value="${f.invited.token}">` : f.inviteOnly ? html`<div class="field"><label for="invite">Invite code</label><input id="invite" name="invite" type="text" autocomplete="off" autocapitalize="characters" maxlength="60" required${flag("invite", "invite-h")} value="${values.invite ?? ""}"><small id="invite-h">${BY_INVITE} To ask for a code, write to <a href="mailto:${f.supportEmail}">${f.supportEmail}</a>.</small></div>` : ""}
 <div class="field"><label for="owner_name">Your name</label><input id="owner_name" name="owner_name" type="text" autocomplete="name" maxlength="80" required${flag("owner_name")} value="${values.owner_name ?? ""}"></div>
 ${f.invited ? html`<div class="field"><label for="business_name">Business name</label><input id="business_name" name="business_name" type="text" autocomplete="organization" maxlength="80"${flag("business_name")} value="${values.business_name ?? ""}"></div>` : ""}
 <div class="field"><label for="mobile">Mobile number</label><input id="mobile" name="mobile" type="tel" inputmode="tel" autocomplete="tel" maxlength="40" required${flag("mobile", "mobile-h")} value="${values.mobile ?? ""}"><small id="mobile-h">US mobile numbers only. This is the phone we text.</small></div>
