@@ -251,7 +251,8 @@ async function runClaimed(ctx: AppContext, job: Job, opts: { heartbeatMs?: numbe
   try {
     // A job taken over from dead workers more times than it is allowed to run is not run again.
     if (job.attempts > job.max_attempts) throw new PermanentJobError("gave up after repeated worker crashes");
-    if (!handler) throw new PermanentJobError(`No handler for job type ${job.type}`);
+    // During a deploy the new web service can queue a kind of job that this, older worker has never heard of. Leave it for the new one.
+    if (!handler) throw new RetryAfterError(`No handler for job type ${job.type}`, 60_000);
     await withinTime(handler(ctx, job.payload, job), opts.maxRunMs ?? LONG_RUNS[job.type] ?? MAX_RUN_MS);
     if (!(await complete(ctx, job))) ctx.log.warn("job finished after another worker took it over");
   } catch (e) {

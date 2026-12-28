@@ -12,7 +12,12 @@ export function telnyxKeys(setting: string): KeyObject[] {
     .split(",")
     .map((k) => k.trim())
     .filter(Boolean)
-    .map((k) => createPublicKey({ key: Buffer.concat([SPKI, Buffer.from(k, "base64")]), format: "der", type: "spki" }));
+    .map((k) => {
+      const raw = Buffer.from(k, "base64");
+      // Said in words: this stops the app from starting, and OpenSSL's own message names no setting.
+      if (raw.length !== 32) throw new Error("TELNYX_PUBLIC_KEY must be the public key from Telnyx's portal (Keys & Credentials), 32 bytes, base64");
+      return createPublicKey({ key: Buffer.concat([SPKI, raw]), format: "der", type: "spki" });
+    });
 }
 
 export function signedByTelnyx(keys: KeyObject[], timestamp: string, rawBody: string, signature: string): boolean {

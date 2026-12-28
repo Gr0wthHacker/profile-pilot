@@ -43,6 +43,9 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
     trustProxy: (_addr: string, hop: number) => hop < ctx.config.TRUST_PROXY_HOPS,
     bodyLimit: 1024 * 1024,
     requestTimeout: 30_000,
+    // Longer than the host keeps its own connections to us open. If we close first, a request already on its way gets a 502,
+    // and Render's guide to 502s names this setting. A Telnyx webhook lost that way is an owner's text lost.
+    keepAliveTimeout: 120_000,
     routerOptions: { ignoreTrailingSlash: true },
     // Render names each request; use its name so our log lines can be matched with theirs.
     genReqId: (req) => {
