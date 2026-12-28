@@ -82,7 +82,7 @@ Server-rendered from `src/web/site`, with no build step and nothing loaded from 
 - **Deploys and rollbacks.** Migrations run before the new version takes over, so the old one runs on the new schema for about a minute. A rollback works unless a migration it doesn't know was marked `breaking: true` (see `src/db/migrations.ts`).
 - **Delivery receipts.** Telnyx tells us what the carrier did with each text. A failed one shows as not delivered; an owner whose phone keeps failing gets one email a week saying why; we are alerted when at least 5 texts to 3 owners and a fifth of the last hour's fail, or at once when our number, campaign or balance is refused.
 - **Bounced emails.** With `POSTMARK_WEBHOOK_SECRET` set, a hard bounce or a complaint stops our emails to that address, and a bounce tells the owner by text.
-- Alerts that repeat are sent once and then counted. They go to `ALERT_WEBHOOK_URL` (any Slack-style incoming webhook) when a job that matters gives up (offboarding, posting a reply or photo, delivering a text, the daily purge), an account hits the daily text cap (40), a duplicate Stripe subscription is cancelled, the worker goes quiet, or a page or webhook fails. With no URL they are logged.
+- Alerts that repeat are sent once and then counted. They go to `ALERT_WEBHOOK_URL` (any Slack-style incoming webhook) when a job that matters gives up (offboarding, posting a reply or photo, delivering a text, the daily purge), an account hits the daily text cap (40), a duplicate Stripe subscription is cancelled, the worker goes quiet, or a page or webhook fails. With no URL, or when it doesn't take one, they go by email to `OPERATOR_EMAILS`; only without either are they just logged. Each one ends with the console page to open.
 - **Error tracking (optional).** With `SENTRY_DSN` set, unexpected errors also go to Sentry (`src/lib/error-report.ts`, no SDK): a page or webhook that breaks, a bug in a job at its first failure, any other job once it gives up, a crash. A report holds the kind of error, our own file and line, the route or job, the release and a message with everything quoted, every number, address and key taken out. No account, request body or visitor. The same error goes at most once a minute, 30 reports a minute in all, and Sentry being slow or down never holds anything up.
 - **Copies of the database outside the host.** See "Copies of the database" below. What to do after a break-in or a leak is in [INCIDENT.md](INCIDENT.md).
 - A Google access token refused before its time (the owner changed their password, say) is replaced at once and the call made again, once (`src/services/google-retry.ts`). If the owner took our access away, they are told then, not an hour later.
@@ -137,7 +137,7 @@ Telnyx handles STOP itself and that can't be turned off: it blocks the owner's n
 One person can run this in about ten minutes a day. Set `OPERATOR_EMAILS` to your Google address (comma separated for more than one) on both the web service and the worker. Use a Gmail or Google Workspace address with two-step sign-in on: it opens every customer's page.
 
 1. **Read the morning email.** It comes at 8 AM Eastern, only when something needs a person, and every Monday with the week's numbers. No email means nothing to do. Each line links to the page that deals with it.
-2. **Open `/ops`.** "Needs you" at the top is the same list, live. Below it: money, customers by where they stand (including who is stuck at which setup step), trials ending this week, texts and jobs, how fast drafts and replies go out, and what each customer costs.
+2. **Open `/ops`.** "Needs you" at the top is the same list, live. It includes what owners texted that the app had no answer for. Below it: money, customers by where they stand (including who is stuck at which setup step), trials ending this week, texts and jobs, how fast drafts and replies go out, and what each customer costs.
 3. **Deal with what's there.** Find a customer by name, business, mobile or email. Their page says what is blocking them in plain words, shows everything that happened, and offers only the actions that make sense right now:
 
 | Action | When |
@@ -148,6 +148,7 @@ One person can run this in about ten minutes a day. Set `OPERATOR_EMAILS` to you
 | Let them keep the free trial | Setup is waiting because the business had a trial on an earlier account, and you know why that's fine |
 | Extend the trial | They need more time. Changes it in Stripe, up to 30 days at a go |
 | Put on hold, take off hold | Stop all drafting and posting while you sort something out. Stripe keeps charging |
+| Write a note | You dealt with something they asked, or want to remember something. Takes what they asked off "Needs you" |
 | Close the account | They asked, or you decided to. Can't be undone |
 | Retry a failed job | From the failed jobs page, once the cause is fixed. It says when a retry would do nothing |
 

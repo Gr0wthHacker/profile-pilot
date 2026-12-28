@@ -103,7 +103,15 @@ export async function saveAnnouncement(ctx: AppContext, operator: string, c: Cle
   // Any change to the words needs a new test before it can go.
   const r = id
     ? await ctx.db.query<{ id: string }>(`UPDATE announcements SET subject = $2, body = $3, audience = $4, effective_on = $5, tested_at = NULL WHERE id = $1 AND sent_at IS NULL RETURNING id`, [id, ...values])
-    : await ctx.db.query<{ id: string }>(`INSERT INTO announcements (created_at, created_by, subject, body, audience, effective_on) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`, [ctx.clock.now(), operator, ...values]);
+    : await ctx.db.tx(async (t) => {
+        // The button pressed twice makes one notice, or half of the pair would sit in the list looking unsent.
+        await t.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`ops_notice:${operator}`]);
+        const same = await t.query<{ id: string }>(
+          `SELECT id FROM announcements WHERE created_by = $1 AND created_at > $2 AND sent_at IS NULL AND subject = $3 AND body = $4 AND audience = $5 AND effective_on = $6::date LIMIT 1`,
+          [operator, new Date(ctx.clock.now().getTime() - 60_000), ...values],
+        );
+        return same.rows[0] ? same : t.query<{ id: string }>(`INSERT INTO announcements (created_at, created_by, subject, body, audience, effective_on) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`, [ctx.clock.now(), operator, ...values]);
+      });
   return r.rows[0]?.id ?? null;
 }
 

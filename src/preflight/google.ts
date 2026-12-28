@@ -38,11 +38,13 @@ export async function checkGoogle(i: CheckInput, a: Area): Promise<void> {
 
 function pubsub(i: CheckInput, a: Area): void {
   const c = i.config;
-  const topic = c.GOOGLE_PUBSUB_TOPIC;
-  const account = c.GOOGLE_PUBSUB_SERVICE_ACCOUNT;
-  const audience = c.GOOGLE_PUBSUB_AUDIENCE;
+  // The made-up ones in .env.example count as blank.
+  const real = (v: string | undefined) => (v && !/\byour-(?:project|topic|host)\b/.test(v) ? v : undefined);
+  const topic = real(c.GOOGLE_PUBSUB_TOPIC);
+  const account = real(c.GOOGLE_PUBSUB_SERVICE_ACCOUNT);
+  const audience = real(c.GOOGLE_PUBSUB_AUDIENCE);
   const missing = [!topic && "GOOGLE_PUBSUB_TOPIC", !audience && "GOOGLE_PUBSUB_AUDIENCE", !account && "GOOGLE_PUBSUB_SERVICE_ACCOUNT"].filter(Boolean);
-  if (missing.length) return a.todo("Review notifications", `Not set up yet (${missing.join(", ")} blank). The app won't start without them.`, "In Google Cloud: Pub/Sub. Create a topic and a push subscription with authentication (README, Google Cloud project).");
+  if (missing.length) return a.todo("Review notifications", `Not set up yet (${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} blank or still the example). The app won't start without them.`, "In Google Cloud: Pub/Sub. Create a topic and a push subscription with authentication (README, Google Cloud project).");
   let wrong = false;
   const fix = (text: string, act: string) => {
     wrong = true;

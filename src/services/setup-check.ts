@@ -3,6 +3,7 @@ import { randomToken } from "../lib/crypto.js";
 import { fingerprints } from "../preflight/agree.js";
 import { type Lookups, liveDns } from "../preflight/dns.js";
 import { type Finding, type FromWeb, runChecks, type Stage, summary } from "../preflight/index.js";
+import { strangers } from "../preflight/settings.js";
 import { type Buckets, liveBuckets } from "../preflight/storage.js";
 import { enqueue } from "../queue/queue.js";
 import { audit } from "./operator.js";
@@ -49,6 +50,7 @@ export async function runSetupCheck(ctx: AppContext, id: string): Promise<void> 
   const findings = await runChecks({
     config: ctx.config,
     unreadable: [], // the app doesn't start with one
+    strangers: strangers(process.env),
     stage: row.options.stage,
     askAi: row.options.askAi,
     now: ctx.clock.now(),

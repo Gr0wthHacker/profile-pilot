@@ -179,6 +179,7 @@ export const ALERT_ON_FAILURE: ReadonlySet<JobType> = new Set<JobType>([
   "account.signup_email",
   "message.email_copy",
   "backup.run",
+  "ops.digest", // no email means "all clear" to its reader, so a lost one must not look like that
   "backup.tidy", // copies kept too long hold people who left
 ]);
 /** Each of these is one customer's own emergency, so every one is reported, not one per quarter hour. */
@@ -219,7 +220,7 @@ async function runClaimed(ctx: AppContext, job: Job, opts: { heartbeatMs?: numbe
     ctx.log[outcome === "retry" ? "warn" : "error"]("job failed", { attempt: job.attempts, outcome, error, ...(wait ? { waitMs: wait } : {}) });
     // A service that is down sorts itself out on a retry: report it once we give up. A bug won't, so report it the first time.
     if (!disconnected && !refused && (outcome === "failed" || (outcome === "retry" && looksLikeABug(e)))) ctx.errors.capture(e, { where: job.type, tags: { jobId: job.id, attempt: String(job.attempts) } });
-    if (outcome === "failed") await onFinalFailure(ctx, job, error, ALERT_ON_FAILURE.has(job.type) && !disconnected && !refused);
+    if (outcome === "failed") await onFinalFailure(ctx, job, error, ALERT_ON_FAILURE.has(job.type) && !disconnected && (!refused || job.type === "ops.digest")); // our own inbox refused is ours to fix
   } finally {
     if (beat) clearInterval(beat);
   }

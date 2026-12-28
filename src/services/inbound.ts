@@ -18,6 +18,7 @@ import { enqueue } from "../queue/queue.js";
 import { handleOwnerDecision, hasAwaitingDraft, yesAfterExpiry } from "./reviews.js";
 import { explainHours, handleHoursText } from "./hours.js";
 import { handleLinkText } from "./review-link.js";
+import { noteQuestion } from "./unanswered.js";
 
 /**
  * Routes a text that arrived on the shared line. The sender is matched to an account
@@ -175,6 +176,7 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
         await sendToOwner(ctx, account, { kind: "info", body: "Profile Pilot: reply YES to finish setting up your texting line, or STOP to cancel." });
       }
     }
+    await noteQuestion(ctx, messageId, text);
     return "awaiting_opt_in";
   }
 
@@ -203,6 +205,7 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
   }
 
   if (!isServiceable(account)) {
+    await noteQuestion(ctx, messageId, text);
     // A photo we can't post isn't kept, so whoever sends one is told each time (within reason), not only on the day's first text.
     const photo = sms.media.length > 0;
     if ((await mayAutoReply(ctx, account)) || (photo && !(await hitRateLimit(ctx, `photo_on_hold:${account.id}`, 3, DAY)))) {
@@ -265,6 +268,7 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
 
   if (mentionsHours(text)) return explainHours(ctx, account, "I haven't changed anything.");
 
+  await noteQuestion(ctx, messageId, text);
   if (await mayAutoReply(ctx, account)) {
     await sendToOwner(ctx, account, {
       kind: "info",

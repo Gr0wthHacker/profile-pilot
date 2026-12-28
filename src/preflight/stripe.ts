@@ -1,6 +1,6 @@
 import { PLAN_PRICE, PLAN_YEARLY_PRICE } from "../services/billing.js";
 import { type Answer, ask, at, rows, sameAddress, str } from "./ask.js";
-import { base, hasSite } from "./names.js";
+import { alsoBlank, base, hasSite } from "./names.js";
 import type { Area, CheckInput } from "./types.js";
 import { redact } from "../lib/redact.js";
 
@@ -35,7 +35,8 @@ type Get = (path: string) => Promise<Answer>;
 export async function checkStripe(i: CheckInput, a: Area): Promise<void> {
   const c = i.config;
   const key = c.STRIPE_SECRET_KEY;
-  if (!key) return a.todo("Key", "No Stripe key yet (STRIPE_SECRET_KEY).", "In Stripe: Developers > API keys. Use a test key until you open for business.");
+  for (const [setting, name] of PRICES) if (i.config[setting] && (c.CALLS_TIER_ENABLED || !setting.includes("CALLS")) && !i.config[setting].startsWith("price_")) notAPrice(a, setting, name, i.config[setting]); // needs no key
+  if (!key) return a.todo("Key", `No Stripe key yet (STRIPE_SECRET_KEY).${alsoBlank(c, "STRIPE_WEBHOOK_SECRET", "STRIPE_PRICE_PILOT_MONTHLY", "STRIPE_PRICE_PILOT_ANNUAL", ...(c.CALLS_TIER_ENABLED ? (["STRIPE_PRICE_CALLS_MONTHLY"] as const) : []))}`, "In Stripe: Developers > API keys. Use a test key until you open for business. The rest is checked with it.");
   if (!/^(sk|rk)_(test|live)_/.test(key)) {
     return a.fix("Key", `STRIPE_SECRET_KEY doesn't look like a Stripe secret key${key.startsWith("pk_") ? ": it is the publishable one" : ""}.`, "In Stripe: Developers > API keys. Copy the one that starts with sk_ or rk_.");
   }
@@ -68,6 +69,16 @@ export async function checkStripe(i: CheckInput, a: Area): Promise<void> {
 
 type PriceName = "STRIPE_PRICE_PILOT_MONTHLY" | "STRIPE_PRICE_PILOT_ANNUAL" | "STRIPE_PRICE_CALLS_MONTHLY" | "STRIPE_PRICE_CALLS_ANNUAL";
 
+const PRICES: Array<[PriceName, string]> = [
+  ["STRIPE_PRICE_PILOT_MONTHLY", "Pilot monthly price"],
+  ["STRIPE_PRICE_PILOT_ANNUAL", "Pilot yearly price"],
+  ["STRIPE_PRICE_CALLS_MONTHLY", "Pilot + Calls monthly price"],
+  ["STRIPE_PRICE_CALLS_ANNUAL", "Pilot + Calls yearly price"],
+];
+function notAPrice(a: Area, setting: PriceName, name: string, id: string): void {
+  a.fix(name, `${setting} is "${id.slice(0, 5)}...", which isn't a price id.`, `In Stripe: Product catalog, open the product, open the price's menu and copy the price id. It starts with price_ (prod_ is the product, not the price).`);
+}
+
 /** "stop" when the key itself is refused or Stripe is down: nothing after it can be checked. */
 async function price(i: CheckInput, a: Area, get: Get, live: boolean, setting: PriceName, name: string, dollars: number, interval: "month" | "year"): Promise<"stop" | void> {
   const id = i.config[setting];
@@ -81,7 +92,7 @@ async function price(i: CheckInput, a: Area, get: Get, live: boolean, setting: P
     if (interval === "year") return a.look(name, `${setting} is blank, so the site offers this plan by the month only.`, `Fine if you mean it. Otherwise make a $${dollars} yearly price in Stripe and put its id there.`);
     return a.todo(name, `No price id yet (${setting}).`, `In Stripe: Product catalog, add a $${dollars} price every ${interval}, and copy its id (it starts with price_).`);
   }
-  if (!id.startsWith("price_")) return a.fix(name, `${setting} is "${id.slice(0, 5)}...", which isn't a price id.`, `In Stripe: Product catalog, open the product, open the price's menu and copy the price id. It starts with price_ (prod_ is the product, not the price).`);
+  if (!id.startsWith("price_")) return; // said by notAPrice
   const r = await get(`/v1/prices/${encodeURIComponent(id)}?expand[]=product`);
   if (keyProblem(a, r)) return "stop";
   if (!r.got) return;

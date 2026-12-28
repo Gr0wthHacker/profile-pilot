@@ -37,6 +37,8 @@ export type CheckInput = {
   config: Config;
   /** Settings whose value can't be read at all, with why. */
   unreadable: Array<{ name: string; why: string }>;
+  /** Names that look like a setting of ours and aren't (settings.ts). */
+  strangers?: Array<{ name: string; meant?: string }>;
   stage: Stage;
   /** Ask the AI model for one word. The only check that costs anything (a fraction of a cent). */
   askAi: boolean;

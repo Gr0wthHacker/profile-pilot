@@ -1,4 +1,5 @@
-import type { Plan } from "../adapters/types.js";
+import { textFailureReason } from "../adapters/telnyx.js";
+import type { Plan, TextFailure } from "../adapters/types.js";
 import type { AppContext } from "../context.js";
 import { normalizeUsPhone } from "../lib/phone.js";
 import { clip } from "../lib/text.js";
@@ -12,6 +13,7 @@ import { onboardingStep, sendOptInPrompt } from "./onboarding.js";
 import { emailIsDead } from "./delivery.js";
 import { type AnnouncementInput, checkInput, notSentYet, queueTest, saveAnnouncement, sendToCustomers, unreachedNotices } from "./announcements.js";
 import { recentFeedback } from "./feedback.js";
+import { OWNER_QUESTION } from "./unanswered.js";
 import { hitRateLimit } from "./ratelimit.js";
 import { repeatTrial } from "./repeat-trial.js";
 import { CANCEL_LEAD_MS, cancelsUnfinished } from "./unfinished.js";
@@ -97,6 +99,25 @@ export function scrubError(text: string | null | undefined): string {
     .slice(0, 400);
 }
 
+const TEXT_TROUBLE: Record<TextFailure, string> = {
+  blocked: "they once sent STOP to our line, so the carrier blocks it. They have to text START to it",
+  bad_number: "that number can't get texts. Ask them for their mobile number",
+  content: "the carrier refused the wording of this one text",
+  sender: "our number, campaign or balance at Telnyx was refused. Look there today",
+  carrier: "the phone was off or the carrier dropped it. If it keeps happening, call them",
+};
+
+/** Why a text didn't arrive, for someone who doesn't know Telnyx's codes. The code stays, for their support. */
+export function whyNotDelivered(error: string | null | undefined): string {
+  const e = scrubError(error);
+  if (!e) return "no reason given";
+  if (/^blocked by the carrier/.test(e)) return TEXT_TROUBLE.blocked;
+  if (/^daily text cap/.test(e)) return "they had reached the most texts we send in a day (see the runbook)";
+  const code = /\b4\d{4}\b/.exec(e)?.[0];
+  if (code) return `${TEXT_TROUBLE[textFailureReason(code)]} (Telnyx ${code})`;
+  return /^not delivered/.test(e) ? TEXT_TROUBLE.carrier : e;
+}
+
 // ---------- Audit ----------
 
 export type AuditRow = { id: string; at: Date; operator: string; action: string; account_id: string | null; reason: string | null; detail: string | null; result: string };
@@ -109,14 +130,17 @@ export async function audit(ctx: AppContext, row: { operator: string; action: st
   return r.rows[0]!.id;
 }
 
-export async function recentAudit(ctx: AppContext, limit = 200): Promise<Array<AuditRow & { business: string | null }>> {
+/** Newest first, from before a moment when there is one. */
+export async function recentAudit(ctx: AppContext, limit = 200, before?: Date): Promise<Array<AuditRow & { business: string | null }>> {
   const r = await ctx.db.query<AuditRow & { business: string | null }>(
     `SELECT o.*, COALESCE(a.google_location_title, a.business_name, a.owner_name) AS business
-     FROM (SELECT * FROM operator_audit ORDER BY at DESC LIMIT $1) o LEFT JOIN accounts a ON a.id = o.account_id ORDER BY o.at DESC`,
-    [limit],
+     FROM (SELECT * FROM operator_audit WHERE $2::timestamptz IS NULL OR at < $2 ORDER BY at DESC LIMIT $1) o LEFT JOIN accounts a ON a.id = o.account_id ORDER BY o.at DESC`,
+    [limit, before ?? null],
   );
   return r.rows;
 }
+
+const SAME_PRESS_MS = 60_000;
 
 /** An action's outcome, in words the console shows. */
 export type Outcome = { ok: boolean; message: string };
@@ -126,7 +150,18 @@ export type Outcome = { ok: boolean; message: string };
  * leaves a "started" record rather than none.
  */
 async function audited(ctx: AppContext, row: { operator: string; action: string; accountId: string | null; reason: string; detail?: string }, run: () => Promise<Outcome>): Promise<Outcome> {
-  const id = await audit(ctx, { ...row, result: "started" });
+  const id = await ctx.db.tx(async (t) => {
+    const tc = { ...ctx, db: t };
+    if (row.accountId) {
+      // A button pressed twice. Two sign-in emails, say, would leave the owner with a first link that no longer works.
+      await t.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`ops_action:${row.accountId}`]);
+      const last = (await t.query<AuditRow>(`SELECT * FROM operator_audit WHERE account_id = $1 AND action <> 'viewed' ORDER BY at DESC, id DESC LIMIT 1`, [row.accountId])).rows[0];
+      const same = last && last.action === row.action && last.operator === row.operator && last.reason === row.reason && last.detail === (row.detail ?? null) && !last.result.startsWith("failed");
+      if (same && ctx.clock.now().getTime() - last.at.getTime() < SAME_PRESS_MS) return null;
+    }
+    return audit(tc, { ...row, result: "started" });
+  });
+  if (!id) return { ok: true, message: "That was already done a moment ago. The second press changed nothing." };
   let outcome: Outcome;
   try {
     outcome = await run();
@@ -364,7 +399,7 @@ export async function spend(ctx: AppContext, from: Date, to: Date): Promise<Spen
 // ---------- What needs a person ----------
 
 export type NeedsYou = {
-  kind: "refund" | "notice" | "setup" | "job" | "post" | "dispute" | "payment" | "text" | "email" | "closing" | "google" | "backup" | "feedback";
+  kind: "refund" | "question" | "notice" | "setup" | "job" | "post" | "dispute" | "payment" | "text" | "email" | "closing" | "google" | "backup" | "feedback";
   text: string;
   accountId?: string;
   /** A console page about it, for something that isn't one customer's. */
@@ -375,6 +410,14 @@ export type NeedsYou = {
 
 /** Failed jobs that show up elsewhere: undelivered texts are counted as texts, a lost Google connection as that. */
 const JOB_NOISE = `type NOT IN ('message.deliver', 'message.email_copy', 'scheduler.tick') AND COALESCE(last_error, '') <> 'Google is not connected for this account'`;
+
+/** Not followed by a note from an operator: writing one on the customer's page takes what they asked off the list. */
+const NOT_SEEN_TO = (account: string, at: string) => `NOT EXISTS (SELECT 1 FROM operator_audit o WHERE o.account_id = ${account} AND o.action = 'note' AND o.detail IS NULL AND o.at > ${at})`;
+
+async function notedSince(ctx: AppContext, from: Date): Promise<Map<string, Date>> {
+  const r = await ctx.db.query<{ account_id: string; at: Date }>(`SELECT account_id, max(at) AS at FROM operator_audit WHERE action = 'note' AND detail IS NULL AND at >= $1 AND account_id IS NOT NULL GROUP BY 1`, [from]);
+  return new Map(r.rows.map((x) => [x.account_id, x.at]));
+}
 
 /**
  * Everything waiting on a person, most urgent first. Used by the top of the console and the morning email.
@@ -394,7 +437,7 @@ export async function needsYou(ctx: AppContext): Promise<NeedsYou[]> {
     const days = businessDaysBetween(c.deletion_requested_at, now);
     // One business day before the app's own alert, so it is never a surprise.
     if (days >= REMOVAL_ALERT_BUSINESS_DAYS - 1) {
-      out.push({ kind: "closing", accountId: c.id, daily: true, text: `${c.name}: closing isn't finished after ${days} business days. Google allows ${REMOVAL_DEADLINE_BUSINESS_DAYS}.` });
+      out.push({ kind: "closing", accountId: c.id, daily: true, text: `${c.name}: closing isn't finished after ${days} business days. Google allows ${REMOVAL_DEADLINE_BUSINESS_DAYS}. Look for "Closing an account" under Failed jobs, fix the cause and retry it.` });
     }
   }
 
@@ -408,28 +451,28 @@ export async function needsYou(ctx: AppContext): Promise<NeedsYou[]> {
   }
 
   const copy = await backupHealth(ctx);
-  if (copy.stale) out.push({ kind: "backup", daily: true, text: `No good copy of the database outside the host for ${copy.days} days. The runbook says what to check.` });
+  if (copy.stale) out.push({ kind: "backup", link: "/ops/jobs", daily: true, text: `No good copy of the database outside the host for ${copy.days} days. Look for "Copying the database to other storage" under Failed jobs. The runbook has the rest.` });
 
   const jobs = await ctx.db.query<{ type: string; n: number; recent: number }>(
     `SELECT type, count(*)::int AS n, count(*) FILTER (WHERE finished_at >= $2)::int AS recent FROM jobs WHERE status = 'failed' AND finished_at >= $1 AND ${JOB_NOISE} GROUP BY 1 ORDER BY 2 DESC, 1`,
     [ago(7), ago(1)],
   );
   // One failed run of something that comes round again tomorrow isn't worth an email. Several at once is.
-  for (const j of jobs.rows) out.push({ kind: "job", daily: num(j.recent) >= (COMES_ROUND.has(j.type) ? 3 : 1), text: `${jobLabel(j.type)}: failed ${times(num(j.n))} in 7 days${num(j.recent) ? `, ${num(j.recent)} since yesterday` : ""}.` });
+  for (const j of jobs.rows) out.push({ kind: "job", daily: num(j.recent) >= (COMES_ROUND.has(j.type) ? 3 : 1), text: `${jobLabel(j.type)}: failed ${times(num(j.n))} in 7 days${num(j.recent) ? `, ${num(j.recent)} since yesterday` : ""}. Open it to see why and whether to retry.` });
 
   const texts = await ctx.db.query<{ id: string; name: string; n: number; error: string | null }>(
     `SELECT a.id, ${NAME_SQL} AS name, count(*)::int AS n, max(m.error) AS error FROM messages m JOIN accounts a ON a.id = m.account_id
      WHERE m.direction = 'out' AND m.created_at >= $1 AND ${UNDELIVERED} AND a.status <> 'deleted' GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20`,
     [ago(1)],
   );
-  for (const t of texts.rows) out.push({ kind: "text", accountId: t.id, daily: true, text: `${t.name}: ${num(t.n)} ${num(t.n) === 1 ? "text" : "texts"} not delivered since yesterday (${scrubError(t.error).slice(0, 120) || "no reason given"}).` });
+  for (const t of texts.rows) out.push({ kind: "text", accountId: t.id, daily: true, text: `${t.name}: ${num(t.n)} ${num(t.n) === 1 ? "text" : "texts"} not delivered since yesterday: ${whyNotDelivered(t.error).slice(0, 160)}.` });
 
   // The app has told them by text (unless they marked us as spam). It matters because sign-in links and billing notices go there.
   const emails = await ctx.db.query<{ id: string; name: string; email_failed_at: Date; email_failed_reason: string | null }>(
     `SELECT a.id, ${NAME_SQL} AS name, a.email_failed_at, a.email_failed_reason FROM accounts a
      WHERE a.status IN ('pending', 'active') AND a.email_failed_at IS NOT NULL AND a.email_failed_address = lower(a.email) ORDER BY a.email_failed_at DESC LIMIT 20`,
   );
-  for (const e of emails.rows) out.push({ kind: "email", accountId: e.id, daily: e.email_failed_at >= ago(1), text: `${e.name}: ${e.email_failed_reason === "complaint" ? "marked our email as spam" : "emails to them come back"} since ${shortDate(localParts(e.email_failed_at, OPERATOR_TZ))}, so sign-in links and billing notices don't reach them.` });
+  for (const e of emails.rows) out.push({ kind: "email", accountId: e.id, daily: e.email_failed_at >= ago(1), text: `${e.name}: ${e.email_failed_reason === "complaint" ? "marked our email as spam" : "emails to them come back"} since ${shortDate(localParts(e.email_failed_at, OPERATOR_TZ))}, so sign-in links and billing notices don't reach them. ${e.email_failed_reason === "complaint" ? "Call them" : "Call or text them for a new address: they can change it on their account page"}.` });
 
   // A reply or photo Google refused to the end finishes its job normally (the owner is told), so it never shows as a failed job.
   const posts = (
@@ -441,32 +484,38 @@ export async function needsYou(ctx: AppContext): Promise<NeedsYou[]> {
     )
   ).rows[0]!;
   const notPosted = [num(posts.replies) ? `${num(posts.replies)} review ${num(posts.replies) === 1 ? "reply" : "replies"}` : "", num(posts.photos) ? `${num(posts.photos)} ${num(posts.photos) === 1 ? "photo" : "photos"}` : "", num(posts.hours) ? `${num(posts.hours)} hours ${num(posts.hours) === 1 ? "change" : "changes"}` : ""].filter(Boolean);
-  if (notPosted.length) out.push({ kind: "post", daily: true, text: `${notPosted.join(notPosted.length > 2 ? ", " : " and ")} couldn't be posted to Google since yesterday. The owners were told. More than a few means something is wrong with Google or our access to it.` });
+  if (notPosted.length) out.push({ kind: "post", link: "/ops/setup", daily: true, text: `${notPosted.join(notPosted.length > 2 ? ", " : " and ")} couldn't be posted to Google since yesterday. The owners were told. More than a few means something is wrong with Google or our access to it: run the setup check.` });
 
   const unpaid = await ctx.db.query<{ id: string; name: string; billing_event_at: Date | null }>(
     `SELECT a.id, ${NAME_SQL} AS name, a.billing_event_at FROM accounts a WHERE a.status IN ('pending', 'active') AND a.offboard_at IS NULL AND a.billing_status IN ('past_due', 'unpaid') ORDER BY a.billing_event_at NULLS LAST`,
   );
-  for (const p of unpaid.rows) out.push({ kind: "payment", accountId: p.id, daily: Boolean(p.billing_event_at && p.billing_event_at >= ago(1)), text: `${p.name}: card payment failed. Stripe keeps retrying the card.` });
+  for (const p of unpaid.rows) out.push({ kind: "payment", accountId: p.id, daily: Boolean(p.billing_event_at && p.billing_event_at >= ago(1)), text: `${p.name}: card payment failed. They have been told and Stripe keeps retrying the card. Nothing to do unless you want to call them.` });
 
   const lapsed = await ctx.db.query<{ id: string; name: string; billing_ended_at: Date; offboard_at: Date | null }>(
     `SELECT a.id, ${NAME_SQL} AS name, a.billing_ended_at, a.offboard_at FROM accounts a WHERE a.status IN ('pending', 'active') AND a.billing_ended_at IS NOT NULL AND a.sms_opted_out_at IS NULL ORDER BY a.offboard_at NULLS LAST`,
   );
   for (const l of lapsed.rows) {
     const last = l.offboard_at !== null && l.offboard_at.getTime() - now.getTime() < 2 * DAY;
-    out.push({ kind: "payment", accountId: l.id, daily: l.billing_ended_at >= ago(1) || last, text: `${l.name}: subscription ended ${shortDate(localParts(l.billing_ended_at, OPERATOR_TZ))}.${l.offboard_at ? ` The account closes ${shortDate(localParts(l.offboard_at, OPERATOR_TZ))} unless they restart it.` : ""} They have been told.` });
+    out.push({ kind: "payment", accountId: l.id, daily: l.billing_ended_at >= ago(1) || last, text: `${l.name}: subscription ended ${shortDate(localParts(l.billing_ended_at, OPERATOR_TZ))}.${l.offboard_at ? ` The account closes ${shortDate(localParts(l.offboard_at, OPERATOR_TZ))} unless they restart it.` : ""} They have been told. A call may bring them back.` });
   }
 
   // Money someone is waiting for. The app only notices it: refunds are made in Stripe.
   const owed = await ctx.db.query<{ id: string; name: string; setup_cancelled_at: Date; setup_charged_cents: number }>(
-    `SELECT a.id, ${NAME_SQL} AS name, a.setup_cancelled_at, a.setup_charged_cents FROM accounts a WHERE a.setup_charged_cents IS NOT NULL AND a.setup_cancelled_at >= $1 ORDER BY a.setup_cancelled_at`,
+    `SELECT a.id, ${NAME_SQL} AS name, a.setup_cancelled_at, a.setup_charged_cents FROM accounts a WHERE a.setup_charged_cents IS NOT NULL AND a.setup_cancelled_at >= $1 AND ${NOT_SEEN_TO("a.id", "a.setup_cancelled_at")} ORDER BY a.setup_cancelled_at`,
     [ago(14)],
   );
   for (const o of owed.rows) out.push({ kind: "refund", accountId: o.id, daily: o.setup_cancelled_at >= ago(3), text: `${o.name}: charged $${(num(o.setup_charged_cents) / 100).toFixed(2)} without ever finishing setup. We told them it is being refunded, so refund it in Stripe if you haven't.` });
   const asked = await ctx.db.query<{ id: string; name: string; at: Date }>(
-    `SELECT a.id, ${NAME_SQL} AS name, max(m.created_at) AS at FROM messages m JOIN accounts a ON a.id = m.account_id WHERE m.kind = 'refund_request' AND m.created_at >= $1 GROUP BY a.id ORDER BY 3`,
+    `SELECT a.id, ${NAME_SQL} AS name, max(m.created_at) AS at FROM messages m JOIN accounts a ON a.id = m.account_id WHERE m.kind = 'refund_request' AND m.created_at >= $1 AND ${NOT_SEEN_TO("a.id", "m.created_at")} GROUP BY a.id ORDER BY 3`,
     [ago(7)],
   );
-  for (const r of asked.rows) out.push({ kind: "refund", accountId: r.id, daily: r.at >= ago(1), text: `${r.name}: asked for a refund by text ${when(r.at)}. Answer them by email.` });
+  for (const r of asked.rows) out.push({ kind: "refund", accountId: r.id, daily: r.at >= ago(1), text: `${r.name}: asked for a refund by text ${when(r.at)}. Answer by email within a business day. Their page says whether the first payment can still be refunded.` });
+  const questions = await ctx.db.query<{ id: string; name: string; at: Date; body: string; n: number }>(
+    `SELECT a.id, ${NAME_SQL} AS name, max(m.created_at) AS at, (array_agg(m.body ORDER BY m.created_at DESC))[1] AS body, count(*)::int AS n
+     FROM messages m JOIN accounts a ON a.id = m.account_id WHERE m.kind = '${OWNER_QUESTION}' AND m.created_at >= $1 AND a.status IN ('pending', 'active') AND ${NOT_SEEN_TO("a.id", "m.created_at")} GROUP BY a.id ORDER BY 3`,
+    [ago(7)],
+  );
+  for (const q of questions.rows) out.push({ kind: "question", accountId: q.id, daily: q.at >= ago(1), text: `${q.name} texted ${when(q.at)}: "${clip(scrub(q.body).replace(/\s+/g, " "), 160)}"${num(q.n) > 1 ? `, and ${num(q.n) - 1} more` : ""}. The app had no real answer, so write or call if they need one.` });
 
   for (const n of await unreachedNotices(ctx)) {
     out.push({ kind: "notice", link: `/ops/notices/${n.id}`, daily: n.sent_at >= ago(3), text: `Your notice "${n.subject}" didn't reach ${n.n} ${n.n === 1 ? "customer" : "customers"}. It starts ${n.starts}: reach them another way before then.` });
@@ -475,7 +524,8 @@ export async function needsYou(ctx: AppContext): Promise<NeedsYou[]> {
   for (const n of await notSentYet(ctx)) {
     out.push({ kind: "notice", link: `/ops/notices/${n.id}`, daily: true, text: `Your notice "${n.subject}" hasn't gone to ${n.n} ${n.n === 1 ? "customer" : "customers"} who joined or came back since you sent it. Send it to them from its page before it starts on ${n.starts}.` });
   }
-  for (const f of await recentFeedback(ctx, "checkin", ago(7))) out.push({ kind: "feedback", accountId: f.account_id, daily: f.at >= ago(1), text: `${f.name} told us how it's going: "${clip(scrub(f.answer).replace(/\s+/g, " "), 160)}"` });
+  const seenTo = await notedSince(ctx, ago(7));
+  for (const f of await recentFeedback(ctx, "checkin", ago(7))) if (!(seenTo.get(f.account_id)! > f.at)) out.push({ kind: "feedback", accountId: f.account_id, daily: f.at >= ago(1), text: `${f.name} told us how it's going: "${clip(scrub(f.answer).replace(/\s+/g, " "), 160)}"` });
 
   // Setups with a card on file: the trial is running and they are getting nothing. Without a card they are only counted.
   const stuck = await ctx.db.query<{ id: string; name: string; state: State; created_at: Date; trial_ends_at: Date | null; setup_unsure_at: Date | null }>(
@@ -501,7 +551,7 @@ export async function needsYou(ctx: AppContext): Promise<NeedsYou[]> {
     `SELECT a.id, ${NAME_SQL} AS name, a.google_disconnected_at FROM accounts a WHERE a.status = 'active' AND a.offboard_at IS NULL AND a.google_disconnected_at < $1 ORDER BY a.google_disconnected_at DESC LIMIT 20`,
     [ago(2)],
   );
-  for (const g of google.rows) out.push({ kind: "google", accountId: g.id, daily: g.google_disconnected_at >= ago(3), text: `${g.name}: Google has been disconnected since ${shortDate(localParts(g.google_disconnected_at, OPERATOR_TZ))}. We texted them once to reconnect.` });
+  for (const g of google.rows) out.push({ kind: "google", accountId: g.id, daily: g.google_disconnected_at >= ago(3), text: `${g.name}: Google has been disconnected since ${shortDate(localParts(g.google_disconnected_at, OPERATOR_TZ))}. Nothing is drafted or posted until they reconnect. We texted them once: call them, or send the link from their page.` });
   return out;
 }
 
@@ -511,7 +561,7 @@ export function shortList(items: NeedsYou[], perKind = 8): NeedsYou[] {
   for (const kind of new Set(items.map((i) => i.kind))) {
     const mine = items.filter((i) => i.kind === kind);
     out.push(...mine.slice(0, perKind));
-    if (mine.length > perKind) out.push({ kind, daily: false, text: `and ${mine.length - perKind} more like that` });
+    if (mine.length > perKind) out.push({ kind, daily: false, link: "/ops?all=1", text: `and ${mine.length - perKind} more like that` });
   }
   return out;
 }
@@ -534,7 +584,7 @@ export type Found = { id: string; name: string; owner_name: string; mobile: stri
 export const FIND_LIMIT = 50;
 
 /** By name, business, mobile (whole or the last few digits) or email. */
-export async function findCustomers(ctx: AppContext, query: string, state?: State): Promise<Found[]> {
+export async function findCustomers(ctx: AppContext, query: string, state?: State, o: { googleOff?: boolean; skip?: number; limit?: number } = {}): Promise<Found[]> {
   const q = query.trim().slice(0, 100);
   const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
   const digits = q.replace(/\D/g, "");
@@ -543,10 +593,11 @@ export async function findCustomers(ctx: AppContext, query: string, state?: Stat
   const r = await ctx.db.query<Found>(
     `SELECT * FROM (
        SELECT a.id, ${NAME_SQL} AS name, a.owner_name, a.mobile, a.email, ${STATE_SQL} AS state, a.created_at FROM accounts a
-       WHERE $1 = '' OR a.owner_name ILIKE $2 OR a.business_name ILIKE $2 OR a.google_location_title ILIKE $2 OR a.email ILIKE $2 OR a.google_email ILIKE $2 OR ($3::text IS NOT NULL AND a.mobile LIKE $3)
+       WHERE ($1 = '' OR a.owner_name ILIKE $2 OR a.business_name ILIKE $2 OR a.google_location_title ILIKE $2 OR a.email ILIKE $2 OR a.google_email ILIKE $2 OR ($3::text IS NOT NULL AND a.mobile LIKE $3))
+         AND (NOT $5::boolean OR (a.status = 'active' AND a.google_disconnected_at IS NOT NULL AND a.offboard_at IS NULL))
      ) f WHERE $4::text IS NULL OR f.state = $4
-     ORDER BY (f.state = 'closed'), f.created_at DESC, f.id LIMIT ${FIND_LIMIT}`,
-    [q, like, phone, state ?? null],
+     ORDER BY (f.state = 'closed'), f.created_at DESC, f.id LIMIT $6 OFFSET $7`,
+    [q, like, phone, state ?? null, o.googleOff ?? false, o.limit ?? FIND_LIMIT, o.skip ?? 0],
   );
   return r.rows;
 }
@@ -637,7 +688,7 @@ export async function timeline(ctx: AppContext, a: Account, before?: Date): Prom
           ? `Sent${m.email_copy_status === "failed" ? ", but the email copy failed" : ""}`
           : m.status === "queued"
             ? "Waiting to go out"
-            : `Not delivered: ${scrubError(m.error) || "no reason given"}`,
+            : `Not delivered: ${whyNotDelivered(m.error)}`,
   })));
 
   type Draft = { at: Date; status: string; decision: string | null; draft_text: string; final_text: string | null; error: string | null; prompted_at: Date | null; posted_at: Date | null; onboarding_sample: boolean; reply_state: string | null };
@@ -745,11 +796,12 @@ function draftWords(d: { status: string; decision: string | null; error: string 
 
 // ---------- Actions ----------
 
-export const ACTIONS = ["resend-setup", "sign-in-email", "clear-dispute", "extend-trial", "allow-trial", "hold", "unhold", "close"] as const;
+export const ACTIONS = ["note", "resend-setup", "sign-in-email", "clear-dispute", "extend-trial", "allow-trial", "hold", "unhold", "close"] as const;
 export type Action = (typeof ACTIONS)[number];
 export const isAction = (s: string): s is Action => (ACTIONS as readonly string[]).includes(s);
 
 export const ACTION_NAMES: Record<string, string> = {
+  note: "Write a note",
   "resend-setup": "Send the setup text again",
   "sign-in-email": "Email them a sign-in link",
   "clear-dispute": "Clear the dispute hold",
@@ -779,6 +831,7 @@ export const MAX_REASON = 300;
 export function unavailable(ctx: AppContext, a: Account, action: Action): string | null {
   const now = ctx.clock.now();
   const closing = a.status === "cancelled" || a.offboard_at !== null;
+  if (action === "note") return null; // also after closing: a refund can still be on its way
   if (a.status === "deleted") return "This account is closed.";
   switch (action) {
     case "resend-setup": {
@@ -794,7 +847,7 @@ export function unavailable(ctx: AppContext, a: Account, action: Action): string
     }
     case "sign-in-email":
       if (a.status === "cancelled") return "This account is being closed.";
-      return emailIsDead(a) ? "Our emails to that address come back. They have to give you a new one first." : null;
+      return emailIsDead(a) ? "Our emails to that address come back. They can sign in with Google at /login and change it on their account page." : null;
     case "clear-dispute":
       return a.disputed_at ? null : "There is no dispute hold on this account.";
     case "extend-trial":
@@ -814,7 +867,7 @@ export function unavailable(ctx: AppContext, a: Account, action: Action): string
   }
 }
 
-export type ActionInput = { operator: string; reason: string; days?: number; /** extend-trial: the trial end the operator was looking at. */ from?: string };
+export type ActionInput = { operator: string; reason: string; days?: number; /** extend-trial: the trial end the operator was looking at. */ from?: string; /** note: something is still to be done, so what they asked stays on the list. */ stillOpen?: boolean };
 
 export function reasonProblem(reason: string): string | null {
   const n = reason.trim().length;
@@ -828,6 +881,7 @@ export async function runAction(ctx: AppContext, accountId: string, action: Acti
   if (problem) return { ok: false, message: problem };
   let detail: string | undefined;
   let newEnd: Date | undefined;
+  if (action === "note" && input.stillOpen) detail = "still open";
   if (action === "extend-trial") {
     const days = input.days ?? NaN;
     if (!Number.isInteger(days) || days < 1 || days > MAX_TRIAL_EXTENSION_DAYS) return { ok: false, message: `Pick a number of days from 1 to ${MAX_TRIAL_EXTENSION_DAYS}.` };
@@ -838,6 +892,8 @@ export async function runAction(ctx: AppContext, accountId: string, action: Acti
   }
   return audited(ctx, { operator: input.operator, action, accountId: a.id, reason: input.reason.trim(), detail }, async () => {
     switch (action) {
+      case "note":
+        return { ok: true, message: input.stillOpen ? "Noted on their page. What they asked stays on the \"Needs you\" list." : "Noted on their page. What they asked before now is off the \"Needs you\" list." };
       case "resend-setup":
         return resendSetup(ctx, a);
       case "sign-in-email":

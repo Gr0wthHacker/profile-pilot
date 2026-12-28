@@ -7,15 +7,15 @@ Stand-in for the operator: ________ · Lawyer: ________ · Insurer and policy nu
 ## The first hour
 
 1. **Write down the time and what you saw.** The legal clocks below start when you find out.
-2. **Suspend the worker at the host.** That stops every text, post, email copy and AI call at once. Texts from owners are still saved and wait, and Telnyx still handles STOP by itself. Close sign-ups by setting `SIGNUP_INVITE_CODE` to something nobody has.
-3. **Take the web service down only if it is the way in** (Render: maintenance mode). While it is down Telnyx drops owners' texts after one immediate retry. Stripe keeps trying for 3 days.
+2. **Suspend the worker at the host.** That stops every text, post, email copy and AI call at once. Texts from owners are still saved and wait, and Telnyx still handles STOP by itself. Close sign-ups by setting `SIGNUP_INVITE_CODE` to something nobody has, and withdraw open invites in `/ops`: those still work.
+3. **Take the web service down only if it is the way in** (Render: maintenance mode). While it is down texts from owners are lost: Telnyx gives up after a few quick tries. Stripe keeps trying for 3 days.
 4. **Save the evidence before you change anything** (below).
 5. **Change the keys that could have leaked,** in the order below.
 6. **Call the lawyer, then the insurer.** If anyone else may have used our Google credentials or a customer's, tell Google now: its [Business Profile API policy](https://developers.google.com/my-business/content/policies) says "immediately".
 
 ## Evidence to keep
 
-Copy it somewhere the attacker can't reach, with the date: both services' logs from the host (they expire), a database export from the host's Recovery page, "Log" in `/ops` (every sign-in, page viewed and action), the host's own audit log and deploy history, the API request logs at Stripe, Telnyx, Google Cloud, Postmark and the storage provider, and GitHub's security log. Don't delete a service or database to "clean" it. Suspend it.
+Copy it somewhere the attacker can't reach, with the date: both services' logs from the host (they expire), a database export from the host's Recovery page (download it: Render deletes it after 7 days), "Log" in `/ops` (every sign-in, page viewed and action; "Older" at the bottom goes back two years), the host's deploy history and audit log (Render: Settings, only on a Pro workspace), the API request logs at Stripe, Telnyx, Google Cloud, Postmark and the storage provider, and GitHub's security log. Don't delete a service or database to "clean" it. Suspend it.
 
 ## Change the keys
 
@@ -23,7 +23,8 @@ What leaked decides where to start:
 
 - **Only the database** (or a host backup of it): Google tokens in it are encrypted and sign-in links need `SESSION_SECRET`, so no key has to change. Change `DATABASE_URL` if that is how they got in.
 - **The host, or its settings:** all of them, from the top. Start with a new password and two-step sign-in at the host.
-- **The operator's Google account:** take the address off `OPERATOR_EMAILS` on both services. `/ops` ends for it at once.
+- **GitHub:** whoever can push to `main` can run code at the host, because every push is deployed. Turn off auto-deploy on both services, end the other sessions and keys in GitHub's settings, and read the last commits. If one isn't yours, go on as for the host.
+- **The operator's Google account:** take the address off `OPERATOR_EMAILS` on both services and deploy. `/ops` ends for it the moment the new version runs.
 
 On Render, a value typed on the web service reaches the worker only when the blueprint is synced: after each change, sync, deploy both, and check the worker's Environment page. Tests in `test/infra-rotation.test.ts` hold the first rows to the code.
 

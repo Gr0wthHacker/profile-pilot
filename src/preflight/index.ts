@@ -32,7 +32,7 @@ const AREA_LIMIT_MS = 60_000;
 export async function runChecks(input: CheckInput): Promise<Finding[]> {
   const database = new Area("Database", input.stage);
   // Until every table is there, the checks that look for proof in it go without.
-  const i: CheckInput = { ...input, db: await usableDatabase(input.db, database) };
+  const i: CheckInput = { ...input, db: await usableDatabase(input, database) };
   const parts = await Promise.all(
     AREAS.map(async ([name, check]) => {
       const a = new Area(name, i.stage);
@@ -56,7 +56,21 @@ export async function runChecks(input: CheckInput): Promise<Finding[]> {
     .map((f) => ({ ...f, text: hide(i, f.text), ...(f.act ? { act: hide(i, f.act) } : {}) }));
 }
 
-async function usableDatabase(db: Db | null, a: Area): Promise<Db | null> {
+/** postgres://user:password@host/name. A password with a # or a / in it that isn't written as %23 or %2F breaks the address too. */
+export function databaseAddress(v: string): boolean {
+  try {
+    const u = new URL(v);
+    return /^postgres(?:ql)?:$/.test(u.protocol) && Boolean(u.hostname) && u.pathname.length > 1;
+  } catch {
+    return false;
+  }
+}
+
+async function usableDatabase({ db, config }: CheckInput, a: Area): Promise<Db | null> {
+  if (config.DATABASE_URL && !databaseAddress(config.DATABASE_URL)) {
+    a.fix("Connection", "DATABASE_URL isn't a database address. It looks like postgres://user:password@host/name", "On Render it is filled in by itself. Anywhere else, copy the whole connection string the host shows.");
+    return null;
+  }
   if (!db) {
     a.look("Connection", "No DATABASE_URL here, so nothing in the database could be looked at.", "Run this again on the host: /ops/setup, or the worker's shell.");
     return null;

@@ -40,3 +40,9 @@ export const isExample = (v: string): boolean => /@(example\.com|yourdomain\.com
 
 /** Texting numbers that were really filled in. The default is a made-up number. */
 export const ourNumbers = (c: Config): string[] => c.fromNumbers.filter((n) => n !== "+15555550100");
+
+/** " Also still blank: A, B." The first missing key ends a supplier's check, and the reader should see the whole list at once. */
+export function alsoBlank(c: Config, ...names: Array<keyof Config>): string {
+  const blank = names.filter((n) => c[n] === undefined || c[n] === "" || (n === "TELNYX_FROM_NUMBERS" && !ourNumbers(c).length));
+  return blank.length ? ` Also still blank: ${blank.join(", ")}.` : "";
+}
