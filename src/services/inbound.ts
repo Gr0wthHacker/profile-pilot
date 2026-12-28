@@ -2,7 +2,7 @@ import type { InboundSms } from "../adapters/types.js";
 import { type AppContext, inTx } from "../context.js";
 import { normalizeUsPhone } from "../lib/phone.js";
 import { mentionsHours, parseHours } from "../lib/hours-parse.js";
-import { asideOf, holdsPhoto, isAutoReply, looksLikeLateReply, namesPhoto, soundsLikeAReply, takesPhotoBack } from "../lib/owner-talk.js";
+import { asideOf, holdsPhoto, isAutoReply, looksLikeLateReply, namesPhoto, pausesPhoto, soundsLikeAReply, takesPhotoBack } from "../lib/owner-talk.js";
 import { catchUpWord, changeRequest, isLooseYes, isMaybeYes, isNo, isRefundRequest, isSkip, isStopPhrase, isTapback, isWrongNumber, isYes, mentionsOptOut, noticeAnswer, saysPost } from "../lib/replies.js";
 import { DAY, localParts, shortDate } from "../lib/time.js";
 import { catchUpTrialReminder, paidUntil } from "./billing.js";
@@ -156,7 +156,9 @@ async function photoTakenBack(ctx: AppContext, account: Account, text: string): 
   if (!how) return false;
   const body =
     how === "stopped"
-      ? "OK, I haven't posted that photo. Send the right one any time."
+      ? pausesPhoto(text)
+        ? NOT_FOR_LATER
+        : "OK, I haven't posted that photo. Send the right one any time."
       : how === "maybe_up"
         ? "OK, I've stopped that photo. Google wasn't answering when I tried it, so if it does show up on your profile, delete it in the Google Maps app."
         : "I've stopped the rest of those photos, but at least one is already on your Google profile and I can't take it down from here. Open your profile in the Google Maps app and delete it there.";
@@ -164,11 +166,13 @@ async function photoTakenBack(ctx: AppContext, account: Account, text: string): 
   return true;
 }
 
+const NOT_FOR_LATER = "I can't keep a photo for later, so I haven't posted it. Send it again when you want it on Google.";
+
 /** A photo, with or without words. The words are its caption's raw material unless they plainly say something else. */
 async function takePhoto(ctx: AppContext, account: Account, media: InboundSms["media"], text: string, messageId: string | null, video: boolean): Promise<InboundOutcome> {
   const hold = holdsPhoto(text);
   if (hold) {
-    const body = hold === "later" ? "I can't keep a photo for later, so I haven't posted it. Send it again when you want it on Google." : "OK, I haven't posted that photo. Send it again without those words if you do want it on Google.";
+    const body = hold === "later" ? NOT_FOR_LATER : "OK, I haven't posted that photo. Send it again without those words if you do want it on Google.";
     await sendToOwner(ctx, account, { kind: "photo_problem", body });
     return "photo";
   }
@@ -275,7 +279,8 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
   const wordless = plainText && text !== "" && !/[\p{L}\p{N}]/u.test(text) && (await hoursOnTop(ctx, account)) !== null;
   const aside = plainText ? (asideOf(text) ?? (wordless ? "confused" : null)) : null;
   if (!sms.media.length && (await answersWhichOne(ctx, account, text, messageId))) return "aside";
-  if (aside === "cancel_which" && (await photoTakenBack(ctx, account, text))) return "photo";
+  const other = /\b(?:review|reply|draft|hours|closed|open)\b/i.test(text); // named something else than the photo
+  if (aside === "cancel_which" && !other && (await photoTakenBack(ctx, account, text))) return "photo";
   if (aside && ["cancel_how", "cancel_which", "who", "person", "how", "account"].includes(aside) && (await answerAside(ctx, account, aside, text, helpText(ctx)))) return "aside";
 
   if (keyword === "AUTOOFF" || keyword === "AUTOON") {
@@ -330,7 +335,8 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
   }
   // "Wrong photo", "don't post that" about one they've just sent. A bare no is for the question that is waiting, if there is one.
   const idleNo = (isNo(text) || isSkip(text)) && !(await somethingWaits(ctx, account));
-  if ((takesPhotoBack(text) || idleNo) && (await photoTakenBack(ctx, account, text))) return "photo";
+  const pause = pausesPhoto(text) && (holdsPhoto(text) === "later" || !(await somethingWaits(ctx, account)));
+  if ((takesPhotoBack(text) || idleNo || pause) && (await photoTakenBack(ctx, account, text))) return "photo";
   // "Don't post that" about the reply they said YES to, while Google isn't answering: it would still go up later.
   if (idleNo && (await replyOnItsWay(ctx, account)) && (await answerAside(ctx, account, "undo", "my reply", helpText(ctx)))) return "aside";
   if (takesPhotoBack(text) && namesPhoto(text) && (await answerAside(ctx, account, "undo", text, helpText(ctx)))) return "aside";

@@ -138,7 +138,9 @@ const OPT_OUT_WORDS = new Set(
   "stop sending messaging unsubscribe opt out i d m id im want wanna would like to need can could will u just ok okay hi hey hello us my number from the your list any more anymore anything everything message text sms immediately today".split(" "),
 );
 
-const norm = (text: string) => text.trim().toLowerCase().replace(EMOJI, " ").replace(/[’]/g, "'").replace(/[.!,]+/g, " ").replace(/\s+/g, " ").trim();
+/** "Actually no", "wait, don't post it": what comes before the no changes nothing. */
+const BEFORE_NO = /^(?!oh no$)(?:(?:actually|wait|oh|oops|um+|uh|sorry|ok) )+(?=(?:no|nope|nah|don'?t|do not|never ?mind|nvm|forget|delete|scrap|skip)\b)/;
+const norm = (text: string) => text.trim().toLowerCase().replace(EMOJI, " ").replace(/[’]/g, "'").replace(/[.!,]+/g, " ").replace(/\s+/g, " ").trim().replace(BEFORE_NO, "");
 
 /** Skip the review altogether: "skip", "Skip it", "no thanks", "don't post it", "pass". */
 export function isSkip(text: string): boolean {

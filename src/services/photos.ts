@@ -3,7 +3,7 @@ import { type AppContext, inTx } from "../context.js";
 import { photoProblem, sniffImage, stripMetadata } from "../lib/image.js";
 import { publicCaption } from "../lib/draft-check.js";
 import { clip, clipSentence, stripContactsAndLinks } from "../lib/text.js";
-import { asideOf, takesPhotoBack } from "../lib/owner-talk.js";
+import { asideOf, pausesPhoto, takesPhotoBack } from "../lib/owner-talk.js";
 import { isMaybeYes } from "../lib/replies.js";
 import { enqueue, type Job } from "../queue/queue.js";
 import { type Account, businessName, GoogleDisconnectedError, googleAccessToken, isServiceable, requireAccount, waitingOnGoogle } from "./accounts.js";
@@ -150,7 +150,7 @@ const CAPTION_WINDOW_MS = 3 * 60_000;
 export async function attachCaptionToRecentPhoto(ctx: AppContext, account: Account, text: string): Promise<boolean> {
   const t = text.trim();
   // "Who is this", "thanks", "wrong photo": said to us, and a caption is public.
-  if (!t || asideOf(t) || isMaybeYes(t) || takesPhotoBack(t)) return false;
+  if (!t || asideOf(t) || isMaybeYes(t) || takesPhotoBack(t) || pausesPhoto(t)) return false;
   const now = ctx.clock.now();
   const r = await ctx.db.query<{ id: string }>(
     `UPDATE photos SET owner_text = $2 WHERE id = (

@@ -3,6 +3,8 @@ import { GoogleApiError } from "../src/adapters/google-live.js";
 import type { BillingEvent, InboundSms } from "../src/adapters/types.js";
 import { draftProblems } from "../src/lib/draft-check.js";
 import { createPgDb } from "../src/db/db.js";
+import { asideOf } from "../src/lib/owner-talk.js";
+import { isNo, isSkip } from "../src/lib/replies.js";
 import { DAY } from "../src/lib/time.js";
 import { enqueue } from "../src/queue/queue.js";
 import { requireAccount } from "../src/services/accounts.js";
@@ -105,6 +107,38 @@ it("a draft may thank someone for updating their review, and not ask for it", ()
   const check = (reply: string) => draftProblems({ reply, reviewText: "UPDATE: they came back and fixed it.", starRating: 5, maxChars: 320 });
   for (const x of ["Thank you for updating your review, Ann!", "Thanks for taking the time to update your review.", "We appreciate you updating your review."]) expect(check(x), x).toEqual([]);
   for (const x of ["Please update your review.", "Would you consider changing your rating?"]) expect(check(x), x).toEqual(["asks_to_change"]);
+});
+
+describe("a photo just sent goes up without a second look, so any 'no' stops it", () => {
+  async function sent(x: string) {
+    const t = await createTestEnv();
+    await createActiveAccount(t);
+    const url = "https://media.telnyx.example/reva-no";
+    t.mocks.sms.media.set(url, { data: fakeJpeg(1200, 900), contentType: "image/jpeg" });
+    await ownerTexts(t, "", { media: [{ url, contentType: "image/jpeg" }] });
+    t.clock.advance(15_000);
+    await ownerTexts(t, x);
+    const said = lastText(t);
+    t.clock.advance(3 * MINUTE);
+    await drain(t.ctx);
+    return { said, posts: t.mocks.google.posts.length };
+  }
+  it.each(["actually no", "not that photo", "use the other photo", "never mind, cancel", "cancel the post", "Cancel my post please", "actually don't post it", "I sent the wrong photo"])("%s", async (x) => {
+    expect(await sent(x)).toEqual({ said: "OK, I haven't posted that photo. Send the right one any time.", posts: 0 });
+  });
+  it.each(["wait", "hold on", "hold off on that", "not yet", "can you post it tomorrow", "Post it later"])("%s", async (x) => {
+    expect(await sent(x)).toEqual({ said: "I can't keep a photo for later, so I haven't posted it. Send it again when you want it on Google.", posts: 0 });
+  });
+  it.each(["new sink", "not now im driving", "wait till you see the before", "the other side of the deck", "can you cancel the review"])("still posted: %s", async (x) => {
+    expect((await sent(x)).posts).toBe(1);
+  });
+});
+
+it("asks what to cancel when they name a review or their hours, rather than telling them how to leave", () => {
+  for (const x of ["can I cancel the review", "how do I cancel the hours change", "cancel the reply", "can we cancel the closed Friday"]) expect(asideOf(x), x).toBe("cancel_which");
+  for (const x of ["how do I cancel", "can I cancel this", "can I cancel any time"]) expect(asideOf(x), x).toBe("cancel_how");
+  for (const x of ["actually no", "Actually, don't post that", "wait no"]) expect(isNo(x), x).toBe(true);
+  for (const x of ["Sorry no one called you back", "oh no", "Actually no job is too small", "We had to cancel the open house, sorry"]) expect([isNo(x), isSkip(x), asideOf(x)], x).toEqual([false, false, null]);
 });
 
 it("a photo that came with others: says so when one of them is on Google already", async () => {
