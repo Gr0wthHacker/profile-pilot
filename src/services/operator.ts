@@ -772,7 +772,7 @@ function hoursWords(h: { status: string; error: string | null; finished_at: Date
   return words[h.status] ?? `Not changed: ${scrubError(h.error) || h.status}`;
 }
 
-const CONSENT_WORDS: Record<string, string> = { post_and_reply: "post and reply for them", hours_edit: "change their hours", sms_signup: "texts, on the sign-up form", auto_reply: "automatic replies", sms_opt_in: "texts", sms_opt_out: "texts (they opted out)", charge_today: "end the free trial and charge the card that day", took_over: "took over a business that had a free trial before" };
+const CONSENT_WORDS: Record<string, string> = { post_and_reply: "post and reply for them", hours_edit: "change their hours", sms_signup: "texts, on the sign-up form", auto_reply: "automatic replies", sms_opt_in: "texts", sms_opt_out: "texts (they opted out)", auto_renewal: "a plan that renews until they cancel, on the way to checkout", charge_today: "end the free trial and charge the card that day", took_over: "took over a business that had a free trial before" };
 
 function draftWords(d: { status: string; decision: string | null; error: string | null; prompted_at: Date | null; posted_at: Date | null; reply_state: string | null }): string {
   switch (d.status) {
@@ -1033,6 +1033,7 @@ const JOB_LABELS: Record<JobType, string> = {
   "billing.notice": "Emailing a trial or renewal notice",
   "billing.checkout_reminder": "Unfinished checkout email",
   "billing.cancel_unfinished": "Cancelling a trial nobody finished setting up",
+  "billing.reconcile": "Daily comparison with Stripe",
   "announcement.send": "Emailing a notice to a customer",
   "announcement.test": "Emailing you a test of a notice",
   "nudge.no_post": "Photo reminder",
@@ -1107,7 +1108,7 @@ export async function jobAccount(ctx: AppContext, job: Pick<FailedJob, "payload"
 /** Jobs that text the owner at a set time: a retry at night waits for the morning. */
 const TEXTS_THE_OWNER = new Set(["message.deliver", "summary.send", "onboarding.after_opt_in", "onboarding.day3", "billing.trial_ending", "billing.ended_notice", "review.rejected_notice", "link.send", "hours.ask", "hours.remind", "calls.mobile_changed"]);
 /** Jobs that come round again by themselves, so a retry adds nothing. */
-const COMES_ROUND = new Set(["scheduler.tick", "feedback.ask", "billing.cancel_unfinished", "review.reconcile", "calls.check", "call.test_timeout", "nudge.no_post", "ops.digest", "billing.checkout_reminder", "review.expire", "profile.watch", "photo.check_post", "message.receipt", "account.texts_failing", "hours.remind", "backup.tidy", "ops.setup_check"]);
+const COMES_ROUND = new Set(["scheduler.tick", "feedback.ask", "billing.cancel_unfinished", "billing.reconcile", "review.reconcile", "calls.check", "call.test_timeout", "nudge.no_post", "ops.digest", "billing.checkout_reminder", "review.expire", "profile.watch", "photo.check_post", "message.receipt", "account.texts_failing", "hours.remind", "backup.tidy", "ops.setup_check"]);
 /** Carrier-required answers, which go even after STOP. */
 const REQUIRED_TEXTS = new Set(["stop_confirm", "help"]);
 

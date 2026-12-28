@@ -7,7 +7,7 @@ import { localParts, localTime, shortDate } from "../lib/time.js";
 import { type Account, getAccount, isServiceable, needsCheckout, recordConsent, releaseMobile, saidStop, ValidationError } from "../services/accounts.js";
 import { checkResumeToken, SIGN_IN_NEXT, type SignInNext, signInNext, startSignIn, startSignup, useResumeToken, validateSignup } from "../services/signup.js";
 import { hitRateLimit } from "../services/ratelimit.js";
-import { allowedPlan, annualOffered, applyCheckoutReturn, handleBillingEvent, priceLabel, startCheckout, trialDaysFor } from "../services/billing.js";
+import { allowedPlan, annualOffered, applyCheckoutReturn, handleBillingEvent, ownPrice, priceLabel, renewalWords, secondBusinessNote, startCheckout, trialDaysFor } from "../services/billing.js";
 import { maskPhone } from "../services/messaging.js";
 import { requestCancellation, undoScheduledCancellation } from "../services/offboarding.js";
 import { AUTO_REPLY_TEXT, CONSENT_TEXT, connectGoogle, FREE_NOTICE, giveConsent, listLocationsFor, onboardingStep, selectLocation, NoProfilesError, sendOptInPrompt, startByTextLine, TEXTS_NEEDED, UserFacingError } from "../services/onboarding.js";
@@ -244,10 +244,8 @@ ${error ? html`<p class="error" role="alert" id="login_error">${error}</p>` : ""
     const days = await trialDaysFor(ctx, a);
     const trial = days > 0;
     const title = trial ? "Start your free trial" : a.stripe_subscription_id ? "Restart your subscription" : "Start your subscription";
-    const cycle = annualOffered(ctx) || annualOffered(ctx, "calls") ? "month or year" : "month";
-    const today = trial
-      ? `${days} days free, and you won't be charged today. After that your card is charged for the plan you pick, and again every ${cycle} until you cancel. Cancel any time by texting CANCEL or on our website.`
-      : `You've already had your free trial, so your card is charged today, and again every ${cycle} until you cancel. Cancel any time by texting CANCEL or on our website.`;
+    const today = renewalWords(ctx, days);
+    const second = await secondBusinessNote(ctx, a);
     const finish = !cancelsUnfinished(ctx) ? "" : trial ? "If you don't finish setting up, we cancel your trial before it ends and you pay nothing." : a.status === "pending" ? "If you don't finish setting up, we cancel before your next payment." : "";
     const plans = ctx.config.CALLS_TIER_ENABLED ? (["pilot", "calls"] as const) : (["pilot"] as const);
     const what = {
@@ -256,7 +254,7 @@ ${error ? html`<p class="error" role="alert" id="login_error">${error}</p>` : ""
     };
     return page(
       title,
-      html`<h1>${title}</h1><div class="card"><p>${today}${ctx.config.BILLING_AUTOMATIC_TAX ? " Sales tax is added where it applies." : ""}${finish ? ` ${finish}` : ""}</p>
+      html`<h1>${title}</h1><div class="card"><p>${today}${ctx.config.BILLING_AUTOMATIC_TAX ? " Sales tax is added where it applies." : ""}${finish ? ` ${finish}` : ""}</p>${second ? html`<p><strong>${second}</strong></p>` : ""}
 ${cancelled ? html`<p class="error" role="alert">Checkout was cancelled and nothing was charged. You can try again.</p>` : ""}
 ${plans.map((p) => {
   const name = p === "calls" ? "Pilot + Calls" : "Pilot";
@@ -387,7 +385,7 @@ ${lost ? html`<p><strong>We've lost access to your Google profile</strong>, so n
     const interval = q.interval === "year" ? "year" : "month";
     let url;
     try {
-      url = await startCheckout(ctx, a, allowedPlan(ctx, q.plan), interval);
+      url = await startCheckout(ctx, a, allowedPlan(ctx, q.plan), interval, `ip:${req.ip}`);
     } catch (e) {
       return stripeProblem(reply, "Stripe Checkout", a, e);
     }
@@ -651,7 +649,7 @@ ${error ? html`<p class="error" role="alert" id="consent_error">${error}</p>` : 
       case "trialing":
         return a.trial_ends_at ? `Free trial until ${day(a.trial_ends_at)}` : "Free trial";
       case "active":
-        return `${a.plan === "calls" ? "Pilot + Calls" : "Pilot"}, ${priceLabel(a.billing_interval, a.plan)}`;
+        return `${a.plan === "calls" ? "Pilot + Calls" : "Pilot"}, ${ownPrice(a)}`;
       case "past_due":
       case "unpaid":
         return "Payment overdue";
@@ -677,7 +675,7 @@ ${error ? html`<p class="error" role="alert" id="consent_error">${error}</p>` : 
     if (a.billing_ended_at && needsCheckout(a) && !a.disputed_at) {
       const by = a.offboard_at ? shortDate(localParts(a.offboard_at, a.timezone)) : null;
       out.push(
-        html`<div class="banner" role="status"><strong>Your subscription has ended.</strong> Review replies and posts are on hold.${by ? ` Restart by ${by} to keep your account. After that we close it and delete its data.` : ""}<p><a class="btn" href="/onboarding/billing?plan=${a.plan}&interval=${a.billing_interval}">Restart for ${priceLabel(a.billing_interval, a.plan)}</a></p><p class="muted">Your card is charged today. There's no second free trial.</p></div>`,
+        html`<div class="banner" role="status"><strong>Your subscription has ended.</strong> Review replies and posts are on hold.${by ? ` Restart by ${by} to keep your account. After that we close it and delete its data.` : ""}<p><a class="btn" href="/onboarding/billing?plan=${a.plan}&interval=${a.billing_interval}">Restart for ${priceLabel(a.billing_interval, a.plan)}</a></p><p class="muted">Your card is charged today, and again every ${a.billing_interval === "year" ? "year" : "month"} until you cancel. There's no second free trial.</p></div>`,
       );
     } else if (a.subscription_ends_at) {
       out.push(
