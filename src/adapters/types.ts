@@ -23,6 +23,8 @@ export type GoogleLocation = {
   locationId: string; // 456
   title: string;
   websiteUri?: string;
+  /** "123 Main St, Austin". Not set for a business that hides its address. */
+  address?: string;
 };
 
 export type StarRating = 1 | 2 | 3 | 4 | 5;

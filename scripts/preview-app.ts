@@ -378,7 +378,7 @@ function parts(doc: string, id: string, act: (key: string) => Act): Pick<AppPage
 const PLACES: Array<[RegExp, string]> = [
   [/^\/history$/, "app-history"],
   [/^\/card$/, "app-card"],
-  [/^\/account$/, "app-account"],
+  [/^\/account(?:#data)?$/, "app-account"],
   [/^\/account\/cancel$/, "app-cancel"],
   [/^\/login$/, "app-login"],
   [/^\/ops$/, "app-ops"],
@@ -402,7 +402,8 @@ const DOES: Array<[RegExp, string, string?]> = [
   [/^GET \/onboarding$/, "checks for the YES, sends the welcome text and opens the history page.", "app-history"],
   [/^POST \/onboarding\/resend$/, "sends the same text again, three times a day at most."],
   [/^POST \/onboarding\/mobile$/, "changes the number and texts the new one, if the box is ticked."],
-  [/^GET sms:/, "opens the phone's texting app with START typed in."],
+  [/^GET sms:.*START/, "opens the phone's texting app with START typed in."],
+  [/^GET sms:/, "opens the phone's texting app."],
   [/^GET mailto:/, "starts an email to the support address."],
   [/^POST \/billing\/portal$/, "opens Stripe's page for the card and receipts."],
   [/^POST \/logout$/, "signs the owner out on every device.", "app-login"],

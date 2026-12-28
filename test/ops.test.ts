@@ -137,7 +137,7 @@ describe("lost Google access", () => {
     const t = await createTestEnv();
     const a = await createAccount(t.ctx, { ownerName: "Maria Rivera", mobile: "+15125550142", email: "maria@example.com" });
     t.mocks.google.grantedScope = "openid email";
-    await expect(connectGoogle(t.ctx, a.id, await t.mocks.google.exchangeCode())).rejects.toThrow(/leave that box ticked/);
+    await expect(connectGoogle(t.ctx, a.id, await t.mocks.google.exchangeCode())).rejects.toThrow(/make sure that box is ticked/);
   });
 });
 

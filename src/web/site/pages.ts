@@ -504,7 +504,7 @@ export function plainPage(f: SiteFacts, path: string, title: string, description
 }
 
 /** The answer to every sign-up, whether or not the number already has an account. */
-export function checkEmailPage(f: SiteFacts, form = "/start", typed?: string): string {
+export function checkEmailPage(f: SiteFacts, form = "/start", typed = ""): string {
   return plainPage(
     f,
     "/signup",

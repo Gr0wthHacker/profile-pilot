@@ -140,7 +140,7 @@ const SUBJECTS: Record<OutboundKind, string> = {
   nudge: "Time for a new photo?",
   checkin: "Your first few days",
   feedback_ask: "How is it going?",
-  info: "Message",
+  info: "A copy of our text to you",
   calls_setup: "Your call line is ready",
   calls_verified: "Call forwarding works",
   calls_test_failed: "Call forwarding isn't on yet",
