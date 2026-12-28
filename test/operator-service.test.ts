@@ -391,7 +391,7 @@ describe("replies Google refuses to the end", () => {
     await enqueue(t.ctx, "review.notification", { accountId: a.id, reviewName: review.name, notificationType: "NEW_REVIEW" });
     await drain(t.ctx);
     t.mocks.google.updateReply = async () => {
-      throw new Error("Google API failed with 503");
+      throw new Error("Google API failed with 400");
     };
     await ownerTexts(t, "YES");
     for (let i = 0; i < 6; i++) {
