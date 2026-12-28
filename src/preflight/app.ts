@@ -93,7 +93,7 @@ async function site(i: CheckInput, a: Area): Promise<void> {
   if (!hasSite(c)) return a.todo("Public address", "No public address yet (PUBLIC_BASE_URL).", `Your domain, like https://yourdomain.com, ${ENV_PAGE}. The addresses each supplier needs are checked once it is set.`);
   const u = new URL(url);
   if (u.protocol !== "https:") return a.fix("Public address", "PUBLIC_BASE_URL has to start with https://.", `Correct it ${ENV_PAGE}.`);
-  if (url !== u.origin) return a.fix("Public address", "PUBLIC_BASE_URL has something after the host name, even if it is only a slash. Links and the Google sign-in address would come out wrong.", `Set it to ${u.origin}`);
+  if (url !== u.origin) return a.fix("Public address", "PUBLIC_BASE_URL has something after the host name. Links and the Google sign-in address would come out wrong.", `Set it to ${u.origin}`);
   if (onHostAddress(c)) a.todo("Public address", `Still the host's own address, ${u.host}.`, "Add your domain at the host and set PUBLIC_BASE_URL to it. Google, Stripe, Telnyx and Postmark then need the new address too: run this again and it says where.");
 
   const up = await ask(i.fetch, `${url}/healthz`, {}, { anyStatus: true });

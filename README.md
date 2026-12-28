@@ -171,7 +171,7 @@ npm run ops -- notices
 
 In the production image, use `node dist/scripts/ops.js status`.
 
-**What the numbers mean.** Monthly revenue is worked out from each paying customer's plan (a yearly plan counts a twelfth), not from Stripe's reports. A trial counts as paid once the subscription is still active a day after the trial ended. Speed is measured from when we heard about a review. Costs are estimates from message counts and call minutes with the unit prices in `UNIT_COSTS` (`src/services/operator.ts`): check them against your first real bills.
+**What the numbers mean.** Monthly revenue is worked out from the price on each paying customer's own subscription (a yearly plan counts a twelfth), not from Stripe's reports. A trial counts as paid once the subscription is still active a day after the trial ended. Speed is measured from when we heard about a review. Costs are estimates from message counts and call minutes with the unit prices in `UNIT_COSTS` (`src/services/operator.ts`): check them against your first real bills.
 
 ## Personal invites and the first owners
 
@@ -236,7 +236,7 @@ The terms promise an email at least 30 days before a price or terms change. In t
 - The page shows who got it, when and at which address, and lists the ones it didn't reach (bounced, or unsubscribed from notices). Call or write to those before the change starts. When an address works again, or someone new has joined, the same page offers to send it to just them.
 - It goes through a broadcast stream (`POSTMARK_NOTICES_STREAM`), because Postmark wants one-to-many mail apart from receipts and sign-in links. Postmark adds an unsubscribe link to it. Using that link stops only these notices.
 - From a terminal: `npm run ops -- notice` (see its usage). The worker does the sending.
-- To change a price: send the notice, make the new price in Stripe, and move existing subscriptions to it on the day. Change the price in the code and `LEGAL_EFFECTIVE_DATE` the same day. To let existing customers keep their price, don't move them and send no notice: their emails, texts and account page go on saying what they pay. (Revenue in the console counts everyone at the new price.)
+- To change a price: send the notice, make the new price in Stripe, and move existing subscriptions to it on the day. Change the price in the code and `LEGAL_EFFECTIVE_DATE` the same day. To let existing customers keep their price, don't move them and send no notice: their emails, texts and account page go on saying what they pay, and the console counts each at their own price.
 
 ## Texting consent
 

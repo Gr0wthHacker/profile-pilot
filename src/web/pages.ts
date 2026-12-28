@@ -9,7 +9,7 @@ import { checkResumeToken, SIGN_IN_NEXT, type SignInNext, signInNext, startSignI
 import { hitRateLimit } from "../services/ratelimit.js";
 import { allowedPlan, annualOffered, applyCheckoutReturn, handleBillingEvent, ownPrice, paidUntil, priceLabel, renewalWords, secondBusinessNote, startCheckout, trialDaysFor } from "../services/billing.js";
 import { maskPhone } from "../services/messaging.js";
-import { requestCancellation, undoScheduledCancellation } from "../services/offboarding.js";
+import { KEPT_AFTER_CLOSING, requestCancellation, undoScheduledCancellation } from "../services/offboarding.js";
 import { AUTO_REPLY_TEXT, CONSENT_TEXT, connectGoogle, FREE_NOTICE, giveConsent, listLocationsFor, onboardingStep, selectLocation, NoProfilesError, sendOptInPrompt, startByTextLine, TEXTS_NEEDED, UserFacingError } from "../services/onboarding.js";
 import {
   checkCsrf,
@@ -595,7 +595,7 @@ ${error ? html`<p class="error" role="alert" id="consent_error">${error}</p>` : 
     const a = await current(req);
     const b = fields(req.body);
     if (!a || !csrfOk(a, b.csrf)) return reply.redirect("/login");
-    if (onboardingStep(a, billingRequired) !== "texting") return reply.redirect("/onboarding");
+    if (a.status === "cancelled" || onboardingStep(a, billingRequired) !== "texting") return reply.redirect("/onboarding");
     if (a.sms_opted_out_at) return reply.redirect("/onboarding"); // the page says what a STOP means and what undoes it
     if (!a.sms_consent_at) return reply.redirect("/onboarding?error=agree");
     // Texts can take a minute to arrive; don't send a second one straight away.
@@ -611,7 +611,7 @@ ${error ? html`<p class="error" role="alert" id="consent_error">${error}</p>` : 
     const a = await current(req);
     const b = fields(req.body);
     if (!a || !csrfOk(a, b.csrf)) return reply.redirect("/login");
-    if (onboardingStep(a, billingRequired) !== "texting") return reply.redirect("/onboarding");
+    if (a.status === "cancelled" || onboardingStep(a, billingRequired) !== "texting") return reply.redirect("/onboarding");
     const again = (error: string, code: number) => send(reply, textingPage(a, { error }, b), code);
     const mobile = normalizeUsMobile(b.mobile ?? "");
     if (!mobile) return again("invalid", 400);
@@ -791,7 +791,7 @@ ${photos.rows.length ? html`<h2>Photos posted</h2><div class="card"><ul class="l
 <p>We'll stop texting you, cancel your subscription, remove our access to your Google profile, and delete the photos and review text we stored. Replies and photos already on Google stay there.</p>
 ${a.billing_status === "none" || a.billing_status === "trialing" ? "" : html`<p>${ctx.config.REFUND_POLICY_TEXT}</p>`}
 <p>This happens straight away and can't be undone.${keeps ? html` You've paid until ${keeps}, and that time is lost. To keep it, cancel under Manage billing on <a href="/history">your history page</a> instead.` : ""}${a.status === "active" ? html` If you want a copy of your data first, <a href="/account#data">download it</a>.` : ""}</p>
-<p class="muted">We keep your name, mobile number, email and the record of what you agreed to for ${ctx.config.CONSENT_RETENTION_YEARS} years, as proof that we had your permission to text you. Then we delete those too.</p>
+<p class="muted">We keep ${KEPT_AFTER_CLOSING} for ${ctx.config.CONSENT_RETENTION_YEARS} years, as proof that we had your permission to text you and of what was paid. Then we delete those too.</p>
 <form method="post" action="/account/cancel"><input type="hidden" name="csrf" value="${csrfFor(a)}"><button class="btn danger btn-quiet" type="submit">Yes, cancel my account</button></form>
 <p><a class="btn btn-quiet" href="${a.status === "active" ? "/history" : "/onboarding"}">Keep my account</a></p></div>`,
       ),

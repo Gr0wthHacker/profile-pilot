@@ -62,7 +62,7 @@ export async function checkStripe(i: CheckInput, a: Area): Promise<void> {
   a.look(
     "Failed payments and disputes",
     "Stripe doesn't let a program read these two settings.",
-    `In Stripe: Billing > Revenue recovery > Retries: after the last retry the subscription must be cancelled or marked unpaid, never "leave past due" (the app would keep working for free). Then Settings > Billing > Subscriptions, Manage disputed payments: choose on purpose. At a dispute the app only stops working for the customer. With nothing chosen, Stripe keeps charging them until you close the account; with cancel, the account closes by itself ${c.BILLING_GRACE_DAYS} days later.`,
+    `In Stripe: Billing > Revenue recovery > Retries: after the last retry the subscription must be cancelled. "Leave past due" would keep the app working for free, and after "mark as unpaid" nobody is told that it stopped or gets the restart button. Then Settings > Billing > Subscriptions, Manage disputed payments: choose on purpose. At a dispute the app only stops working for the customer. With nothing chosen, Stripe keeps charging them until you close the account; with cancel, the account closes by itself ${c.BILLING_GRACE_DAYS} days later.`,
   );
   a.look("Invoice footer and card statement", "Two texts a customer sees that can't be read from here.", "In Stripe: Settings > Billing > Invoice template, default footer: \"Google Business Profile is free from Google. This invoice is for Profile Pilot's own service.\" And Settings > Business > Public details: a statement descriptor people will recognise.");
 }

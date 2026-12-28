@@ -599,7 +599,13 @@ async function cancelDuplicate(ctx: AppContext, accountId: string, subscriptionI
   const first = await ctx.db.query(`INSERT INTO stripe_events (id, type, received_at) VALUES ($1, 'duplicate_cancelled', $2) ON CONFLICT DO NOTHING RETURNING id`, [key, ctx.clock.now()]);
   if (!first.rowCount) return;
   const kept = (await getAccount(ctx, accountId))?.stripe_subscription_id;
-  await ctx.adapters.alerts.send({ title: "duplicate subscription cancelled", detail: { accountId, kept, cancelled: subscriptionId, todo: REFUND_CHECK } });
+  try {
+    await ctx.adapters.alerts.send({ title: "duplicate subscription cancelled", detail: { accountId, kept, cancelled: subscriptionId, todo: REFUND_CHECK } });
+  } catch (e) {
+    // Someone may have paid twice, and only a person can give it back. Stripe sends the event again, and then we say it again.
+    await ctx.db.query(`DELETE FROM stripe_events WHERE id = $1`, [key]);
+    throw e;
+  }
 }
 
 async function cancelOrphan(ctx: AppContext, a: Account, subscriptionId: string): Promise<void> {

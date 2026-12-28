@@ -235,9 +235,12 @@ async function sendSetupCancelledEmail(ctx: AppContext, a: Account): Promise<voi
     text:
       `Hi ${firstName(a.owner_name)},\n\nSetup wasn't finished, so we've cancelled your ${trial ? "free trial" : "subscription"} and closed your account. ${money}\n\n` +
       `Want to start again? ${back}\n\n` +
-      `We've removed our access to your Google profile and deleted anything we stored from it. We keep your name, mobile number, email and the record of what you agreed to for ${c.CONSENT_RETENTION_YEARS} years.\n\nQuestions? Write to ${c.SUPPORT_EMAIL}.\n\nProfile Pilot`,
+      `We've removed our access to your Google profile and deleted anything we stored from it. We keep ${KEPT_AFTER_CLOSING} for ${c.CONSENT_RETENTION_YEARS} years.\n\nQuestions? Write to ${c.SUPPORT_EMAIL}.\n\nProfile Pilot`,
   });
 }
+
+/** What stays of a closed account, in the words the cancel page, both closing emails and the privacy page share. */
+export const KEPT_AFTER_CLOSING = "your name, business name, mobile number, email, customer number with Stripe and the record of what you agreed to";
 
 /** Written confirmation that the account is closed. */
 export async function sendClosedEmail(ctx: AppContext, accountId: string): Promise<void> {
@@ -252,7 +255,7 @@ export async function sendClosedEmail(ctx: AppContext, accountId: string): Promi
     text:
       `Hi ${firstName(a.owner_name)},\n\nYour Profile Pilot account is closed. ${paid ? "Your subscription is cancelled, so you won't be charged again. " : ""}` +
       `We've removed our access to your Google profile and deleted the photos, review text and drafts we stored. Replies and photos already on Google stay there.\n\n` +
-      `We keep your name, mobile number, email and the record of what you agreed to for ${ctx.config.CONSENT_RETENTION_YEARS} years, as proof that we had your permission to text you. Then we delete those too.\n\n${why}` +
+      `We keep ${KEPT_AFTER_CLOSING} for ${ctx.config.CONSENT_RETENTION_YEARS} years, as proof that we had your permission to text you and of what was paid. Then we delete those too.\n\n${why}` +
       `If you change your mind, you can sign up again any time at ${ctx.config.PUBLIC_BASE_URL}. Questions: ${ctx.config.SUPPORT_EMAIL}\n\nProfile Pilot`,
   });
   if (why) await noteAskedWhy(ctx, a.id);
@@ -322,7 +325,7 @@ export async function sweepOffboarding(ctx: AppContext): Promise<{ requeued: num
     const days = businessDaysBetween(a.deletion_requested_at, now);
     if (days >= REMOVAL_ALERT_BUSINESS_DAYS) {
       overdue++;
-      await ctx.adapters.alerts.send({
+      await alertOnce(ctx, `closing_late:${a.id}`, 0, {
         title: `account closing unfinished after ${days} business days: Google requires removal within ${REMOVAL_DEADLINE_BUSINESS_DAYS}`,
         detail: { accountId: a.id, requestedAt: a.deletion_requested_at.toISOString() },
       });

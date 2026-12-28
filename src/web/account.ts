@@ -71,7 +71,7 @@ ${TIME_ZONES.map(([z, label]) => html`<option value="${z}" ${z === (problem?.tim
 <p class="muted">For a new profile we ask for your permission again before posting anything.</p></div>
 <h2 id="data">Your data</h2>
 <form class="card" method="post" action="/account/export">${csrf}${err("export")}
-<p>Everything we have on your account in one file: your details, permissions, texts, review replies, photo posts${a.plan === "calls" ? ", missed calls" : ""}.</p>
+<p>A copy of your data in one file: your details, permissions, texts, review replies, photo posts${a.plan === "calls" ? ", missed calls" : ""}.</p>
 <button class="btn btn-quiet" type="submit">Download my data</button></form>
 <h2 id="close">Close your account</h2>
 <div class="card"><p>Stops the texts, cancels your subscription, removes our access to Google and deletes your data.</p><a class="btn btn-quiet danger" href="/account/cancel">Cancel account</a></div>`,

@@ -7,7 +7,7 @@ type Alert = { title: string; detail?: Record<string, unknown> };
 
 /** The detail lines, and the console page to open: the reader is on a phone and has only the alert to go by. */
 function alertLines({ detail }: Alert, consoleUrl?: string): string[] {
-  const lines = Object.entries(detail ?? {}).map(([k, v]) => `${k}: ${redact(String(v)).slice(0, 300)}`);
+  const lines = Object.entries(detail ?? {}).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => `${k}: ${redact(String(v)).slice(0, 300)}`);
   const id = String(detail?.accountId ?? "");
   const page = /^[0-9a-f-]{36}$/.test(id) ? `/customers/${id}` : detail?.jobId ? "/jobs" : "";
   return consoleUrl ? [...lines, `Open: ${consoleUrl}${page}`] : lines;

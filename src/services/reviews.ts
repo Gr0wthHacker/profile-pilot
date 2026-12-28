@@ -9,6 +9,7 @@ import { catchUpWord, changeRequest, isBareChange, isLooseYes, isNo, isSkip, isS
 import { clip, clipSentence, fitsSms, hasContact, publicText, reviewerFirstName, reviewerShortName, splitTranslation, stripContactsAndLinks, toSmsText, truncateBytes } from "../lib/text.js";
 import { DAY, HOUR, inQuietHours, nextSendableTime } from "../lib/time.js";
 import { enqueue, type Job } from "../queue/queue.js";
+import { alertOnce } from "./alerting.js";
 import { type Account, businessName, firstName, getAccount, GoogleDisconnectedError, googleAccessToken, isServiceable, requireAccount, waitingOnGoogle } from "./accounts.js";
 import { newestText, type OutboundKind, sendToOwner } from "./messaging.js";
 
@@ -251,7 +252,8 @@ async function draftOutput(ctx: AppContext, account: Account, review: GoogleRevi
     }
   }
   ctx.log.warn("review draft failed", { accountId: account.id, error: (last as Error).message });
-  await ctx.adapters.alerts.send({ title: "review draft failed; sent without a draft", detail: { accountId: account.id, error: (last as Error).message } });
+  // Once an hour, however many reviews an outage hits. And never by a call that can throw: with email down as well, the owner still has to hear about the review.
+  await alertOnce(ctx, "draft_failed", HOUR, { title: "review draft failed; sent without a draft", detail: { accountId: account.id, error: (last as Error).message } });
   return { reply: "" };
 }
 
@@ -1088,7 +1090,7 @@ async function noteIfDenied(ctx: AppContext, account: Account, e: unknown): Prom
   const now = ctx.clock.now();
   const r = await ctx.db.query<{ google_denied_since: Date }>(`UPDATE accounts SET google_denied_since = COALESCE(google_denied_since, $2) WHERE id = $1 RETURNING google_denied_since`, [account.id, now]);
   const from = r.rows[0]!.google_denied_since;
-  if (from.getTime() === now.getTime()) await ctx.adapters.alerts.send({ title: "Google refuses to show a profile", detail: { accountId: account.id, status: err.status } });
+  if (from.getTime() === now.getTime()) await alertOnce(ctx, `denied:${account.id}`, 0, { title: "Google refuses to show a profile", detail: { accountId: account.id, status: err.status } });
   if (now.getTime() - from.getTime() < DAY || inQuietHours(now, account.timezone)) return;
   await sendToOwner(ctx, account, {
     kind: "google_disconnected",

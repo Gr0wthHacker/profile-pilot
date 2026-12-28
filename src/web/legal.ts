@@ -1,5 +1,6 @@
 import { PLAN_PRICE, PLAN_YEARLY_PRICE } from "../services/billing.js";
 import { NOTICE_DAYS } from "../services/announcements.js";
+import { KEPT_AFTER_CLOSING } from "../services/offboarding.js";
 import { smsConsentText } from "../services/onboarding.js";
 import type { SiteFacts } from "./site/content.js";
 import { type Html, html } from "./views.js";
@@ -85,9 +86,9 @@ ${f.calls ? html`<li>Deepgram: turns callers' recorded answers into text.</li>` 
 </ul>
 <p>We may also share information if the law requires it.</p>
 <h2>How long we keep it</h2>
-<p>Photos you text us are deleted from our storage after ${f.retentionDays} days; the ones on Google stay there. We take the location out of a photo before we store it or post it. The companies that carry our texts${f.calls ? ", calls" : ""} and emails hold their own copies for a while, under their own rules, and that includes the photo as you sent it. Captions, reply drafts and the log of texts stay until you close your account. The changes to your hours are deleted after 90 days. We keep the internet address of a sign-up or sign-in for up to 7 days to stop abuse, and the address you agreed from with the record of what you agreed to. Sign-ups that never add a card are deleted after 7 days. What you tell us about how it's going or why you left is deleted after a year.</p>
+<p>Photos you text us are deleted from our storage after ${f.retentionDays} days; the ones on Google stay there. We take the location out of a photo before we store it or post it. The companies that carry our texts${f.calls ? ", calls" : ""} and emails hold their own copies for a while, under their own rules, and that includes the photo as you sent it. Captions, reply drafts and the rest of the log of texts stay until you close your account. The changes to your hours are deleted after 90 days. We keep the internet address of a sign-up or sign-in for up to 7 days to stop abuse, and the address you agreed from with the record of what you agreed to. Sign-ups that never add a card are deleted after 7 days. What you tell us about how it's going or why you left is deleted after a year.</p>
 <p>If we sent you a personal invitation, the name, business, mobile number and email we wrote in it, and any note we made, are deleted from it when you start your trial. If you don't, they are deleted within a day of the invitation ending.</p>
-<p>After you close your account we keep your name, business name, mobile number, email, customer number with Stripe and the record of what you agreed to, with the internet address it came from, for ${f.consentYears} years, as proof that we had your permission to text you and of what was paid, with a scrambled record that you've had a free trial. Then we delete those too.</p>
+<p>After you close your account we keep ${KEPT_AFTER_CLOSING}, with the internet address it came from, for ${f.consentYears} years, as proof that we had your permission to text you and of what was paid, with a scrambled record that you've had a free trial. Then we delete those too.</p>
 ${f.copyDays ? html`<p>Once a week we make an encrypted copy of our database, in case it is ever lost. Copies leave out reviews, reply drafts${f.calls ? ", what callers said" : ""} and photos. Each is deleted after ${f.copyDays} days, so something you delete can stay in a copy until then.</p>
 ` : ""}<h2>Cookies</h2>
 <p>Up to four, all needed for the site to work: one keeps you signed in, one protects the sign-up and sign-in forms, one protects the Google sign-in and, if you came by an invite link, one remembers it. There are no advertising or tracking cookies. We don't follow you across other websites, so the site works the same whether or not your browser sends a do-not-track signal.</p>
