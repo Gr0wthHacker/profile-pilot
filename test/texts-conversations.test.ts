@@ -64,6 +64,8 @@ describe("asking to leave in a sentence", () => {
     await says("how do I cancel?");
     expect(lastText(t)).toContain("to cancel, reply CANCEL");
     expect((await requireAccount(t.ctx, a.id)).sms_opted_out_at).toBeNull();
+    await says("yes"); // to what? They were just told how to cancel
+    expect(posted(t)).toEqual([]);
     await says("yes");
     expect(posted(t)).toEqual([DRAFT]);
   });

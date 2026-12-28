@@ -295,7 +295,7 @@ export async function sendHeldQuestion(ctx: AppContext, accountId: string): Prom
 export const OPT_OUT_CHECK = "Profile Pilot: did you want these texts to stop? Reply STOP and I'll cancel your account. If not, you don't need to do anything.";
 
 /** Texts that end on something a person answers with a yes or a no, though we never wait for an answer to them. */
-const INVITES_AN_ANSWER = /If that was you, all good\.|If that's wrong, open your profile|If you answered them all, great\.|If you didn't answer it, forwarding|Do you mean |^Is that 5 in the morning|If you mean next year|Text LINK for your review link|Reply CATCHUP and I'll|How is Profile Pilot working for you|Text REVIEW or ANSWER/;
+const INVITES_AN_ANSWER = /If that was you, all good\.|If that's wrong, open your profile|If you answered them all, great\.|If you didn't answer it, forwarding|Do you mean |^Is that 5 in the morning|If you mean next year|Text LINK for your review link|Reply CATCHUP and I'll|How is Profile Pilot working for you|Text REVIEW or ANSWER|^Which one\? To |do you want to cancel your account\?|: to cancel, reply CANCEL\./;
 
 /** "Yes" straight after one of these is far more likely about the caller, the card or the phone than about a review further up. */
 const ABOUT_SOMETHING_ELSE = new Set<OutboundKind>(["missed_call", "trial_ending", "billing_notice", "payment_failed", "billing_paused", "google_disconnected", "calls_check", "calls_still_forwarding", "email_problem"]);

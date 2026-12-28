@@ -132,6 +132,24 @@ async function somethingWaits(ctx: AppContext, account: Account): Promise<boolea
   return (await hasAwaitingDraft(ctx, account.id)) || (await hoursOnTop(ctx, account)) !== null;
 }
 
+/**
+ * "Yes", "my account" or "the review" straight after we asked what "cancel it" meant. A yes there must not put the waiting
+ * draft on Google, nor be told that nothing is waiting, and then be charged.
+ */
+async function answersWhichOne(ctx: AppContext, account: Account, text: string, messageId: string | null): Promise<boolean> {
+  if (text.length > 40 || !(isYes(text) || /\b(?:accounts?|subscription|plan|profile pilot|service|texts?|both|all|everything|review|reply|draft|hours)\b/i.test(text))) return false;
+  const last = await newestText(ctx, account.id);
+  if (!last || !ASKED_WHICH.test(last.body) || ctx.clock.now().getTime() - last.at.getTime() > DAY) return false;
+  if (/\b(?:review|reply|draft|hours)\b/i.test(text) && !/\b(?:both|all|everything|account|not|don'?t)\b/i.test(text)) {
+    if (!(await somethingWaits(ctx, account))) return false;
+    await routeInbound(ctx, account, { providerId: "", from: "", to: "", text, media: [] }, last.body.includes("reply NO.") ? "NO" : "SKIP", messageId);
+    return true;
+  }
+  await sendToOwner(ctx, account, { kind: "info", body: `${last.body.startsWith("Which one?") ? "I haven't cancelled or posted anything. " : ""}To cancel Profile Pilot, reply with just the word CANCEL.` });
+  return true;
+}
+const ASKED_WHICH = /^Which one\? To |do you want to cancel your account\?/;
+
 /** Stop a photo they don't want up, and say how far it got. False when there is none left to stop. */
 async function photoTakenBack(ctx: AppContext, account: Account, text: string): Promise<boolean> {
   const how = await takeBackPhoto(ctx, account, namesPhoto(text));
@@ -256,6 +274,7 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
   // A heart or a "." with an hours question on top would otherwise be answered as if it were about the review.
   const wordless = plainText && text !== "" && !/[\p{L}\p{N}]/u.test(text) && (await hoursOnTop(ctx, account)) !== null;
   const aside = plainText ? (asideOf(text) ?? (wordless ? "confused" : null)) : null;
+  if (!sms.media.length && (await answersWhichOne(ctx, account, text, messageId))) return "aside";
   if (aside === "cancel_which" && (await photoTakenBack(ctx, account, text))) return "photo";
   if (aside && ["cancel_how", "cancel_which", "who", "person", "how", "account"].includes(aside) && (await answerAside(ctx, account, aside, text, helpText(ctx)))) return "aside";
 

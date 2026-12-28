@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GoogleApiError } from "../src/adapters/google-live.js";
 import type { BillingEvent, InboundSms } from "../src/adapters/types.js";
+import { draftProblems } from "../src/lib/draft-check.js";
 import { createPgDb } from "../src/db/db.js";
 import { DAY } from "../src/lib/time.js";
 import { enqueue } from "../src/queue/queue.js";
@@ -58,6 +59,52 @@ describe("an owner who changes their mind while Google isn't answering", () => {
     await drain(t.ctx);
     expect(t.mocks.google.posts).toEqual([]);
   });
+});
+
+describe("after 'cancel it'", () => {
+  async function asked(draft: boolean, x = "cancel it") {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    if (draft) {
+      const r = t.mocks.google.addReview({ reviewerName: "Ann Adams", starRating: 5, comment: "Fixed our leak fast.", createTime: t.clock.now() });
+      await enqueue(t.ctx, "review.notification", { accountId: a.id, reviewName: r.name, notificationType: "NEW_REVIEW" });
+      await drain(t.ctx);
+    }
+    t.clock.advance(3 * MINUTE);
+    await ownerTexts(t, x);
+    t.clock.advance(MINUTE);
+    return { t, a };
+  }
+
+  it.each(["yes", "Yes please", "my account", "the account", "both"])("'%s' posts nothing and says how to cancel", async (x) => {
+    for (const draft of [true, false]) {
+      const { t } = await asked(draft);
+      expect(lastText(t)).toContain(draft ? "Which one?" : "do you want to cancel your account?");
+      await ownerTexts(t, x);
+      expect(t.mocks.google.replies).toEqual([]);
+      expect(lastText(t)).toContain("To cancel Profile Pilot, reply with just the word CANCEL.");
+    }
+  });
+
+  it("'the review' skips the review, and the account stays", async () => {
+    const { t, a } = await asked(true);
+    await ownerTexts(t, "the review");
+    expect((await t.ctx.db.query<{ status: string }>(`SELECT status FROM review_drafts`)).rows[0]!.status).toBe("skipped");
+    expect((await requireAccount(t.ctx, a.id)).sms_opted_out_at).toBeNull();
+  });
+
+  it("a yes to 'how do I cancel' isn't a yes to the draft", async () => {
+    const { t } = await asked(true, "how do I cancel?");
+    await ownerTexts(t, "yes");
+    expect(t.mocks.google.replies).toEqual([]);
+    expect(lastText(t)).toContain("Just checking: post the draft reply");
+  });
+});
+
+it("a draft may thank someone for updating their review, and not ask for it", () => {
+  const check = (reply: string) => draftProblems({ reply, reviewText: "UPDATE: they came back and fixed it.", starRating: 5, maxChars: 320 });
+  for (const x of ["Thank you for updating your review, Ann!", "Thanks for taking the time to update your review.", "We appreciate you updating your review."]) expect(check(x), x).toEqual([]);
+  for (const x of ["Please update your review.", "Would you consider changing your rating?"]) expect(check(x), x).toEqual(["asks_to_change"]);
 });
 
 it("a photo that came with others: says so when one of them is on Google already", async () => {
