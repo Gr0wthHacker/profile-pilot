@@ -160,6 +160,7 @@ async function switchNotice(ctx: AppContext, accountId: string, key: string): Pr
   const a = await getAccount(ctx, accountId);
   const at = a && (a.billing_status === "trialing" ? a.trial_ends_at : a.current_period_ends_at);
   if (!a || !at || !["pending", "active"].includes(a.status) || a.offboard_at || !["trialing", "active", "past_due"].includes(a.billing_status)) return undefined;
+  if (a.subscription_ends_at && a.subscription_ends_at.getTime() <= at.getTime() + HOUR) return undefined; // it ends first: no charge to announce
   const sent = await ctx.db.query(`SELECT 1 FROM billing_notices WHERE account_id = $1 AND key = $2`, [accountId, key]);
   return sent.rowCount ? undefined : { account_id: accountId, kind: "switched", key, charge_at: at };
 }
