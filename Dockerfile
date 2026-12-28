@@ -1,4 +1,4 @@
-# Build and run Profile Pilot. Not deployed anywhere yet; see README "Deploying".
+# Build and run Profile Pilot. Not deployed anywhere yet; see README "Deploying to Render".
 FROM node:24-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
