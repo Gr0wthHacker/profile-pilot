@@ -81,7 +81,7 @@ describe("an invite link", () => {
     const r = await b.go("GET", "/pricing");
     expect(r.headers["cache-control"]).toBe("public, max-age=300");
     expect(r.headers["set-cookie"]).toBeUndefined();
-    expect((await b.go("GET", "/privacy")).body).toContain("one remembers your invite if a link brought you one");
+    expect((await b.go("GET", "/privacy")).body).toContain("if you came by an invite link, one remembers it");
   });
 });
 

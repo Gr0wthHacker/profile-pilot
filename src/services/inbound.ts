@@ -5,7 +5,7 @@ import { mentionsHours, parseHours } from "../lib/hours-parse.js";
 import { asideOf, holdsPhoto, isAutoReply, looksLikeLateReply, namesPhoto, soundsLikeAReply, takesPhotoBack } from "../lib/owner-talk.js";
 import { catchUpWord, changeRequest, isLooseYes, isMaybeYes, isNo, isRefundRequest, isSkip, isStopPhrase, isTapback, isWrongNumber, isYes, mentionsOptOut, noticeAnswer, saysPost } from "../lib/replies.js";
 import { DAY, localParts, shortDate } from "../lib/time.js";
-import { catchUpTrialReminder } from "./billing.js";
+import { catchUpTrialReminder, paidUntil } from "./billing.js";
 import { alertOnce } from "./alerting.js";
 import { completeMobileChange, declineMobileChange, pendingMobileChange } from "./details.js";
 import { type Account, findByMobile, isServiceable, recordConsent } from "./accounts.js";
@@ -312,6 +312,7 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
     const first = two.answer && !(hoursOpen && two.command && !isLinkText(two.command)) ? await routeInbound(ctx, account, sms, two.answer, messageId) : null;
     return two.command ? routeInbound(ctx, account, sms, two.command, messageId) : first!;
   }
+  if (aside === "person") await noteQuestion(ctx, messageId, text);
   if (aside && (await answerAside(ctx, account, aside, text, helpText(ctx)))) return "aside";
   if (isMaybeYes(text)) {
     // "Cool", "fine": with a question waiting we ask what they mean, and otherwise it needs no answer.
@@ -372,8 +373,13 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
   if (mentionsHours(text)) return explainHours(ctx, account, "I haven't changed anything.");
 
   if (isLooseYes(text) && (await newestText(ctx, account.id))?.kind === "missed_call") return "other"; // "ok": they've seen it
-  await noteQuestion(ctx, messageId, text);
-  if (await mayAutoReply(ctx, account)) {
+  if (await noteQuestion(ctx, messageId, text)) {
+    if (await hitRateLimit(ctx, `question:${account.id}`, 2, DAY)) return "other"; // told twice today already: it's on the list all the same
+    await sendToOwner(ctx, account, {
+      kind: "info",
+      body: `I can't help with that by text, so I've passed it on. A person will read it and email you. You can also write to ${ctx.config.SUPPORT_EMAIL}. Reply HELP for what I can do here.`,
+    });
+  } else if (await mayAutoReply(ctx, account)) {
     await sendToOwner(ctx, account, {
       kind: "info",
       body: "Nothing is waiting on you right now. Text me a job photo and I'll post it to Google, and new review drafts will come here. Reply HELP for more.",
@@ -529,9 +535,11 @@ async function handleStop(ctx: AppContext, account: Account, messageId: string |
     const graceLeft = at.getTime() - now.getTime() > 3600_000;
     const when = graceLeft ? ` on ${shortDate(localParts(at, account.timezone))}` : " now";
     const undo = graceLeft ? " Changed your mind? Reply START before then." : "";
+    const until = paidUntil(ctx, account, at);
+    const paid = until && graceLeft ? ` You've paid until ${until}: to keep that time, reply START, then cancel at ${ctx.config.PUBLIC_BASE_URL}/history` : "";
     await sendToOwner(tc, { ...account, sms_opted_out_at: now }, {
       kind: "stop_confirm",
-      body: `Profile Pilot: you're unsubscribed and won't get more texts. Your account will be cancelled and our access to your Google profile removed${when}.${undo}`,
+      body: `Profile Pilot: you're unsubscribed and won't get more texts. Your account will be cancelled and our access to your Google profile removed${when}.${undo}${paid}`,
     });
     await scheduleCancellation(tc, account.id, "owner texted STOP", at);
   });

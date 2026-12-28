@@ -43,7 +43,7 @@ ${a.operator_hold_at ? html`<div class="banner" role="status"><strong>Your accou
 ${waiting ? html`<p>Waiting for a YES from <strong>${waiting}</strong>.</p>` : ""}
 <label for="new_mobile">New mobile number</label>
 <input id="new_mobile" name="mobile" type="tel" inputmode="tel" autocomplete="tel" maxlength="40" required value="${typed("mobile")}" ${bad("mobile")}>
-<p class="muted">We'll text the new number to confirm. By asking, you agree to get account texts there (review drafts, photo confirmations, account alerts, a Monday summary). Msg frequency varies. Msg &amp; data rates may apply. Reply HELP for help, STOP to cancel.</p>
+<p class="muted">We'll text the new number to confirm. By asking, you agree to get account texts there: review drafts, photo confirmations and reminders, questions about your hours, alerts about your Google profile, a weekly summary,${a.plan === "calls" ? " missed-call alerts," : ""} a question about how it's working for you, and setup and billing notices. Msg frequency varies. Msg &amp; data rates may apply. Reply HELP for help, STOP to cancel.</p>
 <button type="submit">Text my new number</button></form>
 ${waiting ? html`<form method="post" action="/account/mobile/cancel">${csrf}<button class="btn btn-quiet" type="submit">Keep my old number</button></form>` : ""}
 <h2 id="email">Email</h2>

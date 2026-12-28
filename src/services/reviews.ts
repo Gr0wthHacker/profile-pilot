@@ -446,7 +446,7 @@ export async function promptNext(ctx: AppContext, accountId: string, opts: { upd
       body = rejectedBody(draft, who);
     } else {
       const behind = await t.query<{ n: number }>(`SELECT count(*)::int AS n FROM review_drafts WHERE account_id = $1 AND status = 'queued' AND NOT catch_up`, [accountId]);
-      body = promptBody(draft, stored, who, { updated: opts.updated, again: opts.again, behind: Number(behind.rows[0]?.n ?? 0), now });
+      body = promptBody(draft, stored, who, { updated: opts.updated, again: opts.again, windowHours: ctx.config.APPROVAL_WINDOW_HOURS, behind: Number(behind.rows[0]?.n ?? 0), now });
     }
     await sendToOwner(ctx, account, { kind: "review_prompt", body, containsApiContent: true, db: t });
     await enqueue(ctx, "review.expire", { draftId: draft.id }, { runAt: expiresAt, db: t });
@@ -476,11 +476,11 @@ function cautionFor(stored: StoredReview | null, stars: number | null): string {
   return LEGAL.test(words) ? "\n\nThis one mentions legal trouble or an injury. Think about asking your insurer or a lawyer before you reply." : "";
 }
 
-function promptBody(draft: ReviewDraft, stored: StoredReview | null, who: string, o: { updated?: boolean; again?: boolean; behind: number; now: Date }): string {
+function promptBody(draft: ReviewDraft, stored: StoredReview | null, who: string, o: { updated?: boolean; again?: boolean; windowHours: number; behind: number; now: Date }): string {
   // The sample at setup is for the newest unanswered review, which can be months old.
   const old = stored && o.now.getTime() - Date.parse(stored.createTime) > NOT_NEW_AFTER_MS;
   const age = (draft.catch_up && stored) || old ? "Older" : "New";
-  const lead = o.updated ? `${capitalize(who)} updated their review, ${starsText(draft.star_rating)}` : `${o.again ? "That draft expired after 48 hours, so nothing was posted. Here it is again. " : ""}${age} ${draft.star_rating}-star review from ${who}`;
+  const lead = o.updated ? `${capitalize(who)} updated their review, ${starsText(draft.star_rating)}` : `${o.again ? `That draft expired after ${o.windowHours} hours, so nothing was posted. Here it is again. ` : ""}${age} ${draft.star_rating}-star review from ${who}`;
   const head = `${lead}${excerptOf(stored)}`;
   const behind = o.behind ? ` ${o.behind} more ${o.behind === 1 ? "review is" : "reviews are"} waiting after this one.` : "";
   if (!draft.draft_text) return `${head}\n\nI couldn't write a draft this time. Text the reply you'd like posted and I'll read it back first, or reply SKIP.${behind}`;
@@ -824,7 +824,7 @@ export async function showWaitingReview(ctx: AppContext, account: Account): Prom
       ? `${draft.star_rating ?? ""}-star review from ${who}${excerptOf(stored)}\n\nYour reply, not posted yet: "${draft.pending_edit}"\n\nReply YES to post it, NO to keep the original draft, or text a different reply.`
       : draft.reply_state === "REJECTED"
         ? rejectedBody(draft, who)
-        : promptBody(draft, stored, who, { behind: 0, now });
+        : promptBody(draft, stored, who, { windowHours: ctx.config.APPROVAL_WINDOW_HOURS, behind: 0, now });
     await sendToOwner(tc, account, { kind: "review_prompt", body, containsApiContent: true });
     await enqueue(tc, "review.expire", { draftId: draft.id }, { runAt: expiresAt });
     return true;

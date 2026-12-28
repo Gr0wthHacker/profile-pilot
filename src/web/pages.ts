@@ -7,7 +7,7 @@ import { localParts, localTime, shortDate } from "../lib/time.js";
 import { type Account, getAccount, isServiceable, needsCheckout, recordConsent, releaseMobile, saidStop, ValidationError } from "../services/accounts.js";
 import { checkResumeToken, SIGN_IN_NEXT, type SignInNext, signInNext, startSignIn, startSignup, useResumeToken, validateSignup } from "../services/signup.js";
 import { hitRateLimit } from "../services/ratelimit.js";
-import { allowedPlan, annualOffered, applyCheckoutReturn, handleBillingEvent, ownPrice, priceLabel, renewalWords, secondBusinessNote, startCheckout, trialDaysFor } from "../services/billing.js";
+import { allowedPlan, annualOffered, applyCheckoutReturn, handleBillingEvent, ownPrice, paidUntil, priceLabel, renewalWords, secondBusinessNote, startCheckout, trialDaysFor } from "../services/billing.js";
 import { maskPhone } from "../services/messaging.js";
 import { requestCancellation, undoScheduledCancellation } from "../services/offboarding.js";
 import { AUTO_REPLY_TEXT, CONSENT_TEXT, connectGoogle, FREE_NOTICE, giveConsent, listLocationsFor, onboardingStep, selectLocation, NoProfilesError, sendOptInPrompt, startByTextLine, TEXTS_NEEDED, UserFacingError } from "../services/onboarding.js";
@@ -782,6 +782,7 @@ ${photos.rows.length ? html`<h2>Photos posted</h2><div class="card"><ul class="l
     const a = await current(req);
     if (!a) return reply.redirect("/login?next=cancel");
     if (a.status === "cancelled") return reply.redirect("/onboarding"); // closing already
+    const keeps = paidUntil(ctx, a);
     return send(
       reply,
       page(
@@ -789,7 +790,7 @@ ${photos.rows.length ? html`<h2>Photos posted</h2><div class="card"><ul class="l
         html`<h1>Cancel Profile Pilot?</h1><div class="card">
 <p>We'll stop texting you, cancel your subscription, remove our access to your Google profile, and delete the photos and review text we stored. Replies and photos already on Google stay there.</p>
 ${a.billing_status === "none" || a.billing_status === "trialing" ? "" : html`<p>${ctx.config.REFUND_POLICY_TEXT}</p>`}
-<p>This happens straight away and can't be undone.${a.status === "active" ? html` If you want a copy of your data first, <a href="/account#data">download it</a>.` : ""}</p>
+<p>This happens straight away and can't be undone.${keeps ? html` You've paid until ${keeps}, and that time is lost. To keep it, cancel under Manage billing on <a href="/history">your history page</a> instead.` : ""}${a.status === "active" ? html` If you want a copy of your data first, <a href="/account#data">download it</a>.` : ""}</p>
 <p class="muted">We keep your name, mobile number, email and the record of what you agreed to for ${ctx.config.CONSENT_RETENTION_YEARS} years, as proof that we had your permission to text you. Then we delete those too.</p>
 <form method="post" action="/account/cancel"><input type="hidden" name="csrf" value="${csrfFor(a)}"><button class="btn danger btn-quiet" type="submit">Yes, cancel my account</button></form>
 <p><a class="btn btn-quiet" href="${a.status === "active" ? "/history" : "/onboarding"}">Keep my account</a></p></div>`,

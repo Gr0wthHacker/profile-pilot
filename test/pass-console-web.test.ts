@@ -76,10 +76,10 @@ describe("a question the app can't answer", () => {
     t.clock.advance(HOUR);
     await ownerTexts(t, "can you change my phone number on google?");
     t.clock.advance(HOUR);
-    await ownerTexts(t, "hello, is anyone there?"); // the stock answer goes once a day: this one gets silence
+    await ownerTexts(t, "and my photo is wrong there too, can you help?");
     const [q] = (await needsYou(t.ctx)).filter((n) => n.kind === "question");
     expect(q).toMatchObject({ accountId: a.id, daily: true });
-    expect(q!.text).toContain("is anyone there?");
+    expect(q!.text).toContain("can you help?");
     expect(q!.text).toContain("and 1 more");
     t.clock.advance(20 * HOUR);
     const mail = (await buildDigest(t.ctx))!;

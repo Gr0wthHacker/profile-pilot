@@ -269,7 +269,7 @@ describe("answers that come late", () => {
     await says("YES", undefined, 10 * MINUTE);
     expect(lastText(t)).toBe("There's nothing waiting for an answer, so I haven't posted or changed anything.");
     await says("does this work on facebook", undefined, 10 * MINUTE);
-    expect(lastText(t)).toContain("I didn't get that, and nothing is waiting on you.");
+    expect(lastText(t)).toContain("A person will read it and email you.");
     for (let i = 0; i < 10; i++) await says("does this work on facebook", undefined, 10 * MINUTE);
     expect(textsTo(t).length).toBeLessThanOrEqual(4);
   });

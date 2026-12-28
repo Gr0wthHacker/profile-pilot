@@ -213,8 +213,9 @@ export const STATE_SQL = `CASE
 
 export const NAME_SQL = `COALESCE(a.google_location_title, a.business_name, a.owner_name)`;
 
-/** What one account pays us a month. */
-function monthlyPrice(plan: string, interval: string): number {
+/** What one account pays us a month: its own price where Stripe told us, else today's list price. */
+function monthlyPrice(plan: string, interval: string, cents: number | null): number {
+  if (cents !== null) return cents / 100 / (interval === "year" ? 12 : 1);
   const p: Plan = plan === "calls" ? "calls" : "pilot";
   return interval === "year" ? PLAN_YEARLY_PRICE[p] / 12 : PLAN_PRICE[p];
 }
@@ -259,12 +260,12 @@ export async function overview(ctx: AppContext): Promise<Overview> {
   const by = new Map(states.rows.map((r) => [r.state, r]));
 
   // Money: accounts still open, by what Stripe last said. A paused subscription collects nothing, so it isn't income.
-  const money = await ctx.db.query<{ billing_status: string; plan: string; billing_interval: string; n: number }>(
-    `SELECT billing_status, plan, billing_interval, count(*)::int AS n FROM accounts
+  const money = await ctx.db.query<{ billing_status: string; plan: string; billing_interval: string; price_cents: number | null; n: number }>(
+    `SELECT billing_status, plan, billing_interval, price_cents, count(*)::int AS n FROM accounts
      WHERE status IN ('pending', 'active') AND offboard_at IS NULL AND billing_paused_at IS NULL AND billing_status IN ('active', 'past_due', 'unpaid', 'trialing')
-     GROUP BY 1, 2, 3`,
+     GROUP BY 1, 2, 3, 4`,
   );
-  const sum = (statuses: string[]) => money.rows.filter((r) => statuses.includes(r.billing_status)).reduce((t, r) => t + num(r.n) * monthlyPrice(r.plan, r.billing_interval), 0);
+  const sum = (statuses: string[]) => money.rows.filter((r) => statuses.includes(r.billing_status)).reduce((t, r) => t + num(r.n) * monthlyPrice(r.plan, r.billing_interval, r.price_cents), 0);
 
   const people = (
     await ctx.db.query<{ closed_month: number; fresh: number; lost: number; ended: number; paid: number; unfinished: number; disconnected: number }>(

@@ -184,7 +184,7 @@ describe("changing hours by text", () => {
   it("an ordinary text is not an hours command, and a half-readable one gets the how-to", async () => {
     const { t } = await setup();
     await ownerTexts(t, "Closed deals fast, thanks!");
-    expect(lastText(t)).toContain("Nothing is waiting on you");
+    expect(lastText(t)).toContain("I can't help with that by text");
     await ownerTexts(t, "closed early Friday");
     expect(lastText(t)).toContain("I couldn't tell which day or times you mean. To change one day's hours");
     await ownerTexts(t, "hours");

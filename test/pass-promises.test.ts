@@ -179,7 +179,7 @@ describe("promises about privacy and signing in", () => {
     }
     const privacy = words((await fresh.go("GET", "/privacy")).body);
     expect(privacy).toContain("Up to four, all needed for the site to work");
-    expect(privacy).toContain("one remembers your invite if a link brought you one");
+    expect(privacy).toContain("if you came by an invite link, one remembers it");
     expect([...seen].filter((c) => c.includes("invite"))).toHaveLength(1); // sign-up is open to everyone here
     expect(seen.size).toBeLessThanOrEqual(4);
     await b.close();
@@ -190,7 +190,7 @@ describe("promises about privacy and signing in", () => {
     const t = await createTestEnv();
     const b = await toTexting(t, true);
     const privacy = words((await b.go("GET", "/privacy")).body);
-    expect(privacy).toContain("kept for up to 7 days to stop abuse. The one you gave a permission from stays with the record of it.");
+    expect(privacy).toContain("for up to 7 days to stop abuse, and the address you agreed from with the record of what you agreed to");
     expect((await t.ctx.db.query(`SELECT 1 FROM rate_events WHERE bucket LIKE '%:ip:%'`)).rowCount).toBeGreaterThan(0);
     t.clock.advance(7 * DAY + HOUR);
     await purgeExpired(t.ctx);

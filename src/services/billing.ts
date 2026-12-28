@@ -2,7 +2,7 @@ import type { BillingEvent, BillingInterval, Plan } from "../adapters/types.js";
 import { callsCaughtSoFar } from "../calls/service.js";
 import { type AppContext, inTx } from "../context.js";
 import type { Db } from "../db/db.js";
-import { DAY, HOUR, isoDate, localParts, nextSendableTime, shortDate } from "../lib/time.js";
+import { DAY, HOUR, isoDate, localParts, longDate, nextSendableTime, shortDate } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
 import { alertOnce } from "./alerting.js";
 import { type Account, getAccount, isServiceable, recordConsent, requireAccount } from "./accounts.js";
@@ -58,6 +58,13 @@ export async function nextAmount(ctx: AppContext, a: Account): Promise<string> {
     ctx.log.warn("could not ask Stripe for the next charge", { accountId: a.id, error: (e as Error).message });
     return usual;
   }
+}
+
+/** The day a customer has paid up to, when closing now (or at `closing`) would throw away more than a week of it. */
+export function paidUntil(ctx: AppContext, a: Account, closing: Date = ctx.clock.now()): string | null {
+  const end = a.current_period_ends_at;
+  if (a.billing_status !== "active" || !end || end.getTime() - closing.getTime() <= 7 * DAY) return null;
+  return longDate(localParts(end, a.timezone));
 }
 
 /**

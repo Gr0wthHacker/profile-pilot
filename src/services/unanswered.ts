@@ -16,6 +16,9 @@ export function wantsAnAnswer(text: string): boolean {
   return t.includes("?") || t.split(/\s+/).length >= 3;
 }
 
-export async function noteQuestion(ctx: AppContext, messageId: string | null, text: string): Promise<void> {
-  if (messageId && wantsAnAnswer(text)) await ctx.db.query(`UPDATE messages SET kind = $2 WHERE id = $1 AND kind = 'owner_text'`, [messageId, OWNER_QUESTION]);
+/** True when it is a question a person has to answer, now on the operator's list. */
+export async function noteQuestion(ctx: AppContext, messageId: string | null, text: string): Promise<boolean> {
+  if (!messageId || !wantsAnAnswer(text)) return false;
+  await ctx.db.query(`UPDATE messages SET kind = $2 WHERE id = $1 AND kind = 'owner_text'`, [messageId, OWNER_QUESTION]);
+  return true;
 }
