@@ -133,7 +133,7 @@ export function registerPages(app: FastifyInstance, ctx: AppContext): void {
     }
     return send(
       reply,
-      checkEmailPage(siteFacts(ctx), personal ? `/start?invite=${personal.invite.token}` : undefined),
+      checkEmailPage(siteFacts(ctx), personal ? `/start?invite=${personal.invite.token}` : undefined, b.email?.trim()),
     );
   });
 

@@ -20,6 +20,7 @@ export function siteFacts(ctx: AppContext): SiteFacts {
     trialDays: c.TRIAL_DAYS,
     retentionDays: c.API_CONTENT_RETENTION_DAYS,
     callRetentionDays: c.CALL_RECORDING_RETENTION_DAYS,
+    callHoursMax: Math.floor(c.CALLS_MINUTES_MAX / 60),
     approvalHours: c.APPROVAL_WINDOW_HOURS,
     stopGraceDays: c.STOP_GRACE_DAYS,
     summaryHour: `${h % 12 || 12} ${h < 12 ? "AM" : "PM"}`,

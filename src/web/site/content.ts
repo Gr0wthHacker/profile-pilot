@@ -15,6 +15,8 @@ export type SiteFacts = {
   trialDays: number;
   retentionDays: number;
   callRetentionDays: number;
+  /** Hours of answered calls in a month after which a line takes no more messages (CALLS_MINUTES_MAX). */
+  callHoursMax: number;
   approvalHours: number;
   stopGraceDays: number;
   summaryHour: string;
@@ -293,6 +295,7 @@ export function faqs(f: SiteFacts): FaqGroup[] {
           q: "What do I need to start?",
           a: [
             "A Google Business Profile that Google has verified, the Google account that owns or manages it, a US mobile number and a card for the trial.",
+            ...(f.inviteOnly ? [`Sign-up is by invitation for now, so you also need an invite code. To ask for one, write to ${f.supportEmail}.`] : []),
             "If you don't have a profile yet, set one up and verify it with Google first. It's free, and you don't need us for that part.",
           ],
         },
@@ -469,15 +472,24 @@ export function faqs(f: SiteFacts): FaqGroup[] {
         {
           id: "q-card",
           q: "Why do you need a card for a free trial?",
-          a: [`It lets the service carry on without a gap if you like it, and it helps stop fake sign-ups. You aren't charged for the first ${f.trialDays} days. The trial starts when you add the card, so finish setting up soon after.${f.unfinishedCancelled ? " If you never finish, we cancel the trial and don't charge you." : ""} We email you a week before it ends and text you two days before, with the date and the price.`],
+          a: [`It lets the service carry on without a gap if you like it, and it helps stop fake sign-ups. You aren't charged for the first ${f.trialDays} days. The trial starts when you add the card, so finish setting up soon after.${f.unfinishedCancelled ? " If you never finish, we cancel the trial and don't charge you." : ""} We ${f.trialDays >= 8 ? "email you a week before it ends and " : ""}text you two days before${f.trialDays >= 8 ? "" : " it ends"}, with the date and the price.`],
         },
+        ...(f.calls || f.pilotYearly
+          ? [
+              {
+                id: "q-switch",
+                q: `Can I change ${f.calls ? "plans" : "between monthly and yearly"} later?`,
+                a: [`Yes. Sign in and open Manage billing, or write to ${f.supportEmail} and we'll help.${f.calls ? " If you go down to Pilot, we text you the code that turns call forwarding off." : ""}`],
+              },
+            ]
+          : []),
         {
           id: "q-cancel",
           q: "How do I cancel?",
           home: true,
           a: [
             `Text CANCEL or STOP, or use the cancel button on the website. By text, we stop texting and posting at once. The account closes ${f.stopGraceDays} days later, or just before your next charge if that's sooner. Text START before then to keep it.`,
-            "On the website it closes right away.",
+            "On the website it closes right away. Either way the service stops then, even if you've paid for more time. To keep it until the end of what you've paid for, sign in, open Manage billing and cancel there instead.",
             "Replies and photos already on Google stay there. They're yours.",
           ],
         },
@@ -492,7 +504,7 @@ export function faqs(f: SiteFacts): FaqGroup[] {
           q: "What happens to my data?",
           a: [
             `We delete our copy of each review after ${f.retentionDays} days. When you leave, we remove our access to your Google profile and delete your stored photos, review text and drafts. Your Google sign-in is stored encrypted, and we don't sell your data.`,
-            `After you leave we keep your name, contact details and the record of your permissions for ${f.consentYears} years, plus a scrambled record that you've had a trial. Then we delete those too. While you're with us you can download a copy of your data on your account page.`,
+            `After you leave we keep your name, business name, contact details and the record of your permissions for ${f.consentYears} years, plus a scrambled record that you've had a trial. Then we delete those too. While you're with us you can download a copy of your data on your account page.`,
           ],
         },
         {

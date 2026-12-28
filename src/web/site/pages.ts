@@ -4,7 +4,7 @@ import { esc, type Html, html } from "../views.js";
 import { assetUrl } from "./assets.js";
 import { type FaqGroup, faqs, PRICE, type SiteFacts, T, TRADES, YEARLY } from "./content.js";
 import { nav, sitePage } from "./layout.js";
-import { crosses, demoData, type FormValues, list, listing, msg, phone, plans, scene, signupForm, stars, tick } from "./parts.js";
+import { byInvite, crosses, demoData, type FormValues, list, listing, msg, phone, plans, scene, signupForm, stars, tick } from "./parts.js";
 
 /** The public pages. Copy rule: say only what the code does today. */
 
@@ -31,7 +31,7 @@ export function homePage(f: SiteFacts, token: string, values: FormValues = {}): 
 <h1>Your Google reviews, answered by text.</h1>
 <p class="lead">When a customer leaves a review, we write the reply and text it to you. Text back YES and it's posted. Send us a job photo and we put that on your Google Business Profile too. No app to learn.</p>
 <p class="cta"><a class="btn" href="/start">Start free trial</a><a class="btn btn-line" href="/how-it-works">See how it works</a></p>
-<p class="price-line">Free for ${f.trialDays} days, then $${PRICE.pilot} a month. You need a card to start. Text CANCEL any time.</p>
+<p class="price-line">Free for ${f.trialDays} days, then $${PRICE.pilot} a month. You need a card to start. Text CANCEL any time.${byInvite(f)}</p>
 </div>
 <div class="stage" id="demo">
 <fieldset class="trades" id="trades"><legend>Try it as the owner. What's your trade?</legend><div class="trade-row">
@@ -300,7 +300,7 @@ ${faqItems([
 <section class="band ink" id="leaving"><div class="wrap split top">
 <div><h2>Leaving is one text</h2>
 <p>Text CANCEL or STOP and we stop texting and posting at once. The account closes ${f.stopGraceDays} days later, or just before your next charge if that's sooner. Changed your mind? Text START before then and your account carries on.</p>
-<p>You can also cancel on the website, and that closes it right away.</p>${f.calls ? html`<p>On Pilot + Calls, your line keeps taking messages until the account closes, and those come by email. Then we send the code that turns forwarding off. Until you dial it, callers hear that the line can't take a message. Dial it soon: after 60 days we give the number up, and calls could reach someone else.</p>` : ""}</div>
+<p>You can also cancel on the website, and that closes it right away. Paid up and want to use the rest first? Cancel under Manage billing instead, and it runs to the end of the month or year you paid for.</p>${f.calls ? html`<p>On Pilot + Calls, your line keeps taking messages until the account closes, and those come by email. Then we send the code that turns forwarding off. Until you dial it, callers hear that the line can't take a message. Dial it soon: after 60 days we give the number up, and calls could reach someone else.</p>` : ""}</div>
 <div><h3>When the account closes</h3>${list(["We remove our access to your Google profile.", "Your subscription is cancelled.", "Stored photos, review text and drafts are deleted.", "Replies and photos already on Google stay there."])}</div>
 </div></section>
 ${closing(f)}`;
@@ -346,7 +346,7 @@ export function guidePage(f: SiteFacts): string {
 <div><h2>Good habits</h2>${list(["Answer within a couple of days, while they remember you.", "Answer the good ones too, not only the complaints.", "If you're annoyed, write it now and post it tomorrow.", "Read it out loud. If you wouldn't say it at their door, change it."])}</div>
 </div></section>
 
-<section class="band canary closing"><div class="wrap"><h2>Or have the reply written for you.</h2><p>Profile Pilot texts you a reply to each new review. You text back YES and it's posted. Free for ${f.trialDays} days, then $${PRICE.pilot} a month.</p><p class="cta"><a class="btn" href="/start">Start free trial</a><a class="btn btn-line" href="/#demo">Try it on the home page</a></p></div></section>`;
+<section class="band canary closing"><div class="wrap"><h2>Or have the reply written for you.</h2><p>Profile Pilot texts you a reply to each new review. You text back YES and it's posted. Free for ${f.trialDays} days, then $${PRICE.pilot} a month.${byInvite(f)}</p><p class="cta"><a class="btn" href="/start">Start free trial</a><a class="btn btn-line" href="/#demo">Try it on the home page</a></p></div></section>`;
   return sitePage(f, { path: "/reply-to-google-reviews", title: "How to reply to Google reviews: 10 examples for the trades | Profile Pilot", description: "Ten example replies to good and bad Google reviews, for plumbers, HVAC, electricians, roofers and landscapers. Plus how to post one and what to leave out.", top: "canary", jsonLd: [crumbs(f, "/reply-to-google-reviews", "How to reply to Google reviews")] }, body);
 }
 
@@ -355,6 +355,8 @@ export function guidePage(f: SiteFacts): string {
 export function callsPage(f: SiteFacts): string {
   const biz = plumbing.business;
   const slot = "0000000000";
+  // What holds for any carrier is said once, under the codes.
+  const everyPhone = forwardingSteps("AT&T", slot).tips;
   const code = (c: string): Html => {
     const [a, b] = c.split(slot);
     return b === undefined ? html`<code>${c}</code>` : html`<code>${a}<i>your line</i>${b}</code>`;
@@ -405,10 +407,10 @@ ${CARRIER_CHOICES.map((c, i) => {
 ${s.pickOne ? html`<p>${c === "Other carrier" ? "Dial the one for the network your phone runs on." : `${c} phones can run on more than one network, so your setup page shows both.`}</p>` : ""}
 ${s.dial.length ? html`<ul class="codes">${s.dial.map((d) => html`<li>${code(d.code)}<span>${d.what}</span></li>`)}</ul>` : ""}
 ${s.turnOff ? html`<p>To turn it off again: <code>${s.turnOff}</code></p>` : ""}
-${s.tips.slice(s.dial.length ? 2 : 0).map((t) => html`<p class="fine">${t}</p>`)}</section>`;
+${s.tips.filter((t) => !everyPhone.includes(t)).map((t) => html`<p class="fine">${t}</p>`)}</section>`;
   })}
 </div>
-<p><strong>Two settings to check.</strong> On an iPhone, turn off Live Voicemail. On a Google Pixel, turn off automatic Call Screen. Either one can pick up before the call is forwarded.</p></div></details></div>
+<h3>Check these settings first</h3>${list(everyPhone)}</div></details></div>
 <div class="two">
 <div><h3>Then test it</h3><p>Tap a button on your setup page and we call you. Let it ring. If the call reaches your Profile Pilot line, forwarding works and we text you to say so. If it doesn't, we text you what to try next.</p></div>
 <div><h3>Turn it off any time</h3><p>One more code sends missed calls back to your own voicemail. It's on your setup page, and we text it to you if you leave.</p></div>
@@ -426,6 +428,7 @@ export function pricingPage(f: SiteFacts): string {
 <section class="band canary page-top"><div class="wrap">
 <h1>${f.calls ? `$${PRICE.pilot} a month, or $${PRICE.calls} with missed calls.` : `One plan, $${PRICE.pilot} a month.`}</h1>
 <p class="lead">Free for ${f.trialDays} days. After that it's a flat price, however many reviews you get or photos you send. No contract and no setup fee.</p>
+<h2 class="sr">${f.calls ? "The two plans" : "The plan"}</h2>
 ${plans(f)}
 <p class="fine center">Prices in US dollars. One business profile per account, and one free trial per person and business. Your phone company's message rates apply.</p>
 </div></section>
@@ -446,7 +449,7 @@ ${faqItems(billing)}
 <p><a class="more" href="/questions">All questions</a></p>
 </div></section>
 ${closing(f)}`;
-  return sitePage(f, { path: "/pricing", title: `Google review replies from $${PRICE.pilot} a month: pricing | Profile Pilot`, description: `Pilot is $${PRICE.pilot} a month${f.calls ? ` and Pilot + Calls is $${PRICE.calls} a month` : ""}, after a ${f.trialDays}-day free trial. See what's included and how the trial works.`, top: "canary", jsonLd: [crumbs(f, "/pricing", "Pricing")] }, body);
+  return sitePage(f, { path: "/pricing", title: `Google review replies ${f.calls ? "from" : "for"} $${PRICE.pilot} a month: pricing | Profile Pilot`, description: `Pilot is $${PRICE.pilot} a month${f.calls ? ` and Pilot + Calls is $${PRICE.calls} a month` : ""}, after a ${f.trialDays}-day free trial. See what's included and how the trial works.`, top: "canary", jsonLd: [crumbs(f, "/pricing", "Pricing")] }, body);
 }
 
 // ---------- Questions ----------
@@ -485,7 +488,7 @@ export function startPage(f: SiteFacts, token: string, error?: string, values: F
   const body = html`
 <section class="band canary page-top fill"><div class="wrap start-grid">
 <div class="start-intro"><h1>Start your free trial</h1>
-${f.invited ? html`<p class="lead">${f.invited.name ? `${f.invited.name}, your` : "Your"} first ${f.trialDays} days are free.</p>` : ""}<p class="lead">Tell us where to reach you, and finish the rest from the link we email you.</p></div>
+${f.invited ? html`<p class="lead">${f.invited.name ? `${f.invited.name}, your` : "Your"} first ${f.trialDays} days are free.</p>` : ""}<p class="lead">Tell us where to reach you, and finish the rest from the link we email you.${byInvite(f)}</p></div>
 <div class="start-form">${signupForm(f, token, error, values)}</div>
 <div class="start-next"><h2 class="small">What happens next</h2>
 <ol class="next">${setupSteps(f).slice(1).map(([h, p]) => html`<li><span><strong>${h}.</strong> ${p}</span></li>`)}</ol>
@@ -501,13 +504,14 @@ export function plainPage(f: SiteFacts, path: string, title: string, description
 }
 
 /** The answer to every sign-up, whether or not the number already has an account. */
-export function checkEmailPage(f: SiteFacts, form = "/start"): string {
+export function checkEmailPage(f: SiteFacts, form = "/start", typed?: string): string {
   return plainPage(
     f,
     "/signup",
     "Check your email",
     "Your setup link is on its way.",
-    html`<h1>Check your email</h1><p class="lead">We've emailed you a link to continue setting up Profile Pilot. It works once and expires after an hour.</p>
+    html`<h1>Check your email</h1><p class="lead">We've emailed you a link to continue setting up Profile Pilot. It works once and expires after an hour.</p>${typed ? html`
+<p>You gave us <strong>${typed}</strong>. Not right? <a href="${form}">Fill in the form again</a>.</p>` : ""}
 <p>If that mobile number already has a Profile Pilot account, the link goes to the email address on that account instead. Nothing arrived after a few minutes? Check your spam folder, or <a href="${form}">sign up again</a>.</p>`,
     true,
   );
@@ -519,7 +523,7 @@ export function notFoundPage(f: SiteFacts): string {
 
 function closing(f: SiteFacts, about: "reviews" | "calls" = "reviews"): Html {
   const [head, price] = about === "calls" ? ["Catch the next call you miss.", PRICE.calls] : ["Try it on your next review.", PRICE.pilot];
-  return html`<section class="band canary closing"><div class="wrap"><h2>${head}</h2><p>Free for ${f.trialDays} days, then $${price} a month. Text CANCEL any time.</p><p class="cta"><a class="btn" href="/start">Start free trial</a></p></div></section>`;
+  return html`<section class="band canary closing"><div class="wrap"><h2>${head}</h2><p>Free for ${f.trialDays} days, then $${price} a month. Text CANCEL any time.${byInvite(f)}</p><p class="cta"><a class="btn" href="/start">Start free trial</a></p></div></section>`;
 }
 
 function crumbs(f: SiteFacts, path: string, name: string) {
