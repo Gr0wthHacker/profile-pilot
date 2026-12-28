@@ -249,7 +249,7 @@ export function noticeEmail(ctx: AppContext, a: Account, n: Pick<DueNotice, "kin
             subject: "Profile Pilot: your free trial has started",
             text: wrap(
               `Your free trial of Profile Pilot has started. You haven't been charged anything.\n\n` +
-                `Plan: ${name}, ${label}\nFirst charge: ${amount} on ${on}${by ? ", if you've finished setting up" : ""}\nAfter that: ${amount} ${every}, until you cancel\n\n` +
+                `Plan: ${name}, ${label}\nFirst charge: ${next} on ${on}${by ? ", if you've finished setting up" : ""}\nAfter that: ${amount} ${every}, until you cancel\n\n` +
                 `${by ? `Haven't finished setting up yet? Pick it up at ${base}/onboarding. ${orCancelled}\n\n` : ""}` +
                 `To cancel, ${cancel}. Cancel before ${on} and you pay nothing. ${signIn}\n\n${google}`,
             ),

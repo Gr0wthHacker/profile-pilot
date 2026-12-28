@@ -1,15 +1,15 @@
 import type { AppContext } from "../context.js";
 import type { Aside } from "../lib/owner-talk.js";
-import { namesPhoto } from "../lib/owner-talk.js";
+import { maybeForCustomer, namesPhoto } from "../lib/owner-talk.js";
 import { commandDates, type HoursChange } from "../lib/hours-parse.js";
-import { reviewerShortName } from "../lib/text.js";
+import { reviewerShortName, toSmsText } from "../lib/text.js";
 import { DAY, localParts, localTime, shortDate } from "../lib/time.js";
 import { callbackNumber } from "../calls/service.js";
 import type { Account } from "./accounts.js";
 import { hoursOnTop, localToday } from "./hours.js";
 import { newestText, newestTextIfNotAQuestion, type OutboundKind, sendToOwner } from "./messaging.js";
 import { hitRateLimit } from "./ratelimit.js";
-import { reviewWaiting, showWaitingReview } from "./reviews.js";
+import { reviewWaiting, showWaitingReview, stopReply } from "./reviews.js";
 
 /**
  * Answers to texts that are for us and not for a customer (lib/owner-talk.ts). None of them decides anything. Each says
@@ -26,12 +26,14 @@ async function waiting(ctx: AppContext, account: Account): Promise<{ kind: "hour
 }
 
 const MORE_THAN_ENOUGH = 12;
+export const OR_YOUR_REPLY = " If that was your reply to the review, text it again starting with POST:";
 
 /** Returns true when the text is dealt with. False: treat it like any other text. */
 export async function answerAside(ctx: AppContext, account: Account, aside: Aside, text: string, help: string): Promise<boolean> {
   const { PUBLIC_BASE_URL: base, SUPPORT_EMAIL: support } = ctx.config;
   const w = await waiting(ctx, account);
-  const still = w ? `\n\n${w.line}` : "";
+  const orReply = w?.kind === "review" && maybeForCustomer(text, aside) ? OR_YOUR_REPLY : "";
+  const still = w ? `\n\n${w.line}${orReply}` : "";
   const say = async (body: string, kind: OutboundKind = "info"): Promise<true> => {
     // Two machines could go on like this for ever. How to cancel is always answered.
     if (aside.startsWith("cancel") || !(await hitRateLimit(ctx, `aside:${account.id}`, MORE_THAN_ENOUGH, DAY))) await sendToOwner(ctx, account, { kind, body, containsApiContent: Boolean(w) });
@@ -56,10 +58,10 @@ export async function answerAside(ctx: AppContext, account: Account, aside: Asid
     case "thanks":
       // A thanks for "Posted your reply" needs no answer. Straight after a draft it may be a yes, or the words they want posted.
       if (!w || (await newestTextIfNotAQuestion(ctx, account.id)) !== null) return true;
-      return say(`You're welcome. ${w.line}${w.kind === "review" ? ` To post "${text.trim()}" itself, text: POST: ${text.trim()}` : ""}`);
+      return say(`You're welcome. ${w.line}${w.kind === "review" ? ` To post "${toSmsText(text).trim()}" itself, text: POST: ${toSmsText(text).trim()}` : ""}`);
     case "later":
       if (!w) return false;
-      return say(`No rush. ${w.line}${w.until ? ` It waits until ${shortDate(localParts(w.until, account.timezone))}, ${localTime(w.until, account.timezone)}.` : ""}`);
+      return say(`No rush. ${w.line}${w.until ? ` It waits until ${shortDate(localParts(w.until, account.timezone))}, ${localTime(w.until, account.timezone)}.` : ""}${orReply}`);
     case "again":
       if (!w) return false;
       if (await hitRateLimit(ctx, `aside:${account.id}`, MORE_THAN_ENOUGH, DAY)) return true;
@@ -68,7 +70,7 @@ export async function answerAside(ctx: AppContext, account: Account, aside: Asid
       return true;
     case "fake":
       return say(
-        `If it isn't from a real customer, ask Google to take it down: open the review in the Google Maps app, tap the three dots, then Report review. Leave it without a reply meanwhile.${w?.kind === "review" ? ` SKIP drops my draft for ${w.who}, YES posts it anyway.` : still}`,
+        `If it isn't from a real customer, ask Google to take it down: open the review in the Google Maps app, tap the three dots, then Report review. Leave it without a reply meanwhile.${w?.kind === "review" ? ` SKIP drops my draft for ${w.who}, YES posts it anyway.${orReply}` : still}`,
       );
     case "hello":
       return w ? say(w.line) : false;
@@ -76,11 +78,12 @@ export async function answerAside(ctx: AppContext, account: Account, aside: Asid
       const last = await lastPosted(ctx, account, text);
       if (!last) return w ? say(`Nothing new has gone up. ${w.line}`) : false;
       const what = last.kind === "photo" ? "your photo" : last.kind === "hours" ? "your hours change" : `your reply to ${last.who}'s review`;
+      if (!last.up) return say(`Not yet: ${what} is still on its way to Google. I'll text you when it's up.${still}`);
       return say(`The last thing I sent to Google was ${what}, on ${shortDate(localParts(last.at, account.timezone))} at ${localTime(last.at, account.timezone)}. It usually shows within 10 minutes.${still}`);
     }
     case "undo": {
       const how = await undoHowTo(ctx, account, text);
-      return how ? say(`${how}${still}`) : w ? say(`Nothing has been posted. ${w.line}`) : false;
+      return how ? say(`${how}${still}`) : w ? say(`Nothing has been posted. ${w.line}${orReply}`) : false;
     }
     case "confused":
       if (w?.kind === "hours" && !(await reviewWaiting(ctx, account.id))) return false; // hours.ts spells the change out again
@@ -88,17 +91,17 @@ export async function answerAside(ctx: AppContext, account: Account, aside: Asid
   }
 }
 
-type Posted = { kind: "reply" | "photo" | "hours"; at: Date; change: HoursChange | null; who: string };
+type Posted = { id: string; kind: "reply" | "photo" | "hours"; at: Date; up: boolean; /** An earlier try reached for Google and got no answer. */ tried: boolean; change: HoursChange | null; who: string };
 
-/** The last thing that went to Google in the past few days, or the last of the kind their words name. */
+/** The last thing that went to Google in the past few days, or is on its way there (`up` is false), or the last of the kind their words name. */
 async function lastPosted(ctx: AppContext, account: Account, text: string): Promise<Posted | null> {
   const since = new Date(ctx.clock.now().getTime() - 3 * DAY);
   const about = namesPhoto(text) || /\b(?:caption|the post|my post)\b/i.test(text) ? "photo" : /\b(?:reply|response|review)\b/i.test(text) ? "reply" : null;
   const r = await ctx.db.query<Omit<Posted, "who"> & { ref: string | null }>(
     `SELECT * FROM (
-       SELECT 'reply' AS kind, COALESCE(posted_at, decided_at) AS at, review_name AS ref, NULL::jsonb AS change FROM review_drafts WHERE account_id = $1 AND status IN ('approved', 'posting', 'posted') AND decided_at > $2
-       UNION ALL SELECT 'photo', COALESCE(posted_at, media_started_at), NULL, NULL FROM photos WHERE account_id = $1 AND (status = 'posted' OR (status = 'received' AND media_started_at IS NOT NULL)) AND created_at > $2
-       UNION ALL SELECT 'hours', decided_at, NULL, change FROM hours_requests WHERE account_id = $1 AND status IN ('approved', 'posting', 'posted') AND decided_at > $2
+       SELECT id, 'reply' AS kind, status = 'posted' AS up, status = 'posting' AS tried, COALESCE(posted_at, decided_at) AS at, review_name AS ref, NULL::jsonb AS change FROM review_drafts WHERE account_id = $1 AND status IN ('approved', 'posting', 'posted') AND decided_at > $2
+       UNION ALL SELECT id, 'photo', status = 'posted', true, COALESCE(posted_at, media_started_at), NULL, NULL FROM photos WHERE account_id = $1 AND (status = 'posted' OR (status = 'received' AND media_started_at IS NOT NULL)) AND created_at > $2
+       UNION ALL SELECT id, 'hours', status = 'posted', true, decided_at, NULL, change FROM hours_requests WHERE account_id = $1 AND status IN ('approved', 'posting', 'posted') AND decided_at > $2
      ) x WHERE $3::text IS NULL OR kind = $3 ORDER BY at DESC LIMIT 1`,
     [account.id, since, about],
   );
@@ -112,6 +115,10 @@ async function lastPosted(ctx: AppContext, account: Account, text: string): Prom
 async function undoHowTo(ctx: AppContext, account: Account, text: string): Promise<string | null> {
   const last = await lastPosted(ctx, account, text);
   if (!last) return null;
+  if (last.kind === "reply" && !last.up && (await stopReply(ctx, last.id))) {
+    return `OK, I've stopped your reply to ${last.who}'s review.${last.tried ? " Google wasn't answering when I tried it, so if it does show up, delete it in the Google Maps app." : ""} I'll ask you about that review again.`;
+  }
+  if (last.kind === "hours" && !last.up) return `That hours change is on its way to Google and I can't stop it. Once I text you that it's up, text: open ${commandDates(last.change!.dates, localToday(ctx, account))}.`;
   if (last.kind === "photo") return "That photo is already on your Google profile, and I can't take it down from here. Open your profile in the Google Maps app, find the photo and the post with it, and delete them there.";
   if (last.kind === "hours") return `That hours change has already gone to Google. To go back to your usual hours, text: open ${commandDates(last.change!.dates, localToday(ctx, account))}.`;
   return `Your reply to ${last.who}'s review has already gone to Google, and I can't take it down from here. Open the review in the Google Maps app to change or delete your reply.`;
@@ -137,7 +144,7 @@ export async function notToTheCaller(ctx: AppContext, account: Account): Promise
   const w = await waiting(ctx, account);
   await sendToOwner(ctx, account, {
     kind: "info",
-    body: `${NOT_TO_CALLER} The caller can't see it, and I never text your customers. ${number ? `Call or text them at ${number}.` : "Call them back from your phone."}${w ? `\n\n${w.line}${w.kind === "review" ? " If that was your reply to the review, text it again starting with POST:" : ""}` : ""}`,
+    body: `${NOT_TO_CALLER} The caller can't see it, and I never text your customers. ${number ? `Call or text them at ${number}.` : "Call them back from your phone."}${w ? `\n\n${w.line}${w.kind === "review" ? OR_YOUR_REPLY : ""}` : ""}`,
     containsApiContent: Boolean(w),
   });
 }

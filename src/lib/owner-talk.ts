@@ -28,7 +28,7 @@ const ASIDES: Array<[Aside, RegExp]> = [
   ["person", /^(?:(?:can|could|may) i |i (?:want|need|would like|d like) to |let me |id like to )?(?:talk|speak|text|chat) (?:to|with) (?:a |an |some)?(?:real |actual |live )?(?:person|human|one|agent|rep|representative|somebody|support)$|^(?:real person|human|agent|representative|operator|support|customer service)$|^(?:is )?(?:anyone|anybody|someone|somebody) (?:there|real)$|^(?:whats|what is) (?:your|the) (?:phone |support )?(?:number|email)$|^(?:(?:can|could|will) (?:you|someone|somebody) )?(?:please )?call me(?: back)?$/],
   ["how", /^(?:i )?(?:need )?(?:some )?help(?: me)?$|^can you help(?: me)?$|^how (?:does|do) (?:this|it|you|i use this|i use it)(?: all| thing)?(?: work)?$|^what (?:do|should) i (?:do|say|text|reply|type|write)(?: now| here| next)?$|^what (?:can|do) you do$|^what are my (?:options|choices)$|^(?:commands|menu|options|instructions)$/],
   ["thanks", /^(?:(?:many |much )?thanks|thank (?:you|u)|thx|thnx|tks|ty|tysm|cheers|much appreciated|appreciate it|gracias|muchas gracias)(?: (?:so much|very much|a lot|again|for (?:that|this|the help|your help|letting me know)))?$/],
-  ["later", new RegExp(`^(?:not (?:now|right now|yet|today)|maybe later|busy|(?:not now |busy |cant talk |sorry )?im (?:busy|driving|working|at work|on a (?:job|roof|call)|in a meeting|under a sink)(?: (?:now|right now|atm))?|(?:im )?busy (?:now|right now)|(?:i )?cant (?:talk|text|look|do this)(?: (?:now|right now))?|brb|(?:wait|wait a (?:minute|min|sec|second)|hold on|hold up|hang on)(?: im \\w[\\w ]{0,30})?|let me think(?: about (?:it|that))?|(?:give me|just|one|1) (?:a |one |1 )?(?:minute|min|sec|second|moment|few|day)|remind me|(?:remind|ask|text|try) (?:me )?(?:again )?${LATER}|${LATER}|(?:ill|i will|let me|im going to|gonna|will) (?:do|look|check|get|answer|reply|respond|read|see|think)(?: (?:it|this|that|to|at|back|on|about|into))*(?: ${LATER})?|(?:busy )?(?:ill |i will |can i )?(?:call|text|get back to) you (?:back )?later)$`)],
+  ["later", new RegExp(`^(?:not (?:now|right now|yet|today)|maybe later|busy|(?:not now |busy |cant talk |sorry )?im (?:busy|driving|working|at work|on a (?:job|roof|call)|in a meeting|under a sink)(?: (?:now|right now|atm))?|(?:im )?busy (?:now|right now)|(?:i )?cant (?:talk|text|look|do this)(?: (?:now|right now))?|brb|(?:wait|wait a (?:minute|min|sec|second)|hold on|hold up|hold off(?: on (?:it|that|this))?|hang on)(?: im \\w[\\w ]{0,30})?|let me think(?: about (?:it|that))?|(?:give me|just|one|1) (?:a |one |1 )?(?:minute|min|sec|second|moment|few|day)|remind me|(?:remind|ask|text|try) (?:me )?(?:again )?${LATER}|${LATER}|(?:ill|i will|let me|im going to|gonna|will) (?:do|look|check|get|answer|reply|respond|read|see|think)(?: (?:it|this|that|to|at|back|on|about|into))*(?: ${LATER})?|(?:busy )?(?:ill |i will |can i )?(?:call|text|get back to) you (?:back )?later)$`)],
   ["again", /^(?:(?:send|text|show)(?: me)? (?:it|that|this|(?:the|that) (?:last )?(?:review|draft|reply|one))(?: again)?|resend(?: (?:it|that))?|(?:come |say (?:that )?)?again|repeat(?: that)?|which (?:one|review|draft)(?: (?:is|was) (?:it|that|this))?|(?:what|who) (?:did|does|was|is) (?:they|he|she|it|the (?:review|draft|reply|customer)|the review say|the draft say)(?: (?:say|write|said|wrote))?|who (?:wrote|left|sent|said) (?:it|that|this)(?: review)?|whos? (?:is )?(?:the )?review(?: is (?:it|this|that))?|can i see (?:it|the (?:review|draft))(?: again)?)$/],
   ["fake", /^(?:(?:no|nope|yes|yeah|well|but) )?(?:(?:this|that|its|it|thats|hes|shes) (?:is |s )?(?:a |one is )?)?(?:totally |clearly |obviously |just )?(?:a )?(?:fake|spam|bogus|bs|scam|fake review|spam review|fake one)$|^(?:(?:this|that|its|it|hes|shes|theyre|thats) (?:is |s )?)?(?:not|isnt|wasnt|never(?: was)?|aint) (?:a |my |our |one of (?:my|our) )?(?:real |actual )?(?:customers?|clients?|mine|ours)$|^(?:i |we |ive |weve )?(?:never|didnt|did not) (?:even )?(?:worked?|did (?:a |any )?(?:job|work|jobs)|do (?:a |any )?(?:job|work)) (?:for|with|on) (?:him|her|them|this|that|these)(?: (?:guy|person|lady|woman|man|customer|people|house|name))?$|^(?:i |we )?(?:dont|do not|never) (?:even )?(?:know|knew|heard of|remember|recognize|recognise|met) (?:him|her|them|who (?:this|that) is|this (?:person|guy|lady|woman|man|customer|name)|that (?:person|guy|name))$|^(?:how (?:do|can) (?:i|we|you)|can (?:i|we|you)|i want to) (?:report|remove|delete|dispute|flag|get rid of|take down) (?:it|this|that|(?:the|this|that|a|fake|bad) (?:fake |bad )?reviews?)$|^(?:report|flag|dispute) (?:it|this|that|(?:the|this|that) review)$|^(?:wrong (?:business|company|person)|competitor|ex employee)$/],
   ["undo", new RegExp(`^(?:undo(?: ${THING})?|oops|whoops|my bad|(?:that was |its )?(?:a |my )?mistake|(?:(?:thats|that was|its|sent) )?(?:the )?wrong (?:one|photo|picture|pic|image|reply|review|caption|person|text)|(?:oops |whoops |wait )+(?:the )?wrong (?:one|photo|picture|pic|image|reply|review|caption)|(?:take|pull|get) ${THING} (?:down|off|back)(?: (?:google|now))?|(?:take|pull) down ${THING}|unpost(?: ${THING})?|(?:delete|remove) (?:the|that|this|my) (?:last )?(?:reply|response|post|photo|picture|pic|image)|i (?:didnt|did not) mean (?:to|that|it|yes|to (?:post|send|say) (?:that|it|this|yes))|(?:fix|change|wrong) (?:the|that|my) caption|(?:the |that )?caption is wrong)$`)],
@@ -47,6 +47,8 @@ export function asideOf(text: string): Aside | null {
   if (raw.length > 90) return null;
   const cancel = cancelTalk(raw);
   if (cancel) return cancel;
+  // What people say to a customer: "Please come again!", "Again, thank you".
+  if (!raw.includes("?") && /^(?:(?:please|thanks|thank you)\W+)?come again\W*$|^again\W+(?:thank|thx)/i.test(raw)) return null;
   const t = flat(raw);
   // "Wait" and "thanks" survive the trimming of openers and closers above only when there's something left to read.
   for (const s of [t, raw.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, "").replace(/\s+/g, " ").trim()]) {
@@ -55,11 +57,13 @@ export function asideOf(text: string): Aside | null {
   return null;
 }
 
-/** "How do I cancel?" gets the how. "Cancel it" may mean the review, the hours or us, so we ask. */
+/** "How do I cancel?" gets the how. "Cancel it", or "no, cancel" to a question of ours, may mean the review, the hours or us, so we ask. */
 function cancelTalk(raw: string): "cancel_how" | "cancel_which" | null {
   const t = flat(raw);
+  const thing = /\b(?:photo|picture|pic|image|post|review|reply|draft|caption|hours|closed|closing|open)\b/.test(t);
+  if (thing && /^(?:(?:how (?:do|can)|can|could) (?:i|we|you) |i (?:want|need) to |we need to |no |actually |never ?mind )*cancel (?:\w+ ?){1,5}$/.test(t)) return "cancel_which";
   if (/^(?:how (?:do|can|would|should) (?:i|we|you)|can (?:i|we)|where (?:do|can) (?:i|we)|what (?:happens )?if i|when can i|is it easy to|what do i do to) (?:please )?(?:go about )?(?:cancel(?:l?ing)?|quit|stop this|end this|get out of this)\b(?: \w+){0,5}$/.test(t)) return "cancel_how";
-  return /^(?:(?:i (?:want|need) to|can you|just|lets|no|nope|yes) )?cancel (?:it|that|this|them|everything|all|that one|this one|all of (?:it|them|this))$/.test(t) ? "cancel_which" : null;
+  return /^(?:(?:i (?:want|need) to|can you|just|lets|no|nope|yes) )?cancel(?: (?:it|that|this|them|everything|all|that one|this one|all of (?:it|them|this)))?(?: for (?:today|now))?$/.test(t) ? "cancel_which" : null;
 }
 
 /**
@@ -69,9 +73,9 @@ function cancelTalk(raw: string): "cancel_how" | "cancel_which" | null {
 export function isAutoReply(text: string): boolean {
   const t = text.trim().replace(/[\u2018\u2019]/g, "'").toLowerCase();
   return (
-    /\bdo not disturb\b|\b(?:driving|sleep|work|personal) focus\b|\bnotifications? (?:is|are) (?:silenced|off|turned off)\b|^\(?i'm not receiving notifications\b|\breply "?urgent"?\b/.test(t) ||
+    /\bdo not disturb\b|\b(?:driving|sleep|work|personal) focus (?:mode\b|(?:is )?(?:turned |switched )?on(?:$|[.,;!)]))|\bnotifications? (?:is|are) (?:silenced|off|turned off)\b|^\(?i'm not receiving notifications\b|\breply "?urgent"?\b/.test(t) ||
     /^(?:\W*auto(?:matic|mated)?[- ]?(?:reply|response|message|text)\b|this is an auto(?:matic|mated)\b)/.test(t) ||
-    /\b(?:sent|replied) (?:automatically|from my car)\b|\bout of (?:the )?office\b.*\b(?:return|back|until|respond)\b/.test(t) ||
+    /\b(?:sent|replied) (?:automatically|from my car)\b|\b(?:i'm|i am|we're|we are) (?:currently |now )?out of (?:the )?office\b.*\b(?:return|back|until|respond)\b/.test(t) ||
     /^(?:sorry,? )?i(?:'m| am) (?:currently )?driving(?: right now)?[.,!;]? +(?:and |so )?i(?:'ll| will| can't| cannot)\b/.test(t) ||
     /\bi(?:'ll| will) (?:see|get|read) your (?:message|text) when\b/.test(t)
   );
@@ -86,13 +90,27 @@ export function holdsPhoto(text: string): "no" | "later" | null {
   return null;
 }
 
+/**
+ * "Wait", "hold off", "not yet", "post it tomorrow" straight after sending a photo. A photo goes up without a second look, so
+ * these stop it. "Not now, I'm driving" isn't about the photo.
+ */
+export const pausesPhoto = (text: string): boolean =>
+  holdsPhoto(text) === "later" || /^(?:(?:oh|no|actually|please) )*(?:wait|hold (?:on|off|up)|hang on|not yet)(?: (?:a )?(?:sec|second|min|minute|moment)| on (?:it|that|this)(?: one)?| please)?$/.test(text.toLowerCase().replace(/[^a-z\s]/g, " ").replace(/\s+/g, " ").trim());
+
 /** Their first word on a photo they've just sent and don't want: "wrong photo", "oops", "don't post that". */
 export function takesPhotoBack(text: string): boolean {
-  return holdsPhoto(text) === "no" || asideOf(text) === "undo" || /^(?:no |wait |oops |actually )*(?:cancel|scrap|forget|ignore|skip|delete|remove|dont send) (?:that |the |this |my )?(?:last )?(?:photo|picture|pic|image)s?$/.test(flat(text));
+  return /^(?:no )*(?:not (?:that|this)|use (?:the other|another|a different|this)|(?:the )?other|(?:i|let me|ill) (?:meant|send|sent) (?:the other|another|a different|the wrong)) (?:one|photo|picture|pic|image)(?: instead)?$/.test(flat(text)) || holdsPhoto(text) === "no" || asideOf(text) === "undo" || /^(?:no |wait |oops |actually |never ?mind |nvm )*(?:(?:cancel|scrap|forget|ignore|skip|delete|remove|dont send) (?:that |the |this |my )?(?:last )?(?:photo|picture|pic|image|post)s?|cancel)$/.test(flat(text));
 }
 
 /** Plainly about the photo and not about a review: with both open, these still go to the photo. */
 export const namesPhoto = (text: string): boolean => /\b(?:photo|picture|pic|image)s?\b/i.test(text);
+
+/**
+ * Words that got an answer from us but may have been the owner's reply to a review after all: "please call me", "sorry, my
+ * bad", "we never worked for them". The answer then says how to get them posted.
+ */
+export const maybeForCustomer = (text: string, aside: Aside): boolean =>
+  /\b(?:call me|my bad|(?:call|text|get back to) you)\b/i.test(text) || (aside === "fake" && !/^\W*(?:(?:and|so|but|ok|please) )*(?:how|can|i want|report|flag|dispute)\b/i.test(text));
 
 /** An owner asking us something: "can you post this on facebook", "did you get that". */
 const ASKS_US = /^(?:can|could|will|would|did|do|does|are|is|why|how|when|where|what|who|which|should)\b/i;

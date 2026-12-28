@@ -2,14 +2,14 @@ import type { InboundSms } from "../adapters/types.js";
 import { type AppContext, inTx } from "../context.js";
 import { normalizeUsPhone } from "../lib/phone.js";
 import { mentionsHours, parseHours } from "../lib/hours-parse.js";
-import { asideOf, holdsPhoto, isAutoReply, looksLikeLateReply, namesPhoto, soundsLikeAReply, takesPhotoBack } from "../lib/owner-talk.js";
+import { asideOf, holdsPhoto, isAutoReply, looksLikeLateReply, namesPhoto, pausesPhoto, soundsLikeAReply, takesPhotoBack } from "../lib/owner-talk.js";
 import { catchUpWord, changeRequest, isLooseYes, isMaybeYes, isNo, isRefundRequest, isSkip, isStopPhrase, isTapback, isWrongNumber, isYes, mentionsOptOut, noticeAnswer, saysPost } from "../lib/replies.js";
 import { DAY, localParts, shortDate } from "../lib/time.js";
 import { catchUpTrialReminder, paidUntil } from "./billing.js";
 import { alertOnce } from "./alerting.js";
 import { completeMobileChange, declineMobileChange, pendingMobileChange } from "./details.js";
 import { type Account, findByMobile, isServiceable, recordConsent } from "./accounts.js";
-import { answerAside, followsMissedCall, notToTheCaller } from "./asides.js";
+import { answerAside, followsMissedCall, notToTheCaller, OR_YOUR_REPLY } from "./asides.js";
 import { logInbound, newestText, newestTextIfNotAQuestion, toldOfProfileChange, OPT_OUT_CHECK, sendHeldQuestion, sendToOwner } from "./messaging.js";
 import { noteFeedback, takeFeedback } from "./feedback.js";
 import { hitRateLimit } from "./ratelimit.js";
@@ -17,7 +17,7 @@ import { offboardScheduled, requestCancellation, scheduleCancellation, scheduleL
 import { AUTO_REPLY_TEXT, handleOptIn, OPT_IN_TEXT, sendOptInPrompt } from "./onboarding.js";
 import { attachCaptionToRecentPhoto, postAnywayWithoutPhoto, receivePhoto, takeBackPhoto } from "./photos.js";
 import { enqueue } from "../queue/queue.js";
-import { handleOwnerDecision, hasAwaitingDraft, lateReply, yesAfterExpiry } from "./reviews.js";
+import { handleOwnerDecision, hasAwaitingDraft, lateReply, replyOnItsWay, yesAfterExpiry } from "./reviews.js";
 import { explainHours, handleHoursText, hoursOnTop, localToday } from "./hours.js";
 import { handleLinkText, isLinkText } from "./review-link.js";
 import { noteQuestion } from "./unanswered.js";
@@ -132,16 +132,47 @@ async function somethingWaits(ctx: AppContext, account: Account): Promise<boolea
   return (await hasAwaitingDraft(ctx, account.id)) || (await hoursOnTop(ctx, account)) !== null;
 }
 
-async function photoTakenBack(ctx: AppContext, account: Account): Promise<InboundOutcome> {
-  await sendToOwner(ctx, account, { kind: "photo_problem", body: "OK, I haven't posted that photo. Send the right one any time." });
-  return "photo";
+/**
+ * "Yes", "my account" or "the review" straight after we asked what "cancel it" meant. A yes there must not put the waiting
+ * draft on Google, nor be told that nothing is waiting, and then be charged.
+ */
+async function answersWhichOne(ctx: AppContext, account: Account, text: string, messageId: string | null): Promise<boolean> {
+  if (text.length > 40 || !(isYes(text) || /\b(?:accounts?|subscription|plan|profile pilot|service|texts?|both|all|everything|review|reply|draft|hours)\b/i.test(text))) return false;
+  const last = await newestText(ctx, account.id);
+  if (!last || !ASKED_WHICH.test(last.body) || ctx.clock.now().getTime() - last.at.getTime() > DAY) return false;
+  if (/\b(?:review|reply|draft|hours)\b/i.test(text) && !/\b(?:both|all|everything|account|not|don'?t)\b/i.test(text)) {
+    if (!(await somethingWaits(ctx, account))) return false;
+    await routeInbound(ctx, account, { providerId: "", from: "", to: "", text, media: [] }, last.body.includes("reply NO.") ? "NO" : "SKIP", messageId);
+    return true;
+  }
+  await sendToOwner(ctx, account, { kind: "info", body: `${last.body.startsWith("Which one?") ? "I haven't cancelled or posted anything. " : ""}To cancel Profile Pilot, reply with just the word CANCEL.` });
+  return true;
 }
+const ASKED_WHICH = /^Which one\? To |do you want to cancel your account\?/;
+
+/** Stop a photo they don't want up, and say how far it got. False when there is none left to stop. */
+async function photoTakenBack(ctx: AppContext, account: Account, text: string): Promise<boolean> {
+  const how = await takeBackPhoto(ctx, account, namesPhoto(text));
+  if (!how) return false;
+  const body =
+    how === "stopped"
+      ? pausesPhoto(text)
+        ? NOT_FOR_LATER
+        : "OK, I haven't posted that photo. Send the right one any time."
+      : how === "maybe_up"
+        ? "OK, I've stopped that photo. Google wasn't answering when I tried it, so if it does show up on your profile, delete it in the Google Maps app."
+        : "I've stopped the rest of those photos, but at least one is already on your Google profile and I can't take it down from here. Open your profile in the Google Maps app and delete it there.";
+  await sendToOwner(ctx, account, { kind: "photo_problem", body });
+  return true;
+}
+
+const NOT_FOR_LATER = "I can't keep a photo for later, so I haven't posted it. Send it again when you want it on Google.";
 
 /** A photo, with or without words. The words are its caption's raw material unless they plainly say something else. */
 async function takePhoto(ctx: AppContext, account: Account, media: InboundSms["media"], text: string, messageId: string | null, video: boolean): Promise<InboundOutcome> {
   const hold = holdsPhoto(text);
   if (hold) {
-    const body = hold === "later" ? "I can't keep a photo for later, so I haven't posted it. Send it again when you want it on Google." : "OK, I haven't posted that photo. Send it again without those words if you do want it on Google.";
+    const body = hold === "later" ? NOT_FOR_LATER : "OK, I haven't posted that photo. Send it again without those words if you do want it on Google.";
     await sendToOwner(ctx, account, { kind: "photo_problem", body });
     return "photo";
   }
@@ -247,7 +278,9 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
   // A heart or a "." with an hours question on top would otherwise be answered as if it were about the review.
   const wordless = plainText && text !== "" && !/[\p{L}\p{N}]/u.test(text) && (await hoursOnTop(ctx, account)) !== null;
   const aside = plainText ? (asideOf(text) ?? (wordless ? "confused" : null)) : null;
-  if (aside === "cancel_which" && (await takeBackPhoto(ctx, account))) return photoTakenBack(ctx, account);
+  if (!sms.media.length && (await answersWhichOne(ctx, account, text, messageId))) return "aside";
+  const other = /\b(?:review|reply|draft|hours|closed|open)\b/i.test(text); // named something else than the photo
+  if (aside === "cancel_which" && !other && (await photoTakenBack(ctx, account, text))) return "photo";
   if (aside && ["cancel_how", "cancel_which", "who", "person", "how", "account"].includes(aside) && (await answerAside(ctx, account, aside, text, helpText(ctx)))) return "aside";
 
   if (keyword === "AUTOOFF" || keyword === "AUTOON") {
@@ -301,11 +334,18 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
     if (!isYes(text) && !isNo(text) && !isSkip(text)) return "photo";
   }
   // "Wrong photo", "don't post that" about one they've just sent. A bare no is for the question that is waiting, if there is one.
-  const takesBack = takesPhotoBack(text) || (isNo(text) && !(await somethingWaits(ctx, account)));
-  if (takesBack && (await takeBackPhoto(ctx, account))) return photoTakenBack(ctx, account);
+  const idleNo = (isNo(text) || isSkip(text)) && !(await somethingWaits(ctx, account));
+  const pause = pausesPhoto(text) && (holdsPhoto(text) === "later" || !(await somethingWaits(ctx, account)));
+  if ((takesPhotoBack(text) || idleNo || pause) && (await photoTakenBack(ctx, account, text))) return "photo";
+  // "Don't post that" about the reply they said YES to, while Google isn't answering: it would still go up later.
+  if (idleNo && (await replyOnItsWay(ctx, account)) && (await answerAside(ctx, account, "undo", "my reply", helpText(ctx)))) return "aside";
   if (takesPhotoBack(text) && namesPhoto(text) && (await answerAside(ctx, account, "undo", text, helpText(ctx)))) return "aside";
   if (await postAnywayWithoutPhoto(ctx, account, text)) return "photo";
-  const two = twoInOne(text, (t) => parseHours(t, localToday(ctx, account)) !== null || isLinkText(t));
+  // "Thanks. We're open Saturday if you need us" is one reply to a customer, not a thanks and a change of hours.
+  const two = twoInOne(text, (t) => {
+    const h = parseHours(t, localToday(ctx, account));
+    return h?.ok || (h !== null && !soundsLikeAReply(t, "")) || isLinkText(t);
+  });
   if (two) {
     // "YES. closed Friday": the answer first, since it is for the question they've read, then the command.
     const hoursOpen = await hoursOnTop(ctx, account);
@@ -335,9 +375,11 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
   // "That was me" answers the notice that the profile changed. With a draft waiting it would be read back as their reply to a customer.
   const whose = noticeAnswer(text);
   if (whose && (await toldOfProfileChange(ctx, account.id))) {
+    // Straight after a draft, "we didn't do that" may be about the review.
+    const orReply = (await newestText(ctx, account.id))?.kind === "review_prompt" && (await hasAwaitingDraft(ctx, account.id)) ? OR_YOUR_REPLY : "";
     await sendToOwner(ctx, account, {
       kind: "info",
-      body: whose === "mine" ? "Good, then there's nothing to do." : "Then open your profile in the Google Maps app, put it back under Edit profile, and check who has access to it. I can't change it back for you.",
+      body: (whose === "mine" ? "Good, then there's nothing to do." : "Then open your profile in the Google Maps app, put it back under Edit profile, and check who has access to it. I can't change it back for you.") + orReply,
     });
     return "other";
   }
@@ -357,7 +399,7 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
       return "other";
     }
     // Half of an hours change with a draft waiting: "closed Christmas and maybe Saturday". Hardly a reply to a customer.
-    if (waits && !forDraft && mentionsHours(text) && !soundsLikeAReply(text, "")) return explainHours(ctx, account, "I haven't changed anything.");
+    if (waits && !forDraft && mentionsHours(text) && !soundsLikeAReply(text, "")) return explainHours(ctx, account, "I haven't changed anything.", OR_YOUR_REPLY);
   }
   const hours = await handleHoursText(ctx, account, text, messageId, unsure);
   if (hours) return hours;

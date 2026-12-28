@@ -235,7 +235,7 @@ export async function runBackup(ctx: AppContext): Promise<{ name: string; counts
       await t.query(`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY`);
       // Between two reads we may be waiting for an upload.
       await t.query(`SET LOCAL idle_in_transaction_session_timeout = '10min'`);
-      await t.query(`SET LOCAL statement_timeout = '5min'`);
+      await t.query(`SET LOCAL statement_timeout = '5min'`); // and our own limit on waiting for an answer, below
       const out = new PassThrough();
       const flow = pipeline(Readable.from(copyLines(t, now)), createGzip(), sealed.stream, out);
       flow.catch(() => undefined); // ends `out` with the same error, which the upload then throws
@@ -248,7 +248,7 @@ export async function runBackup(ctx: AppContext): Promise<{ name: string; counts
           if ((e as { code?: string }).code !== "ERR_STREAM_PREMATURE_CLOSE") throw e;
         });
       }
-    });
+    }, { answerWithinMs: 5 * 60_000 + 10_000 });
     const { counts } = await checkCopy(await store.get(name), open({ fileKey: sealed.key }));
     await ctx.db.query(`UPDATE backups SET finished_at = $2, bytes = $3, row_count = $4 WHERE id = $1`, [id, ctx.clock.now(), bytes, total(counts)]);
     ctx.log.info("database copied", { bytes, rows: total(counts) });

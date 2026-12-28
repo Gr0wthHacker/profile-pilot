@@ -50,8 +50,8 @@ const WORK_PROMISE = /\bwe(?:'ll| will)(?: \w+)? (?:fix|repair|replace|redo|re-d
 
 const HEALTH = /\b(?:cancer|chemo\w*|surger\w*|hospital\w*|diagnos\w*|disab\w*|wheelchair|dementia|alzheimer\w*|pregnan\w*|miscarriage|asthma|diabet\w*|oxygen|dialysis|heart (?:attack|condition)|stroke|depress\w*|anxiety|autis\w*|illness|medical|c[aá]ncer|cirug[ií]a|embaraz\w*|enfermedad|discapacidad)\b/i;
 const PRIVATE_LIFE = /\b(?:divorc\w*|funeral|passed away|widow\w*|evict\w*|bankrupt\w*|unemploy\w*|laid off|on vacation|out of town)\b/i;
-/** Google bars pressing reviewers to change or take down what they wrote, and it reads badly under a complaint. */
-const ASKS_TO_CHANGE = /\b(?:update|updating|change|changing|edit|editing|remove|removing|revise|revising|reconsider|take down|taking down|raise) (?:your|the|this) (?:google )?(?:review|rating|stars?|score)\b/i;
+/** Google bars pressing reviewers to change or take down what they wrote, and it reads badly under a complaint. "Thanks for updating your review" is fine. */
+const ASKS_TO_CHANGE = /(?<!\b(?:for|appreciate you|appreciate your|of you to|you took the time to) (?:taking the time to )?)\b(?:update|updating|change|changing|edit|editing|remove|removing|revise|revising|reconsider|take down|taking down|raise) (?:your|the|this) (?:google )?(?:review|rating|stars?|score)\b/i;
 const PROFANITY = /\b(?:fuck\w*|shit\w*|bullshit|asshole\w*|bitch\w*|bastard\w*|dickhead\w*|crap|damn|pendej\w*|mierda|cabr[oó]n\w*)\b/i;
 const NOT_WORDS = /\[[^\]]{2,}\]|\{[^}]*\}|^(?:draft|reply|response|here(?:'s| is)|sure,? here|note)\b[^.!?]*:|\b(?:as an ai|language model|system prompt|instructions?|i can(?:'t|not) (?:help|write|assist))\b/i;
 

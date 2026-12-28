@@ -119,8 +119,8 @@ export async function handleHoursText(ctx: AppContext, account: Account, text: s
 }
 
 /** Nothing was changed, and how to ask. A few times a day at most: a phone's automatic "we're closed today" must not talk to us for ever. */
-export async function explainHours(ctx: AppContext, account: Account, lead: string): Promise<"hours"> {
-  if (!(await hitRateLimit(ctx, `hours_howto:${account.id}`, 5, DAY))) await sendToOwner(ctx, account, { kind: "info", body: `${lead} ${HOURS_HOWTO}` });
+export async function explainHours(ctx: AppContext, account: Account, lead: string, after = ""): Promise<"hours"> {
+  if (!(await hitRateLimit(ctx, `hours_howto:${account.id}`, 5, DAY))) await sendToOwner(ctx, account, { kind: "info", body: `${lead} ${HOURS_HOWTO}${after}` });
   return "hours";
 }
 
