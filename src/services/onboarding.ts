@@ -36,7 +36,7 @@ export const OPT_IN_TEXT =
  * name, what is sent, how often, rates, HELP, STOP, and that nobody has to agree in order to buy.
  */
 export function smsConsentText(calls: boolean): string {
-  return `I agree to receive account texts from Profile Pilot: review drafts, photo confirmations, questions about your hours, alerts about your Google profile, a weekly summary,${calls ? " missed-call alerts," : ""} a question about how it's working for you, and setup and billing notices. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to opt out. Consent is not a condition of purchase.`;
+  return `I agree to receive account texts from Profile Pilot: review drafts, photo confirmations and reminders, questions about your hours, alerts about your Google profile, a weekly summary,${calls ? " missed-call alerts," : ""} a question about how it's working for you, and setup and billing notices. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to opt out. Consent is not a condition of purchase.`;
 }
 
 /** The text that confirms the opt-in. Carriers want the program name, how often, rates, HELP and STOP in it, in 320 characters or fewer. */

@@ -492,7 +492,7 @@ export function faqs(f: SiteFacts): FaqGroup[] {
           q: "What happens to my data?",
           a: [
             `We delete our copy of each review after ${f.retentionDays} days. When you leave, we remove our access to your Google profile and delete your stored photos, review text and drafts. Your Google sign-in is stored encrypted, and we don't sell your data.`,
-            `After you leave we keep your name, contact details and the record of your permissions for ${f.consentYears} years, plus a scrambled record that you've had a trial. Then we delete those too. While you're with us you can download everything we have on your account page.`,
+            `After you leave we keep your name, contact details and the record of your permissions for ${f.consentYears} years, plus a scrambled record that you've had a trial. Then we delete those too. While you're with us you can download a copy of your data on your account page.`,
           ],
         },
         {

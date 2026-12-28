@@ -11,7 +11,7 @@ import { T, TRADES } from "../src/web/site/content.js";
  * address, number and support email. Every quoted text comes from the code that sends it, because reviewers compare
  * the form with the site and with real texts, and a mismatch is a common reason to be turned down (each try costs $15).
  *
- *   PUBLIC_BASE_URL=https://yourdomain.com SUPPORT_EMAIL=help@yourdomain.com TELNYX_FROM_NUMBERS=+1... npm run texting-registration
+ *   npm run texting-registration      reads PUBLIC_BASE_URL, SUPPORT_EMAIL and TELNYX_FROM_NUMBERS from .env, or from the command line
  */
 
 export { TELNYX_START_REPLY, TELNYX_STOP_REPLY };
@@ -27,12 +27,12 @@ export function textingRegistration(o: { base: string; supportEmail: string; lin
   return {
     description:
       `Profile Pilot helps owners of US trade businesses (plumbers, roofers, electricians and similar) run their own Google Business Profile. Each customer signs up at ${o.base}/start and agrees to texts about their own account. ` +
-      `We text them drafts of replies to new reviews to approve, confirmations of the job photos and replies they asked us to post, questions about their opening hours, alerts when their Google profile changes or loses its connection, ${missed}a weekly summary of their profile's numbers, one question about how the service is working for them, and setup and billing notices. ` +
+      `We text them drafts of replies to new reviews to approve, confirmations of the job photos and replies they asked us to post, a reminder now and then to send a photo, questions about their opening hours, alerts when their Google profile changes or loses its connection, ${missed}a weekly summary of their profile's numbers, one question about how the service is working for them, and setup and billing notices. ` +
       `Customers text back to approve, change or skip. We text only the business owner who signed up. We never text the owner's customers, and we send no marketing.`,
     messageFlow:
       `Customers opt in to texts in one of two ways. Both start at ${o.base}/start; the same form is on the home page.\n\n` +
       `1. Website form. The customer enters their name, mobile number and email. Below those fields is a separate, optional checkbox, unticked by default. The form can be sent without it. Its label reads: "${smsConsentText(o.calls)}" ` +
-      `Links to the Terms (${o.base}/terms) and Privacy Policy (${o.base}/privacy) are directly under it. At the end of setup, a customer who ticked it gets one text: "${OPT_IN_TEXT}" It is sent again only if they ask for it, and nothing else is sent until they reply YES.\n\n` +
+      `Links to the Terms (${o.base}/terms) and Privacy Policy (${o.base}/privacy) are directly under it. At the end of setup, a customer who ticked it gets one text: "${OPT_IN_TEXT}" It is sent again only if they ask for it. Until they reply YES we send nothing else, except a short answer if they text us something else.\n\n` +
       `2. Keyword. A customer who left the box unticked is never texted first. The last setup page shows them the same wording, the same links, and "${startByTextLine(formatUsPhone(o.line))}" Their START is the opt-in.\n\nA customer who later moves to a new number confirms it with a YES from the new phone.\n\n` +
       `We keep the wording shown, the number, the time and the answer for every opt-in. Mobile numbers are never sold or shared with third parties for marketing, and opt-in data isn't shared with anyone. A screenshot of the form is at [link to screenshot].`,
     optInKeywords: [...RESUBSCRIBE_WORDS, "YES"].join(","),
@@ -69,11 +69,16 @@ const TITLES: Record<keyof Registration, string> = {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const env = process.env;
-  const base = (env.PUBLIC_BASE_URL || "https://yourdomain.com").replace(/\/+$/, "");
+  // .env.example's own address is this computer, which is no use to a reviewer.
+  const base = (/^https:/.test(env.PUBLIC_BASE_URL ?? "") ? env.PUBLIC_BASE_URL! : "https://yourdomain.com").replace(/\/+$/, "");
+  const supportEmail = env.SUPPORT_EMAIL || "help@yourdomain.com";
+  const line = env.TELNYX_FROM_NUMBERS?.split(",")[0]?.trim() || "+15555550100";
+  const examples = Object.entries({ PUBLIC_BASE_URL: base, SUPPORT_EMAIL: supportEmail, TELNYX_FROM_NUMBERS: line }).filter(([, v]) => /yourdomain\.com|^\+15555550100$/.test(v));
+  if (examples.length) console.error(`Don't send this yet. Still an example: ${examples.map(([k]) => k).join(", ")}. Set it in .env and run this again.\n`);
   const r = textingRegistration({
     base,
-    supportEmail: env.SUPPORT_EMAIL || "help@yourdomain.com",
-    line: env.TELNYX_FROM_NUMBERS?.split(",")[0]?.trim() || "+15555550100",
+    supportEmail,
+    line,
     calls: env.CALLS_TIER_ENABLED === "true",
   });
   const out = ["Campaign type: Mixed (Account Notification and Customer Care)", ...Object.entries(r).map(([k, v]) => `## ${TITLES[k as keyof Registration]}\n${v}`)];

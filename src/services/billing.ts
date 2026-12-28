@@ -540,7 +540,7 @@ export async function sendTrialEndingText(ctx: AppContext, accountId: string, tr
         : "Text a job photo any time and I'll post it.";
   await sendToOwner(ctx, a, {
     kind: "trial_ending",
-    body: `Your Profile Pilot trial ends${when}, then it's ${priceLabel(a.billing_interval, a.plan)}. ${did} To cancel, reply CANCEL.`,
+    body: `Your Profile Pilot trial ends${when}, then it's ${priceLabel(a.billing_interval, a.plan)}${ctx.config.BILLING_AUTOMATIC_TAX ? " plus any sales tax" : ""}. ${did} To cancel, reply CANCEL.`,
     once: `trial_ending:${a.id}:${trialEnd ? isoDate(localParts(trialEnd, a.timezone)) : "unknown"}`,
   });
 }

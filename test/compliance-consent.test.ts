@@ -67,7 +67,7 @@ async function toTexting(t: TestEnv, ticked: boolean) {
 const records = async (t: TestEnv) => (await t.ctx.db.query<{ kind: string; granted: boolean; text_shown: string; phone: string }>(`SELECT kind, granted, text_shown, phone FROM consent_records WHERE kind LIKE 'sms%' ORDER BY created_at, kind DESC`)).rows;
 
 const WORDING =
-  "I agree to receive account texts from Profile Pilot: review drafts, photo confirmations, questions about your hours, alerts about your Google profile, a weekly summary, a question about how it's working for you, and setup and billing notices. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to opt out. Consent is not a condition of purchase.";
+  "I agree to receive account texts from Profile Pilot: review drafts, photo confirmations and reminders, questions about your hours, alerts about your Google profile, a weekly summary, a question about how it's working for you, and setup and billing notices. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to opt out. Consent is not a condition of purchase.";
 
 describe("the texting box on the sign-up form", () => {
   it("is optional, unticked, says what it's for, and names missed calls only while they're on sale", async () => {
