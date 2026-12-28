@@ -149,7 +149,7 @@ A job was tried several times and stopped. The type is in the title. Open `/ops/
 
 - **Means:** nothing works until it is back: no sign-in, no texts in or out.
 - **Check:** the database at the host.
-- **Do:** wait out a restart, or free space or connections. Telnyx, Stripe and Google send what they couldn't deliver again for a while.
+- **Do:** wait out a restart, or free space or connections. Stripe and Google send what they couldn't deliver again for days. Telnyx gives up within seconds: once it is back, look in its portal for texts received meanwhile, STOP and CANCEL first.
 
 ### texts are being refused because of our number, campaign or account at Telnyx
 
@@ -172,8 +172,8 @@ A job was tried several times and stopped. The type is in the title. Open `/ops/
 ### a page or webhook failed
 
 - **Means:** one of our addresses answered with an error. `route` says which. At most one alert an hour per address.
-- **Check:** the log for the `reqId`. A webhook address (`/webhooks/…`) matters most: Stripe, Telnyx and Google try again for a while and then stop.
-- **Do:** if it's a webhook, fix it within a day, then resend the failed events from the Stripe or Telnyx portal.
+- **Check:** the log for the `reqId`. A webhook address (`/webhooks/…`) matters most: Stripe and Google try again for days, Telnyx only for a few seconds.
+- **Do:** if it's a webhook, fix it within a day, then resend the failed events from Stripe. For `/webhooks/telnyx`, act the same hour, and look in the Telnyx portal for the texts that didn't get through, STOP and CANCEL first.
 
 ### a text from an owner could not be handled: find it in the Telnyx portal by this id
 
@@ -260,7 +260,7 @@ A job was tried several times and stopped. The type is in the title. Open `/ops/
 ### review draft failed; sent without a draft
 
 - **Means:** the AI couldn't write a reply, so the owner got the review and was asked to write their own. Nothing was lost.
-- **Check:** whether it repeats. Several in an hour is an Anthropic outage, an empty balance or a wrong key.
+- **Check:** whether it repeats. It comes once an hour at most, and the next one says how many more there were. Several in an hour is an Anthropic outage, an empty balance or a wrong key.
 - **Do:** for one, nothing. For many, check the Anthropic console.
 
 ### voice number release failed

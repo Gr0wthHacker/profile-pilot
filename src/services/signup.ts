@@ -90,8 +90,9 @@ export async function startSignup(ctx: AppContext, input: SignupInput, invite?: 
   }
   if (invite && !(await useInvite(ctx, invite, existing.id))) return false;
   if (unconfirmedSignup(existing)) {
+    // The form sent twice, or filled in again: the link already in their inbox goes on working. One that went to a mistyped address ends.
     const upd = await ctx.db.query(
-      `UPDATE accounts SET owner_name = $2, business_name = $3, email = $4, timezone = $5, sms_consent_at = $6, resume_nonce = NULL
+      `UPDATE accounts SET owner_name = $2, business_name = $3, email = $4, timezone = $5, sms_consent_at = $6, resume_nonce = CASE WHEN email = $4 THEN resume_nonce END
        WHERE id = $1 AND status = 'pending' AND email_confirmed_at IS NULL AND billing_status = 'none' AND google_sub IS NULL`,
       [existing.id, v.ownerName, v.businessName, v.email, v.timezone, agreedAt],
     );

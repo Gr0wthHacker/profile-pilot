@@ -2,6 +2,7 @@ import { type AppContext, inTx } from "../context.js";
 import { DAY, localParts, localTime, nextSendableTime, shortDate } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
 import { type Account, businessName, onBillingHold, firstName, getAccount, isServiceable, requireAccount } from "../services/accounts.js";
+import { alertOnce } from "../services/alerting.js";
 import { sendToOwner } from "../services/messaging.js";
 import type { Db } from "../db/db.js";
 import { carrierGroup, forwardingFix, forwardingOff } from "./forwarding.js";
@@ -169,7 +170,7 @@ async function orderFinished(ctx: AppContext, a: Account, phoneNumber: string, o
     throw new Error("The voice number order failed at the carrier; buying another");
   }
   const waited = now.getTime() - orderedAt.getTime();
-  if (waited > DAY) await ctx.adapters.alerts.send({ title: "voice number order still pending after a day", detail: { accountId: a.id, orderId } });
+  if (waited > DAY) await alertOnce(ctx, `order_pending:${orderId}`, 0, { title: "voice number order still pending after a day", detail: { accountId: a.id, orderId } });
   const delay = waited < 3600_000 ? 2 * 60_000 : waited < DAY ? 30 * 60_000 : DAY;
   await enqueue(ctx, "calls.provision", { accountId: a.id }, { dedupeKey: `provision_wait:${orderId}:${now.getTime() + delay}`, runAt: new Date(now.getTime() + delay) });
   return false;

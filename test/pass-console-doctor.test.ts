@@ -6,7 +6,7 @@ import { databaseAddress } from "../src/preflight/index.js";
 import { NOT_CHECKED, strangers } from "../src/preflight/settings.js";
 import { check, goodEnv, type World } from "./preflight-world.js";
 
-/** What Jack sees when he fills in the settings one evening at a time, and gets some of them wrong. */
+/** What the founder sees who fills in the settings one evening at a time, and gets some of them wrong. */
 
 describe("the setup check covers every setting", () => {
   it("names each one in src/config.ts somewhere, or says why not", () => {
@@ -106,7 +106,7 @@ describe("wrong values", () => {
   });
 
   it("the command says all of it, and survives an address nothing can read", () => {
-    const env = { PATH: process.env.PATH, OPERATOR_EMAIL: "jack@pilot-shop.net", DATABASE_URL: "postgres://user:p#ss@host/name", NODE_ENV: "production", BACKUP_PRIVATE_KEY: "secret-half" };
+    const env = { PATH: process.env.PATH, OPERATOR_EMAIL: "founder@pilot-shop.net", DATABASE_URL: "postgres://user:p#ss@host/name", NODE_ENV: "production", BACKUP_PRIVATE_KEY: "secret-half" };
     const r = spawnSync(process.execPath, ["--import", "tsx", "scripts/doctor.ts"], { env, encoding: "utf8", timeout: 60_000 });
     expect(r.stderr).toBe("");
     expect(r.stdout).toContain("FIX    OPERATOR_EMAIL: The app doesn't know a setting called OPERATOR_EMAIL. It looks like OPERATOR_EMAILS, which is blank.");

@@ -20,7 +20,7 @@ const web = (w: World, o: Partial<{ headerPresent: boolean; header: string | nul
 
 describe("the app's own settings", () => {
   const cases: Array<[string, (w: World) => void, string, RegExp]> = [
-    ["a slash at the end of the address", (w) => (w.env.PUBLIC_BASE_URL = `${SITE}/`), "Public address", /even if it is only a slash/],
+    ["a page at the end of the address", (w) => (w.env.PUBLIC_BASE_URL = `${SITE}/start`), "Public address", /something after the host name/],
     ["an address that isn't secure", (w) => (w.env.PUBLIC_BASE_URL = "http://pilot-shop.net"), "Public address", /https/],
     ["an address that sends people on", (w) => (w.answers[`GET ${SITE}/healthz`] = { status: 301 }), "The site", /sends visitors on/],
     ["an address someone else has", (w) => (w.answers[`GET ${SITE}/healthz`] = { body: "<h1>Parked</h1>" }), "The site", /isn't this app/],
