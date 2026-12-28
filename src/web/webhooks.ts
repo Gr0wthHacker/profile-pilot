@@ -10,12 +10,12 @@ import { queueWatchFor } from "../services/profile-watch.js";
 import { recordAddressEvent, recordReceipt } from "../services/delivery.js";
 import { forgetInbound, handleInboundSms } from "../services/inbound.js";
 
-/** Waits between tries at an inbound text: about five seconds in all, inside the ten Telnyx allows. */
+/** Waits between tries at an inbound text: about five seconds in all. Past two, Telnyx asks again meanwhile, which is answered as a text we already have. */
 const INBOUND_RETRY_MS = [400, 1500, 3000];
 
 /**
- * Telnyx tries a webhook twice, back to back, and then drops it for good. A database restart lasts longer than
- * that, and the text lost could be a YES or a STOP. So we try again ourselves before giving up, and
+ * Telnyx tries a webhook up to three times within seconds (its messaging guide, Dec 2026), then its failover address if
+ * there is one, and then drops it for good. A database restart lasts longer than that, and the text lost could be a YES or a STOP. So we try again ourselves before giving up, and
  * tell a person when even that fails. handleInboundSms is safe to repeat: it knows a text it has already handled.
  */
 async function receiveText(ctx: AppContext, sms: InboundSms): Promise<void> {

@@ -19,6 +19,22 @@ export class RetryAfterError extends Error {
   }
 }
 
+const NO_CONNECTION = /^(ECONNREFUSED|ECONNRESET|ECONNABORTED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EPIPE|EHOSTUNREACH|ENETUNREACH|UND_ERR_\w+)$/;
+
+/**
+ * Whether an error says that the service itself is away (no connection, no answer in time, a 5xx), as opposed to
+ * refusing this one request. Works on every client we use: fetch, and the AWS, Anthropic and Stripe SDKs.
+ */
+export function isOutage(e: unknown): boolean {
+  if (!(e instanceof Error)) return false;
+  const x = e as Error & { status?: unknown; statusCode?: unknown; code?: unknown; cause?: { code?: unknown }; $metadata?: { httpStatusCode?: unknown } };
+  const status = Number(x.status ?? x.statusCode ?? x.$metadata?.httpStatusCode);
+  if (status >= 500) return true;
+  if (NO_CONNECTION.test(String(x.code ?? "")) || NO_CONNECTION.test(String(x.cause?.code ?? ""))) return true;
+  if (x.name === "TimeoutError" || x.message === "fetch failed" || /^APIConnection/.test(x.constructor?.name ?? "")) return true;
+  return /\bfailed with 5\d\d\b/.test(x.message);
+}
+
 /** Retry-After as milliseconds (seconds or an HTTP date), clamped to [1s, 1h]. Defaults to 60s. */
 export function retryAfterMs(header: string | null | undefined, now = Date.now()): number {
   let ms = 60_000;

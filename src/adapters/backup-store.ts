@@ -21,7 +21,7 @@ export class S3BackupStore implements BackupStore {
       // R2's S3 page doesn't list the SDK's own checksum headers as supported. We read every copy back and check it anyway.
       requestChecksumCalculation: "WHEN_REQUIRED",
       responseChecksumValidation: "WHEN_REQUIRED",
-      requestHandler: { connectionTimeout: 5000, requestTimeout: 120_000, throwOnRequestTimeout: true },
+      requestHandler: { connectionTimeout: 5000, requestTimeout: 120_000, socketTimeout: 120_000, throwOnRequestTimeout: true },
       credentials: { accessKeyId: opts.accessKeyId, secretAccessKey: opts.secretAccessKey },
     });
   }
