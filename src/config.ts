@@ -164,6 +164,8 @@ export interface Config extends Omit<z.infer<typeof schema>, "GOOGLE_MODE" | "SM
 export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
   const config = toConfig(schema.parse(filledIn(env)));
   validateLive(config);
+  // Links are made by adding a path. With a slash at the end every one gets two, and Google refuses a sign-in address that isn't exactly the one it knows.
+  config.PUBLIC_BASE_URL = config.PUBLIC_BASE_URL.replace(/\/+$/, "");
   return config;
 }
 

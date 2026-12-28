@@ -138,15 +138,30 @@ export class TelnyxSms implements SmsAdapter {
     return { type: "inbound", sms };
   }
 
+  /**
+   * A photo an owner texted us. Telnyx's guide wants our key for its own media links ("Media URLs require
+   * authentication", developers.telnyx.com receive-message, checked Dec 2026), while links to a storage bucket are
+   * signed already and are refused with a key on top. So the key goes to Telnyx's own hosts and nowhere else. One
+   * redirect is followed, and only to a host on the same short list. Never buffers more than Google's photo limit.
+   */
   async downloadMedia(url: string) {
-    // Telnyx inbound media links are short-lived and public. Only fetch them from Telnyx's own hosts,
-    // never follow a redirect, and never buffer more than Google's photo limit.
-    assertMediaUrl(url, this.mediaHosts);
-    const res = await this.fetchImpl(url, { redirect: "manual" });
-    if (res.status >= 300 && res.status < 400) throw new Error("Refusing redirected media URL");
+    let res = await this.fetchMedia(url);
+    if (res.status >= 300 && res.status < 400) {
+      const next = res.headers.get("location");
+      await res.body?.cancel();
+      if (!next) throw new Error("Media link redirects nowhere");
+      res = await this.fetchMedia(new URL(next, url).toString());
+      if (res.status >= 300 && res.status < 400) throw new Error("Refusing a second redirect for a media URL");
+    }
     if (!res.ok) throw new Error(`Media download failed with ${res.status}`);
     const data = await readCapped(res, MAX_MEDIA_BYTES);
     return { data, contentType: res.headers.get("content-type") ?? undefined };
+  }
+
+  private fetchMedia(url: string): Promise<Response> {
+    assertMediaUrl(url, this.mediaHosts);
+    const ours = new URL(url).hostname.toLowerCase().endsWith(".telnyx.com");
+    return this.fetchImpl(url, { redirect: "manual", ...(ours ? { headers: { authorization: `Bearer ${this.apiKey}` } } : {}) });
   }
 }
 
