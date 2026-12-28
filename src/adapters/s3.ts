@@ -9,6 +9,8 @@ export class S3Storage implements StorageAdapter {
   constructor(
     private bucket: string,
     opts: { region: string; endpoint?: string; accessKeyId: string; secretAccessKey: string },
+    /** How long a transfer may go without a byte. */
+    silentMs = 20_000,
   ) {
     this.client = new S3Client({
       region: opts.region,
@@ -18,7 +20,7 @@ export class S3Storage implements StorageAdapter {
       requestChecksumCalculation: "WHEN_REQUIRED",
       responseChecksumValidation: "WHEN_REQUIRED",
       // The SDK waits forever by default, which would hold a job slot (and the owner's photo) forever too.
-      requestHandler: { connectionTimeout: 5000, requestTimeout: 20_000, throwOnRequestTimeout: true },
+      requestHandler: { connectionTimeout: 5000, requestTimeout: 20_000, socketTimeout: silentMs, throwOnRequestTimeout: true },
       credentials: { accessKeyId: opts.accessKeyId, secretAccessKey: opts.secretAccessKey },
     });
   }

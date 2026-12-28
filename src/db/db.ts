@@ -18,7 +18,16 @@ export type PgOptions = {
   ssl?: "off" | "require" | "verify";
   /** Shown in pg_stat_activity, to tell the web service's connections from the worker's. */
   name?: string;
+  /**
+   * Give up on an answer after this long. The server's own limit (below) can't help when the server is what vanished:
+   * a failover or a cut network leaves the connection open and silent, and TCP takes a quarter of an hour to notice.
+   * Off for migrations and restores, whose statements may take longer than this.
+   */
+  answerWithinMs?: number;
 };
+
+/** For the running app: longer than any query may take, so it only ends waits for a server that is gone. */
+export const ANSWER_WITHIN_MS = 40_000;
 
 /** A query running longer than this is stuck, not slow: end it so it can't hold a connection and its locks. */
 const STATEMENT_TIMEOUT_MS = 30_000;
@@ -37,6 +46,7 @@ export function createPgDb(connectionString: string, opts: PgOptions = {}): Db {
     keepAlive: true,
     statement_timeout: STATEMENT_TIMEOUT_MS,
     idle_in_transaction_session_timeout: 60_000,
+    ...(opts.answerWithinMs ? { query_timeout: opts.answerWithinMs } : {}),
   });
   // An idle connection the server drops (restart, failover, idle timeout) emits 'error' on the pool;
   // with no listener that is an uncaught exception that kills the process. The pool replaces the client.
@@ -63,7 +73,9 @@ export function createPgDb(connectionString: string, opts: PgOptions = {}): Db {
         return out;
       } catch (e) {
         // On a dead connection the rollback fails too. Keep the first error, and don't put the connection back.
-        await client.query("ROLLBACK").catch((r: Error) => void (broken = r));
+        // One that never answered won't answer that either: drop it, and the server rolls back by itself.
+        if ((e as Error).message === "Query read timeout") broken = e as Error;
+        else await client.query("ROLLBACK").catch((r: Error) => void (broken = r));
         throw e;
       } finally {
         client.off("error", lost);

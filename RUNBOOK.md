@@ -124,6 +124,12 @@ A job was tried several times and stopped. The type is in the title. Open `/ops/
 - **Check:** "Jobs waiting" on `/ops`, twice, a few minutes apart. Falling is fine.
 - **Do:** if it isn't falling, look for one outside service timing out on the failed jobs page, then restart the worker.
 
+### … is waiting for a service that isn't answering
+
+- **Means:** Google, the photo storage or Anthropic has been failing for about 15 minutes. Approved replies, photos and hours changes wait and are tried again for about an hour and a half. The owners concerned were told once, by text, that it isn't up yet and that they needn't send it again.
+- **Check:** the error in the alert says which service. Then its status page: status.cloud.google.com, cloudflarestatus.com or status.anthropic.com.
+- **Do:** nothing if the service is having an outage. If it isn't, look at the failed jobs page: a job that gave up can be started again there once the service is back.
+
 ### missed-call alerts late
 
 - **Means:** an owner has waited more than two minutes to hear about a missed call.
