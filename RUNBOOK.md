@@ -1,14 +1,23 @@
 # Runbook
 
-One entry for each alert the app can send, by its title. Alerts go to `ALERT_WEBHOOK_URL`, or to the log as `"alert": true` when that isn't set. In a title, `…` stands for the part that changes.
+One entry for each alert the app can send, by its title. Alerts go to `ALERT_WEBHOOK_URL`. When that isn't set or doesn't take one, they go by email to `OPERATOR_EMAILS`. Only when neither works do they end in the log, as `"alert": true`. In a title, `…` stands for the part that changes.
 
-An alert carries an `accountId` or a job id. Open `/ops/customers/<accountId>`, or `/ops/jobs` for a job. When the web app is down, use `npm run ops -- customer <accountId>` and `npm run ops -- failed-jobs`.
+The last line of an alert, `Open:`, is the console page for it. When the web app is down, use `npm run ops -- customer <accountId>` and `npm run ops -- failed-jobs`.
 
 A break-in or a leak has its own page: [INCIDENT.md](INCIDENT.md). Losing the database is at the end of this one.
 
 **Changed a key, a setting or something at a supplier, or don't know which supplier is the problem?** Run the setup check: `/ops/setup`, or `node dist/scripts/doctor.js` in the worker's shell. It says what is wrong and where to fix it, and changes nothing.
 
 A test (`test/runbook.test.ts`) fails when an alert in the code has no entry here.
+
+## Everyday jobs
+
+- **Answer an owner.** Under "Needs you", "texted ..." is something the app had no real answer for: they got a stock reply at most. Their page has their number and email as links. Write from your own phone or mail: there is no way to send a text of your own through the app. Then **Write a note** on their page, which takes it off the list. If it was only a remark, a note is enough.
+- **A text didn't arrive.** Their page says why under the text, in words. The same words went by email, unless they had opted out or reached the day's limit. A blocked number has to text START to our line. A number that can't get texts has to be changed on their account page.
+- **Someone can't sign in.** **Email them a sign-in link** on their page. If that address doesn't work any more, they press the Google button at `/login`, with the Google account that manages their profile, and change it at `/account`. Someone who never opened the first email signs up again with the right address.
+- **Stop one customer.** **Put on hold** on their page. Stripe keeps charging.
+- **Stop everything.** Suspend the worker at the host. No text, post or email goes out until you resume it. What owners text is kept. What was waiting goes out then, so for more than a few hours tell your customers.
+- **Close sign-ups.** Set `SIGNUP_INVITE_CODE` to a word nobody has, on the web service, and deploy. Invites you made still work until you withdraw them.
 
 ## Act today
 
@@ -33,6 +42,7 @@ A job was tried several times and stopped. The type is in the title. Open `/ops/
 - `announcement.send`: a customer didn't get your notice about a price or terms change. Fix the cause, usually Postmark or the stream ID in `POSTMARK_NOTICES_STREAM`, then retry it, or send again from the notice's page. Nobody gets it twice. If it can't be fixed, call or write to them before the change starts.
 - `account.signup_email`: someone who asked for a sign-up or sign-in link didn't get it. Many at once is Postmark: a wrong token, or sending paused. Once it works, use "Email them a sign-in link" on the customer's page.
 - `message.email_copy`: a text's email copy didn't go. The text itself is not affected. Many at once is Postmark, as above.
+- `ops.digest`: your own morning email couldn't be sent, so "no email" doesn't mean "all clear". Open `/ops`. Then look at Postmark: your own address may be blocked there, because it bounced once or an email was marked as spam (Postmark, the server, the `outbound` stream, Suppressions).
 - `hours.post`: a change to someone's hours may not have reached Google. The owner is told when it fails. Look at the customer's page before you retry.
 - `backup.run`: this week's copy of the database outside the host failed three times. It is tried again tomorrow, and the last good copy is still there. "Access denied" is the storage key or the bucket, "doesn't open" means the file arrived damaged. Fix it within the week.
 - `backup.tidy`: old copies couldn't be deleted. They hold details of people who left, so fix the storage key (it needs permission to list and delete) or delete copies older than 28 days in the bucket by hand. With a bucket lock, check it is shorter than `BACKUP_KEEP_DAYS`.
@@ -124,6 +134,12 @@ A job was tried several times and stopped. The type is in the title. Open `/ops/
 - **Check:** "Jobs waiting" on `/ops`, twice, a few minutes apart. Falling is fine.
 - **Do:** if it isn't falling, look for one outside service timing out on the failed jobs page, then restart the worker.
 
+### … is waiting for a service that isn't answering
+
+- **Means:** Google, the photo storage, Anthropic or Postmark has been failing for about 15 minutes. Approved replies, photos, hours changes and emails wait and are tried again for about an hour and a half. Owners with something on its way to Google were told once, by text, that it isn't up yet and that they needn't send it again.
+- **Check:** the error in the alert says which service. Then its status page: status.cloud.google.com, cloudflarestatus.com, status.anthropic.com or status.postmarkapp.com.
+- **Do:** nothing if the service is having an outage. If it isn't, look at the failed jobs page: a job that gave up can be started again there once the service is back.
+
 ### missed-call alerts late
 
 - **Means:** an owner has waited more than two minutes to hear about a missed call.
@@ -133,7 +149,7 @@ A job was tried several times and stopped. The type is in the title. Open `/ops/
 
 - **Means:** nothing works until it is back: no sign-in, no texts in or out.
 - **Check:** the database at the host.
-- **Do:** wait out a restart, or free space or connections. Telnyx, Stripe and Google send what they couldn't deliver again for a while.
+- **Do:** wait out a restart, or free space or connections. Stripe and Google send what they couldn't deliver again for days. Telnyx gives up within seconds: once it is back, look in its portal for texts received meanwhile, STOP and CANCEL first.
 
 ### texts are being refused because of our number, campaign or account at Telnyx
 
@@ -156,8 +172,8 @@ A job was tried several times and stopped. The type is in the title. Open `/ops/
 ### a page or webhook failed
 
 - **Means:** one of our addresses answered with an error. `route` says which. At most one alert an hour per address.
-- **Check:** the log for the `reqId`. A webhook address (`/webhooks/…`) matters most: Stripe, Telnyx and Google try again for a while and then stop.
-- **Do:** if it's a webhook, fix it within a day, then resend the failed events from the Stripe or Telnyx portal.
+- **Check:** the log for the `reqId`. A webhook address (`/webhooks/…`) matters most: Stripe and Google try again for days, Telnyx only for a few seconds.
+- **Do:** if it's a webhook, fix it within a day, then resend the failed events from Stripe. For `/webhooks/telnyx`, act the same hour, and look in the Telnyx portal for the texts that didn't get through, STOP and CANCEL first.
 
 ### a text from an owner could not be handled: find it in the Telnyx portal by this id
 
@@ -177,6 +193,12 @@ A job was tried several times and stopped. The type is in the title. Open `/ops/
 - **Check:** their subscription in Stripe. If it is active, the payment went through and their setup page moves on when they try again. It can't charge them twice.
 - **Do:** nothing if it was once and they got through. Several in a row is Stripe, or a key without permission to update subscriptions.
 
+### Stripe is charging someone who has no account here
+
+- **Means:** the daily comparison with Stripe found a running subscription that belongs to nobody here, or to an account that is closed. They pay and get nothing.
+- **Check:** `customerId` in Stripe: who it is, and whether the subscription was made by hand or in a test.
+- **Do:** if they left, cancel the subscription now and refund what it took since (see "Giving a refund"). If you made it by hand, end it and have them sign up on the website.
+
 ### Stripe prices don't match what our pages say
 
 - **Means:** a price id in the settings charges something other than what our pages promise. Checked when the app starts.
@@ -192,7 +214,7 @@ A job was tried several times and stopped. The type is in the title. Open `/ops/
 
 - **Means:** this line used more minutes this month than we allow. Callers now hear a short notice.
 - **Check:** the calls on the customer's page: one number over and over is a robocaller.
-- **Do:** if they are real calls, raise the limit or talk to the owner. If not, leave it until next month.
+- **Do:** if they are real calls, talk to the owner, or raise `CALLS_MINUTES_MAX` (it counts for every line) on both services. If not, leave it until next month.
 
 ## Look when you have a minute
 
@@ -238,7 +260,7 @@ A job was tried several times and stopped. The type is in the title. Open `/ops/
 ### review draft failed; sent without a draft
 
 - **Means:** the AI couldn't write a reply, so the owner got the review and was asked to write their own. Nothing was lost.
-- **Check:** whether it repeats. Several in an hour is an Anthropic outage, an empty balance or a wrong key.
+- **Check:** whether it repeats. It comes once an hour at most, and the next one says how many more there were. Several in an hour is an Anthropic outage, an empty balance or a wrong key.
 - **Do:** for one, nothing. For many, check the Anthropic console.
 
 ### voice number release failed
@@ -262,12 +284,13 @@ A job was tried several times and stopped. The type is in the title. Open `/ops/
 
 The rule: the first payment, in full, if they ask within 30 days of it. A yearly plan's first payment counts the same. The exact words are in `REFUND_POLICY_TEXT`.
 
-1. Open the customer in `/ops`, then **Open in Stripe**. Find the payment. If they ask by email, make sure the address is the one on the account.
+1. Open the customer in `/ops`. "First payment" says about when it was and whether the 30 days are over. Then **Open in Stripe** and find the payment. If they ask by email, make sure the address is the one on the account.
 2. In Stripe: the payment's menu (⋯), **Refund payment**, the full amount, reason "Requested by customer". Stripe keeps its card fee.
 3. If the bank already has a dispute open on that payment, don't refund it: accept the dispute instead, or they get the money twice.
 4. **A refund doesn't end the plan.** Unless they want to stay, use **Close the account** in `/ops` the same day. Otherwise their card is charged again at the next renewal. Closing ends the subscription, removes our access to Google and deletes their data, and they get an email that says so. If they want to stay, leave the account alone: nothing in it changes.
 5. Write to them: the amount, and that their bank can take 5 to 10 business days to show it.
-6. Someone who got the service doesn't get a second free trial if they come back.
+6. **Write a note** on their page, so it leaves the "Needs you" list.
+7. Someone who got the service doesn't get a second free trial if they come back.
 
 ## Inviting someone
 
@@ -292,6 +315,11 @@ When the web app is down: `npm run ops -- invites` and `npm run ops -- invite ne
 
 ## Before you go live
 
+Four things tell you when something breaks, because each one can be what is down: the app's alerts (Slack or email), the morning email, the host's own notifications and a monitor outside the host.
+
+- At Render: workspace home, **Integrations**, **Notifications**: email, "Only failure notifications". It writes when a deploy fails or a service is unhealthy.
+- Any uptime monitor: `/readyz` and `/workerz` of your site, every 5 minutes, telling your phone.
+
 1. After each new account: `npm run doctor` on your own computer (README, "Before you go live").
 2. After the first deploy: `/ops/setup`, "Still setting up". Fix everything under "Needs fixing", then work through "Look at these yourself" once.
 3. When the campaign is approved, when Google approves, and after you switch Stripe to live: run it again. The last time as "About to open", with the AI question on. Open sign-up when nothing needs fixing.
@@ -310,6 +338,8 @@ When the web app is down: `npm run ops -- invites` and `npm run ops -- invite ne
 - **"The worker is running but behind" on `/ops`:** jobs are waiting longer than they should. Look at "Jobs waiting" again in ten minutes. If it keeps growing, read the worker's log for one job failing over and over, then add a second worker at the host.
 - **A name under "Needs you" with a subscription that ended:** the owner has been told and has until the closing date to restart. Nothing to do, unless you want to call them.
 - **A name under "Needs you" that never finished setup:** a call can save the sale. If nobody does anything, the trial is cancelled before the charge and they can start again.
+- **The monitor says `/readyz` is down:** nobody can open the site, and texts from owners get lost: Telnyx gives up after a few quick tries. Look at the web service at the host first: a failed deploy (go back to the last one), then its last log lines. If it runs, it is the database. Afterwards, look in the Telnyx portal for texts received meanwhile, STOP and CANCEL first. Stripe sends its own again for 3 days.
+- **The monitor says `/workerz` is down and `/readyz` is fine:** the entry above, "The worker looks down".
 - **No alerts and no Monday email:** a quiet week still has a Monday email. If it didn't come, check the worker, then `OPERATOR_EMAILS` on the worker service, then Postmark.
 
 ## Bring the database back from a copy

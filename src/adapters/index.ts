@@ -1,5 +1,5 @@
 import type { Config } from "../config.js";
-import { LogAlerts, WebhookAlerts } from "./alerts.js";
+import { EmailAlerts, FirstThatWorks, LogAlerts, WebhookAlerts } from "./alerts.js";
 import { AnthropicLlm } from "./anthropic.js";
 import { S3BackupStore } from "./backup-store.js";
 import { LiveGoogle, LivePubSubVerifier } from "./google-live.js";
@@ -11,7 +11,7 @@ import { TelnyxSms } from "./telnyx.js";
 import { DeepgramTranscriber } from "../calls/deepgram.js";
 import { MockTranscriber, MockVoice } from "../calls/mocks.js";
 import { TelnyxVoice } from "../calls/telnyx-voice.js";
-import type { Adapters } from "./types.js";
+import type { Adapters, AlertAdapter, EmailAdapter } from "./types.js";
 
 /** The backup settings, each falling back to the photo bucket's when it is blank. */
 export function backupStore(c: Config): S3BackupStore {
@@ -23,15 +23,26 @@ export function backupStore(c: Config): S3BackupStore {
   });
 }
 
+/** The webhook first, then the operators' inboxes. Log lines nobody reads are the last resort, not the default. */
+export function alertAdapter(c: Config, email: EmailAdapter): AlertAdapter {
+  const consoleUrl = c.operatorEmails.length ? `${c.PUBLIC_BASE_URL}/ops` : undefined;
+  const ways = [
+    ...(c.ALERT_WEBHOOK_URL ? [new WebhookAlerts(c.ALERT_WEBHOOK_URL, undefined, consoleUrl)] : []),
+    ...(c.modes.email === "live" && c.operatorEmails.length ? [new EmailAlerts(email, c.operatorEmails, consoleUrl)] : []),
+  ];
+  return ways.length ? new FirstThatWorks(ways) : new LogAlerts();
+}
+
 /** Build each adapter in mock or live mode according to config. Live modes are validated in loadConfig. */
 export function buildAdapters(c: Config): Adapters {
   const m = c.modes;
+  const email = m.email === "live" ? new PostmarkEmail(c.POSTMARK_SERVER_TOKEN!, c.EMAIL_FROM, undefined, c.POSTMARK_NOTICES_STREAM, c.SUPPORT_EMAIL) : new MockEmail();
   return {
-    alerts: c.ALERT_WEBHOOK_URL ? new WebhookAlerts(c.ALERT_WEBHOOK_URL) : new LogAlerts(),
+    alerts: alertAdapter(c, email),
     google: m.google === "live" ? new LiveGoogle(c.GOOGLE_CLIENT_ID!, c.GOOGLE_CLIENT_SECRET!, c.GOOGLE_PUBSUB_TOPIC!) : new MockGoogle(),
     pubsub: m.google === "live" ? new LivePubSubVerifier(c.GOOGLE_PUBSUB_AUDIENCE!, c.GOOGLE_PUBSUB_SERVICE_ACCOUNT!) : new MockPubSubVerifier(c.PUBSUB_MOCK_TOKEN),
     sms: m.sms === "live" ? new TelnyxSms(c.TELNYX_API_KEY!, c.TELNYX_PUBLIC_KEY!, c.TELNYX_MESSAGING_PROFILE_ID, undefined, undefined, c.TELNYX_MEDIA_HOSTS.split(",").map((h) => h.trim()).filter(Boolean)) : new MockSms(),
-    email: m.email === "live" ? new PostmarkEmail(c.POSTMARK_SERVER_TOKEN!, c.EMAIL_FROM, undefined, c.POSTMARK_NOTICES_STREAM) : new MockEmail(),
+    email,
     storage:
       m.storage === "live"
         ? new S3Storage(c.S3_BUCKET!, { region: c.S3_REGION, endpoint: c.S3_ENDPOINT, accessKeyId: c.S3_ACCESS_KEY_ID!, secretAccessKey: c.S3_SECRET_ACCESS_KEY! })

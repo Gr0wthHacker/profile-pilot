@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import Stripe from "stripe";
-import type { BillingAdapter, BillingEvent, BillingInterval, Plan, SubscriptionNow } from "./types.js";
+import type { BillingAdapter, BillingEvent, BillingInterval, NextCharge, Plan, SubscriptionNow } from "./types.js";
 import { WebhookAuthError } from "./types.js";
 
 /** Shown beside the pay button. The same sentence goes in the invoice footer, which is a Stripe dashboard setting (see README). */
@@ -32,6 +32,9 @@ export class StripeBilling implements BillingAdapter {
       client_reference_id: input.accountId,
       line_items: [{ price, quantity: 1 }],
       payment_method_collection: "always",
+      // Cards only (Apple Pay and Google Pay are cards). Stripe's dashboard can switch on bank debits and pay-later plans, which take
+      // days to say whether the money came, and every page and email of ours says "your card is charged".
+      allowed_payment_method_types: ["card"],
       // The address on file is what sales tax and a disputed charge are both settled with.
       billing_address_collection: "required",
       // Stripe Tax. A returning customer's address is whatever they type now, not what an old checkout saved.
@@ -83,6 +86,18 @@ export class StripeBilling implements BillingAdapter {
       trialEnd: s.trial_end ? new Date(s.trial_end * 1000) : null,
       lastPayment: inv && inv.amount_paid > 0 ? { cents: inv.amount_paid, at: new Date((inv.status_transitions?.paid_at ?? inv.created) * 1000) } : null,
     };
+  }
+
+  async nextCharge(subscriptionId: string): Promise<NextCharge | null> {
+    try {
+      const inv = await this.stripe.invoices.createPreview({ subscription: subscriptionId });
+      // amount_due has the customer's credit taken off. Tax is said in words, as everywhere else.
+      const tax = inv.total_excluding_tax === null ? 0 : inv.total - inv.total_excluding_tax;
+      return { cents: Math.max(0, inv.amount_due - tax) };
+    } catch (e) {
+      if ((e as { code?: string }).code === "invoice_upcoming_none") return null; // it ends before the next one
+      throw e; // whoever asks goes on with the plan's price (services/billing.ts)
+    }
   }
 
   async extendTrial(subscriptionId: string, trialEnd: Date) {
@@ -192,6 +207,7 @@ export class StripeBilling implements BillingAdapter {
       periodEnd: periodEnd ? new Date(periodEnd * 1000) : undefined,
       plan,
       interval,
+      priceCents: price?.unit_amount != null ? price.unit_amount * (item?.quantity ?? 1) : undefined,
       // Two different pauses. pause_collection leaves the status alone and collects nothing. The portal's
       // "pause subscription" (and the pause endpoint) gives the subscription a status of its own.
       collectionPaused: s.pause_collection != null || s.status === "paused",

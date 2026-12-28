@@ -168,7 +168,9 @@ describe("billing", () => {
     const r = await t.ctx.db.query<{ billing_status: string }>(`SELECT billing_status FROM accounts WHERE id = $1`, [a.id]);
     expect(r.rows[0]?.billing_status).toBe("active");
 
-    await handleBillingEvent(t.ctx, { type: "trial_will_end", customerId: "cus_1", trialEnd: new Date("2026-12-05T15:00:00Z") });
+    const trialEnd = new Date("2026-12-05T15:00:00Z");
+    await handleBillingEvent(t.ctx, { type: "subscription_updated", customerId: "cus_1", subscriptionId: "sub_1", status: "trialing", trialEnd });
+    await handleBillingEvent(t.ctx, { type: "trial_will_end", customerId: "cus_1", trialEnd });
     // Stripe says so three days ahead; the text goes on day 12, two days before the end.
     await drain(t.ctx);
     expect(textsTo(t).filter((m) => m.startsWith("Your Profile Pilot trial ends"))).toHaveLength(0);

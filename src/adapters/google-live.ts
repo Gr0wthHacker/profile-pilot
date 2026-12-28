@@ -49,6 +49,15 @@ export class GoogleApiError extends Error {
   }
 }
 
+/** A 200 that isn't JSON is some proxy's error page, not an answer: count it as Google being away, not as a bug of ours. */
+function readJson(text: string, where: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new GoogleApiError(502, "the answer wasn't JSON", where);
+  }
+}
+
 export class LiveGoogle implements GoogleBusinessAdapter {
   constructor(
     private clientId: string,
@@ -104,12 +113,13 @@ export class LiveGoogle implements GoogleBusinessAdapter {
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ ...fields, client_id: this.clientId, client_secret: this.clientSecret }),
     });
+    const text = await res.text();
     if (!res.ok) {
-      const text = await res.text();
+      if (res.status === 429) throw new RetryAfterError("Google's sign-in service asked us to slow down", retryAfterMs(res.headers.get("retry-after")));
       if (res.status === 400 && /invalid_grant/.test(text)) throw new GoogleGrantRevokedError();
       throw new GoogleApiError(res.status, text, "token");
     }
-    const j = (await res.json()) as { access_token: string; refresh_token?: string; expires_in: number; id_token?: string; scope?: string };
+    const j = readJson(text, "token") as { access_token: string; refresh_token?: string; expires_in: number; id_token?: string; scope?: string };
     let idToken: GoogleTokens["idToken"];
     if (j.id_token) {
       // The id_token came straight from Google's token endpoint over TLS, so decoding without verifying is acceptable here.
@@ -133,7 +143,7 @@ export class LiveGoogle implements GoogleBusinessAdapter {
       throw new RetryAfterError(`Google API ${method} ${new URL(url).pathname} asked us to slow down (${res.status})`, retryAfterMs(res.headers.get("retry-after")));
     }
     if (!res.ok) throw new GoogleApiError(res.status, text, `${method} ${new URL(url).pathname}`);
-    return (text ? JSON.parse(text) : {}) as T;
+    return (text ? readJson(text, `${method} ${new URL(url).pathname}`) : {}) as T;
   }
 
   async listLocations(token: string): Promise<GoogleLocation[]> {
@@ -152,16 +162,16 @@ export class LiveGoogle implements GoogleBusinessAdapter {
     for (const acct of accounts) {
       let pageToken: string | undefined;
       do {
-        const qs = new URLSearchParams({ readMask: "name,title,websiteUri", pageSize: "100" });
+        const qs = new URLSearchParams({ readMask: "name,title,websiteUri,storefrontAddress", pageSize: "100" });
         if (pageToken) qs.set("pageToken", pageToken);
-        const page = await this.call<{ locations?: Array<{ name: string; title: string; websiteUri?: string }>; nextPageToken?: string }>(
+        const page = await this.call<{ locations?: Array<{ name: string; title: string; websiteUri?: string; storefrontAddress?: { addressLines?: string[]; locality?: string } }>; nextPageToken?: string }>(
           token,
           "GET",
           `https://mybusinessbusinessinformation.googleapis.com/v1/${acct.name}/locations?${qs}`,
         );
         for (const loc of page.locations ?? []) {
           const locationId = loc.name.replace(/^locations\//, "");
-          if (!out.has(locationId)) out.set(locationId, { accountName: acct.name, locationId, title: loc.title, websiteUri: loc.websiteUri });
+          if (!out.has(locationId)) out.set(locationId, { accountName: acct.name, locationId, title: loc.title, websiteUri: loc.websiteUri, address: [...(loc.storefrontAddress?.addressLines ?? []), loc.storefrontAddress?.locality].filter(Boolean).join(", ") || undefined });
         }
         pageToken = page.nextPageToken;
       } while (pageToken);

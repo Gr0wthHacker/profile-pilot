@@ -2,9 +2,10 @@ import type { BillingEvent, BillingInterval, Plan } from "../adapters/types.js";
 import { callsCaughtSoFar } from "../calls/service.js";
 import { type AppContext, inTx } from "../context.js";
 import type { Db } from "../db/db.js";
-import { DAY, HOUR, isoDate, localParts, nextSendableTime, shortDate } from "../lib/time.js";
+import { DAY, HOUR, isoDate, localParts, longDate, nextSendableTime, shortDate } from "../lib/time.js";
 import { enqueue } from "../queue/queue.js";
-import { type Account, getAccount, isServiceable, requireAccount } from "./accounts.js";
+import { alertOnce } from "./alerting.js";
+import { type Account, getAccount, isServiceable, recordConsent, requireAccount } from "./accounts.js";
 import { saveStripeReason } from "./feedback.js";
 import { sendToOwner } from "./messaging.js";
 import { requestCancellation, scheduleLapsedClosing, undoScheduledCancellation } from "./offboarding.js";
@@ -32,6 +33,58 @@ export function priceLabel(interval: string, plan: string = "pilot"): string {
   return interval === "year" ? `$${PLAN_YEARLY_PRICE[p]} a year` : `$${PLAN_PRICE[p]} a month`;
 }
 
+/** 3900 is $39, 1950 is $19.50. */
+export const dollars = (cents: number): string => `$${cents % 100 ? (cents / 100).toFixed(2) : cents / 100}`;
+
+/**
+ * What this owner's own plan costs. Not always our price list: someone who signed up before a price change keeps their
+ * price until their subscription is moved in Stripe, and what we tell them has to be what they pay.
+ */
+export function ownPrice(a: Pick<Account, "price_cents" | "billing_interval" | "plan">): string {
+  return a.price_cents === null ? priceLabel(a.billing_interval, a.plan) : `${dollars(a.price_cents)} a ${a.billing_interval === "year" ? "year" : "month"}`;
+}
+
+/**
+ * The amount of their next charge as Stripe has it now: a discount, a credit, or the rest of a switch made part way through
+ * a period makes it another sum than the price. Without an answer it is the price: a notice of a charge never waits for this.
+ */
+export async function nextAmount(ctx: AppContext, a: Account): Promise<string> {
+  const usual = ownPrice(a).split(" ")[0]!;
+  if (!a.stripe_subscription_id) return usual;
+  try {
+    const next = await ctx.adapters.billing.nextCharge(a.stripe_subscription_id);
+    return next ? dollars(next.cents) : usual;
+  } catch (e) {
+    ctx.log.warn("could not ask Stripe for the next charge", { accountId: a.id, error: (e as Error).message });
+    return usual;
+  }
+}
+
+/** The day a customer has paid up to, when closing now (or at `closing`) would throw away more than a week of it. */
+export function paidUntil(ctx: AppContext, a: Account, closing: Date = ctx.clock.now()): string | null {
+  const end = a.current_period_ends_at;
+  if (a.billing_status !== "active" || !end || end.getTime() - closing.getTime() <= 7 * DAY) return null;
+  return longDate(localParts(end, a.timezone));
+}
+
+/**
+ * The same person signing up for another business. One Google sign-in runs one account (services/onboarding.ts), and that comes up only
+ * after the card, which for a second sign-up is charged the same day. So it is said before they pay. Null for everybody else.
+ */
+export async function secondBusinessNote(ctx: AppContext, a: Account): Promise<string | null> {
+  if (a.stripe_subscription_id) return null;
+  const r = await ctx.db.query(`SELECT 1 FROM accounts WHERE lower(email) = lower($1) AND id <> $2 AND status = 'active' LIMIT 1`, [a.email, a.id]);
+  return r.rowCount ? "You already have an account with this email. Another business needs its own Google sign-in and its own mobile number, so check that before you pay. The Google sign-in on your other account won't work here." : null;
+}
+
+/** The terms beside the button that leads to payment, kept word for word with their choice (services/repeat-trial.ts has its own). */
+export function renewalWords(ctx: AppContext, trialDays: number): string {
+  const cycle = annualOffered(ctx) || annualOffered(ctx, "calls") ? "month or year" : "month";
+  return trialDays > 0
+    ? `${trialDays} days free, and you won't be charged today. After that your card is charged for the plan you pick, and again every ${cycle} until you cancel. Cancel any time by texting CANCEL or on our website.`
+    : `You've already had your free trial, so your card is charged today, and again every ${cycle} until you cancel. Cancel any time by texting CANCEL or on our website.`;
+}
+
 /** Yearly billing needs its own Stripe price for each plan; mock billing always offers it. */
 export function annualOffered(ctx: AppContext, plan: Plan = "pilot"): boolean {
   if (ctx.config.modes.billing === "mock") return true;
@@ -43,16 +96,19 @@ export async function trialDaysFor(ctx: AppContext, account: Account): Promise<n
   return account.stripe_subscription_id || (await trialUsedBefore(ctx, account)) ? 0 : (account.trial_days ?? ctx.config.TRIAL_DAYS);
 }
 
-export async function startCheckout(ctx: AppContext, account: Account, plan: Plan = "pilot", interval: BillingInterval = "month"): Promise<string> {
+export async function startCheckout(ctx: AppContext, account: Account, plan: Plan = "pilot", interval: BillingInterval = "month", source = "web"): Promise<string> {
   const chosen = allowedPlan(ctx, plan);
   const base = ctx.config.PUBLIC_BASE_URL;
   const trialDays = await trialDaysFor(ctx, account);
+  const every: BillingInterval = interval === "year" && annualOffered(ctx, chosen) ? "year" : "month";
+  // Proof that they agreed to a plan that renews: the words they saw and what they picked. States ask for it to be kept for years.
+  await recordConsent(ctx, account.id, "auto_renewal", true, `${renewalWords(ctx, trialDays)}\n\nPicked: ${chosen === "calls" ? "Pilot + Calls" : "Pilot"}, ${priceLabel(every, chosen)}`, source);
   const { url } = await ctx.adapters.billing.createCheckout({
     accountId: account.id,
     email: account.email,
     customerId: account.stripe_customer_id ?? undefined,
     plan: chosen,
-    interval: interval === "year" && annualOffered(ctx, chosen) ? "year" : "month",
+    interval: every,
     successUrl: `${base}/onboarding?checkout=done&session_id={CHECKOUT_SESSION_ID}`, // Stripe fills in the id
     cancelUrl: `${base}/onboarding?checkout=cancelled`,
     trialDays,
@@ -78,6 +134,82 @@ export async function verifyPrices(ctx: AppContext): Promise<void> {
   const expected = { pilot: { month: PLAN_PRICE.pilot, year: PLAN_YEARLY_PRICE.pilot }, calls: { month: PLAN_PRICE.calls, year: PLAN_YEARLY_PRICE.calls } };
   const problems = await ctx.adapters.billing.checkPrices(expected);
   if (problems.length) await ctx.adapters.alerts.send({ title: "Stripe prices don't match what our pages say", detail: Object.fromEntries(problems.map((p, i) => [`price ${i + 1}`, p])) });
+}
+
+/**
+ * Once a day: read every subscription from Stripe and put right what we missed. Stripe gives up on an event after three
+ * days, and switches an endpoint off that keeps failing. Without this, someone who cancelled there would go on being texted, a
+ * plan switched there would be announced at the old price, and a payment that ended would never close anything.
+ */
+export async function reconcileWithStripe(ctx: AppContext): Promise<{ looked: number; missed: number }> {
+  // Taken as news from this moment: what is still on its way to us and older than this is not news any more.
+  const created = new Date(Math.floor(ctx.clock.now().getTime() / 1000) * 1000);
+  const all: BillingEvent[] = [];
+  for await (const ev of ctx.adapters.billing.allSubscriptions()) all.push(ev);
+  let missed = 0;
+  let failure: unknown;
+  // Ended ones first: they make room for the one the owner pays for now, which would otherwise look like a duplicate.
+  for (const ended of [true, false]) {
+    for (const ev of all) {
+      if ((ev.type === "subscription_deleted") !== ended || (ev.type !== "subscription_updated" && ev.type !== "subscription_deleted")) continue;
+      try {
+        if (await catchUpWithStripe(ctx, ev, all, created)) missed++;
+      } catch (e) {
+        // One account that can't be put right (it is closing this very moment, say) mustn't keep the ones after it from being looked at.
+        failure ??= e;
+        ctx.log.error("could not catch up with Stripe for one subscription", { subscriptionId: ev.subscriptionId, error: (e as Error).message });
+      }
+    }
+  }
+  if (missed) ctx.log.warn("Stripe knew more than we did", { looked: all.length, missed });
+  if (failure) throw failure; // the job runs again, and finds only what is left
+  return { looked: all.length, missed };
+}
+
+type SubscriptionEvent = Extract<BillingEvent, { type: "subscription_updated" | "subscription_deleted" }>;
+
+/** Returns true when our row was behind and has been put right. */
+async function catchUpWithStripe(ctx: AppContext, ev: SubscriptionEvent, all: BillingEvent[], created: Date): Promise<boolean> {
+  const a = await findAccount(ctx, ev);
+  const live = ev.type === "subscription_updated" && LIVE.has(ev.status);
+  // The Stripe account may sell other things as well. Only a subscription that names an account or has one of our prices is ours.
+  if (ev.type === "subscription_updated" && !ev.accountId && !ev.plan && a?.stripe_subscription_id !== ev.subscriptionId) return false;
+  if (!a || (a.status === "deleted" && a.stripe_subscription_id === ev.subscriptionId)) {
+    // The list was read a while ago: an account that closed since then has had its subscription ended with it.
+    const still = live ? await ctx.adapters.billing.subscriptionNow(ev.subscriptionId) : null;
+    if (live && (!still || LIVE.has(still.status))) {
+      await alertOnce(ctx, `stranger:${ev.subscriptionId}`, 7 * DAY, {
+        title: "Stripe is charging someone who has no account here",
+        detail: { customerId: ev.customerId, subscriptionId: ev.subscriptionId, accountId: a?.id ?? ev.accountId },
+      });
+    }
+    return false;
+  }
+  if (ev.type === "subscription_deleted") {
+    if (a.stripe_subscription_id !== ev.subscriptionId || !LIVE.has(a.billing_status)) return false;
+    // They have paid again since: only the old one's state is stale, and nobody is leaving.
+    if (all.some((o) => o.type === "subscription_updated" && LIVE.has(o.status) && o.accountId === a.id && o.subscriptionId !== ev.subscriptionId)) {
+      await ctx.db.query(`UPDATE accounts SET billing_status = 'canceled' WHERE id = $1 AND stripe_subscription_id = $2`, [a.id, ev.subscriptionId]);
+      return true;
+    }
+  } else if (a.stripe_subscription_id === ev.subscriptionId ? sameAsStripe(ctx, a, ev) : !live) return false;
+  await applyBillingEvent(ctx, { ...ev, created });
+  return true;
+}
+
+/** Whether our row says what Stripe says, in everything the owner is told or charged by. */
+function sameAsStripe(ctx: AppContext, a: Account, ev: Extract<BillingEvent, { type: "subscription_updated" }>): boolean {
+  const same = (x: Date | null, y: Date | null | undefined) => y === undefined || (x?.getTime() ?? 0) === (y?.getTime() ?? 0);
+  return (
+    a.billing_status === ev.status &&
+    same(a.trial_ends_at, ev.trialEnd) &&
+    same(a.current_period_ends_at, ev.periodEnd) &&
+    same(a.subscription_ends_at, ev.endsAt) &&
+    (ev.interval ?? a.billing_interval) === a.billing_interval &&
+    (ev.plan === undefined || ev.plan === a.plan || (ev.plan === "calls" && !ctx.config.CALLS_TIER_ENABLED)) &&
+    (ev.priceCents ?? a.price_cents) === a.price_cents &&
+    (ev.collectionPaused ?? a.billing_paused_at !== null) === (a.billing_paused_at !== null)
+  );
 }
 
 async function findAccount(ctx: AppContext, ids: { accountId?: string; customerId?: string; subscriptionId?: string }): Promise<Account | null> {
@@ -123,6 +255,8 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
            trial_ends_at = CASE WHEN stripe_subscription_id = $3 THEN trial_ends_at END,
            current_period_ends_at = CASE WHEN stripe_subscription_id = $3 THEN current_period_ends_at END,
            setup_charge_at = CASE WHEN stripe_subscription_id = $3 THEN setup_charge_at END,
+           subscription_started_at = CASE WHEN stripe_subscription_id = $3 THEN subscription_started_at END,
+           price_cents = CASE WHEN stripe_subscription_id = $3 THEN price_cents END,
            billing_status = CASE WHEN billing_status IN ('none', 'incomplete', 'incomplete_expired') THEN 'trialing'
              WHEN billing_status = 'canceled' AND stripe_subscription_id IS DISTINCT FROM $3 THEN 'active' ELSE billing_status END
          WHERE id = $1 AND (stripe_subscription_id IS NULL OR stripe_subscription_id = $3 OR NOT (billing_status = ANY($4::text[])))`,
@@ -160,6 +294,7 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
              billing_interval = COALESCE($7, billing_interval), setup_charge_at = CASE WHEN stripe_subscription_id = $3 THEN setup_charge_at END, billing_paused_at = $8, subscription_ends_at = $9,
              current_period_ends_at = COALESCE($11, current_period_ends_at),
              subscription_started_at = COALESCE($12, CASE WHEN stripe_subscription_id = $3 THEN subscription_started_at END, $13),
+             price_cents = COALESCE($14, CASE WHEN stripe_subscription_id = $3 THEN price_cents END),
              payment_action_url = CASE WHEN $4::text = 'past_due' THEN payment_action_url END,
              billing_ended_at = CASE WHEN $10::boolean THEN NULL ELSE billing_ended_at END WHERE id = $1`,
           [
@@ -176,8 +311,18 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
             ev.periodEnd ?? null,
             ev.startedAt ?? null,
             now,
+            ev.priceCents ?? null,
           ],
         );
+        // Another plan, monthly to yearly, or the same plan at another price: they did it in Stripe's portal, or we did it for them. What it costs from now on and when
+        // goes to them in writing. In a minute, so that two changes in a row are one email and the plan below is on the account.
+        // (The first news of a subscription only fills in what we didn't know yet.)
+        const known = before.stripe_subscription_id === ev.subscriptionId && before.subscription_started_at !== null && LIVE.has(before.billing_status);
+        const switched = known && ((ev.priceCents !== undefined && before.price_cents !== null && ev.priceCents !== before.price_cents) || (ev.interval && ev.interval !== before.billing_interval) || (ev.plan && ev.plan !== before.plan && allowedPlan(ctx, ev.plan) !== before.plan));
+        if (switched && LIVE.has(ev.status)) {
+          const key = `switched:${(ev.created ?? now).toISOString().slice(0, 16)}`;
+          await enqueue({ ...ctx, db: t }, "billing.notice", { accountId: a.id, key }, { dedupeKey: `billing_notice:${a.id}:${key}`, runAt: new Date(now.getTime() + 60_000) });
+        }
         // A charge date went by with setup unfinished: our cancelling was late, or its worker was down. Stripe takes the
         // money about an hour after this, so the scheduler still has time (services/unfinished.ts).
         const charge = before.billing_status === "trialing" ? before.trial_ends_at : before.current_period_ends_at;
@@ -211,6 +356,8 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
         if (wasHeld && goodStanding && before.sms_opt_in_at) await resumeAfterHold(ctx, a.id, t);
         return true;
       });
+      // The checkout's own event does this too, but it may be the one that never came.
+      if (applied && a.stripe_subscription_id !== ev.subscriptionId) await recordTrialUse(ctx, a);
       if (applied && ev.plan) await applyPlan(ctx, (await getAccount(ctx, a.id)) ?? a, ev.plan);
       return;
     }
@@ -452,7 +599,13 @@ async function cancelDuplicate(ctx: AppContext, accountId: string, subscriptionI
   const first = await ctx.db.query(`INSERT INTO stripe_events (id, type, received_at) VALUES ($1, 'duplicate_cancelled', $2) ON CONFLICT DO NOTHING RETURNING id`, [key, ctx.clock.now()]);
   if (!first.rowCount) return;
   const kept = (await getAccount(ctx, accountId))?.stripe_subscription_id;
-  await ctx.adapters.alerts.send({ title: "duplicate subscription cancelled", detail: { accountId, kept, cancelled: subscriptionId, todo: REFUND_CHECK } });
+  try {
+    await ctx.adapters.alerts.send({ title: "duplicate subscription cancelled", detail: { accountId, kept, cancelled: subscriptionId, todo: REFUND_CHECK } });
+  } catch (e) {
+    // Someone may have paid twice, and only a person can give it back. Stripe sends the event again, and then we say it again.
+    await ctx.db.query(`DELETE FROM stripe_events WHERE id = $1`, [key]);
+    throw e;
+  }
 }
 
 async function cancelOrphan(ctx: AppContext, a: Account, subscriptionId: string): Promise<void> {
@@ -514,6 +667,8 @@ export async function catchUpTrialReminder(ctx: AppContext, a: Account): Promise
 /** Day-12 text: what we did during the trial, before the first charge. Someone who never finished setting up gets an email instead. */
 export async function sendTrialEndingText(ctx: AppContext, accountId: string, trialEnd: Date | null): Promise<void> {
   const a = await requireAccount(ctx, accountId);
+  // The trial is over already: they started paying early (services/repeat-trial.ts, or a plan switched in Stripe's portal), or our worker was away.
+  if (a.billing_status !== "trialing") return;
   if (a.sms_opted_out_at) return; // left by text: the account closes before the first charge
   // The trial was moved (extended in Stripe) since this was scheduled: the new end date gets its own notice.
   if (trialEnd && a.trial_ends_at && Math.abs(a.trial_ends_at.getTime() - trialEnd.getTime()) > HOUR) return;
@@ -538,9 +693,11 @@ export async function sendTrialEndingText(ctx: AppContext, accountId: string, tr
       : r || p
         ? `So far we've posted ${posted} for you.`
         : "Text a job photo any time and I'll post it.";
+  const price = ownPrice(a);
+  const first = await nextAmount(ctx, a);
   await sendToOwner(ctx, a, {
     kind: "trial_ending",
-    body: `Your Profile Pilot trial ends${when}, then it's ${priceLabel(a.billing_interval, a.plan)}. ${did} To cancel, reply CANCEL.`,
+    body: `Your Profile Pilot trial ends${when}, then it's ${price}${ctx.config.BILLING_AUTOMATIC_TAX ? " plus any sales tax" : ""}${price.startsWith(`${first} `) ? "" : ` (${first} the first time)`}. ${did} To cancel, reply CANCEL.`,
     once: `trial_ending:${a.id}:${trialEnd ? isoDate(localParts(trialEnd, a.timezone)) : "unknown"}`,
   });
 }
@@ -557,8 +714,8 @@ async function sendUnfinishedTrialEmail(ctx: AppContext, a: Account, trialEnd: D
     to: a.email,
     subject: `Profile Pilot: your trial ends ${when}, and setup isn't finished`,
     text:
-      `Hi ${a.owner_name.split(/\s+/)[0]},\n\nYour Profile Pilot trial ends ${when}. After that your card is charged ${priceLabel(a.billing_interval, a.plan)}, even though you haven't finished setting up.\n\n` +
-      `To finish, or to cancel and pay nothing, sign up again at ${base} with the same mobile number. We'll email you a link back into your account, and the cancel button is at the bottom of the setup page.\n\n` +
+      `Hi ${a.owner_name.split(/\s+/)[0]},\n\nYour Profile Pilot trial ends ${when}. After that your card is charged ${ownPrice(a)}, even though you haven't finished setting up.\n\n` +
+      `To finish, open ${base}/onboarding. To cancel and pay nothing, open ${base}/account/cancel. If you're signed out, we'll email you a sign-in link first.\n\n` +
       `Stuck, or can't get in? Email ${ctx.config.SUPPORT_EMAIL} before then and we'll sort it out.\n\nProfile Pilot`,
   });
 }

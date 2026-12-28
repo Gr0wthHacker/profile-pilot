@@ -3,7 +3,7 @@ import { telnyxKeys } from "../lib/telnyx-signature.js";
 import { HELP_WORDS, RESUBSCRIBE_WORDS } from "../services/inbound.js";
 import { TELNYX_START_REPLY, TELNYX_STOP_KEYWORDS, TELNYX_STOP_REPLY } from "../services/telnyx-replies.js";
 import { type Answer, ask, at, rows, sameAddress, str } from "./ask.js";
-import { base, hasSite, ourNumbers } from "./names.js";
+import { alsoBlank, base, hasSite, ourNumbers } from "./names.js";
 import type { Area, CheckInput } from "./types.js";
 
 /** Below this many dollars, a busy week or a monthly campaign fee can stop every text. */
@@ -15,7 +15,8 @@ const getter = (i: CheckInput): Get => (path) => ask(i.fetch, `https://api.telny
 export async function checkTelnyx(i: CheckInput, a: Area): Promise<void> {
   const c = i.config;
   await publicKey(i, a);
-  if (!c.TELNYX_API_KEY) return a.todo("Key", "No Telnyx key yet (TELNYX_API_KEY).", "In the Telnyx portal: Keys & Credentials > API Keys, create one.");
+  for (const n of ourNumbers(c)) numberShape(a, n); // needs no key
+  if (!c.TELNYX_API_KEY) return a.todo("Key", `No Telnyx key yet (TELNYX_API_KEY).${alsoBlank(c, "TELNYX_MESSAGING_PROFILE_ID", "TELNYX_FROM_NUMBERS")}`, "In the Telnyx portal: Keys & Credentials > API Keys, create one. The rest of the Telnyx settings are checked with it.");
   const get = getter(i);
   const b = await get("/balance");
   if (!b.got) return a.down("Connection", "Telnyx", b.why);
@@ -132,9 +133,14 @@ const CAMPAIGN_DONE = new Set(["MNO_PROVISIONED", "ACTIVE"]);
 const CAMPAIGN_WAITING = new Set(["TCR_PENDING", "TCR_ACCEPTED", "TELNYX_ACCEPTED", "MNO_PENDING", "MNO_ACCEPTED"]);
 const CAMPAIGN_BAD = new Set(["TCR_SUSPENDED", "TCR_EXPIRED", "TCR_FAILED", "TELNYX_FAILED", "MNO_REJECTED", "MNO_PROVISIONING_FAILED"]);
 
+const US_NUMBER = /^\+1[2-9]\d{9}$/;
+function numberShape(a: Area, n: string): void {
+  if (!US_NUMBER.test(n)) a.fix(`Number ${n}`, "TELNYX_FROM_NUMBERS must be a US number written as +1 and ten digits, with no spaces.", "Correct it. More than one: a comma between them.");
+}
+
 async function number(i: CheckInput, a: Area, get: Get, n: string, profileFound: boolean): Promise<void> {
   const name = `Number ${n}`;
-  if (!/^\+1[2-9]\d{9}$/.test(n)) return a.fix(name, "TELNYX_FROM_NUMBERS must be a US number written as +1 and ten digits, with no spaces.", "Correct it. More than one: a comma between them.");
+  if (!US_NUMBER.test(n)) return; // said by numberShape
   const found = await get(`/phone_numbers?${new URLSearchParams({ "filter[phone_number]": n.slice(1) })}`);
   if (!found.got) return a.down(name, "Telnyx", found.why);
   if (found.status === 403) return a.look(name, "This key may not read phone numbers.", "In the Telnyx portal: Numbers. It must be there, on our messaging profile and on the approved campaign.");

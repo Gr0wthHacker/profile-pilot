@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { VoicemailInput, VoicemailSummary } from "../calls/types.js";
 import type {
   OutboundEmail,
+  NextCharge,
   SubscriptionNow,
   AlertAdapter,
   BillingAdapter,
@@ -346,6 +347,11 @@ export class MockBilling implements BillingAdapter {
   live = new Map<string, SubscriptionNow>();
   async subscriptionNow(subscriptionId: string) {
     return this.live.get(subscriptionId) ?? null;
+  }
+  /** What the next invoice would be, where it isn't just the price. */
+  upcoming = new Map<string, NextCharge>();
+  async nextCharge(subscriptionId: string): Promise<NextCharge | null> {
+    return this.upcoming.get(subscriptionId) ?? null;
   }
   trialsExtended: Array<{ subscriptionId: string; trialEnd: Date }> = [];
   failNextExtend = false;

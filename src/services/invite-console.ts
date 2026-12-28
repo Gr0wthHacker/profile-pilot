@@ -31,11 +31,22 @@ export async function createInvite(ctx: AppContext, operator: string, input: Inv
   const note = input.note?.trim() || null;
   if (note && note.length > MAX_NOTE) return { ok: false, message: `Keep the note under ${MAX_NOTE} characters.` };
   const now = ctx.clock.now();
-  const r = await ctx.db.query<{ id: string }>(
-    `INSERT INTO invites (token, created_at, created_by, first_name, business_name, mobile, email, note, free_days, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
-    [newInviteToken(), now, operator, first, business, mobile, email, note, days, inviteExpiry(now)],
-  );
-  const id = r.rows[0]!.id;
+  const made = await ctx.db.tx(async (t) => {
+    // The button pressed twice: the invite just made is the one they want, not a second link for the same person.
+    await t.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`ops_invite:${operator}`]);
+    const same = await t.query<{ id: string }>(
+      `SELECT id FROM invites WHERE created_by = $1 AND created_at > $2 AND withdrawn_at IS NULL AND first_name = $3 AND business_name = $4 AND mobile IS NOT DISTINCT FROM $5 AND email IS NOT DISTINCT FROM $6 AND note IS NOT DISTINCT FROM $7 AND free_days = $8 LIMIT 1`,
+      [operator, new Date(now.getTime() - 60_000), first, business, mobile, email, note, days],
+    );
+    if (same.rows[0]) return { id: same.rows[0].id, again: true };
+    const r = await t.query<{ id: string }>(
+      `INSERT INTO invites (token, created_at, created_by, first_name, business_name, mobile, email, note, free_days, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
+      [newInviteToken(), now, operator, first, business, mobile, email, note, days, inviteExpiry(now)],
+    );
+    return { id: r.rows[0]!.id, again: false };
+  });
+  const { id } = made;
+  if (made.again) return { ok: true, message: "The invite is ready.", id };
   // The log keeps no name: the invite's own details are deleted when it runs out, and this record isn't.
   await audit(ctx, { operator, action: "invite", detail: `${days} free days (${id})` });
   return { ok: true, message: "The invite is ready. Copy the message below and send it yourself: we never write to someone who hasn't signed up.", id };

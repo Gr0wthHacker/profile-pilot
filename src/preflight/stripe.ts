@@ -1,6 +1,6 @@
 import { PLAN_PRICE, PLAN_YEARLY_PRICE } from "../services/billing.js";
 import { type Answer, ask, at, rows, sameAddress, str } from "./ask.js";
-import { base, hasSite } from "./names.js";
+import { alsoBlank, base, hasSite } from "./names.js";
 import type { Area, CheckInput } from "./types.js";
 import { redact } from "../lib/redact.js";
 
@@ -35,7 +35,8 @@ type Get = (path: string) => Promise<Answer>;
 export async function checkStripe(i: CheckInput, a: Area): Promise<void> {
   const c = i.config;
   const key = c.STRIPE_SECRET_KEY;
-  if (!key) return a.todo("Key", "No Stripe key yet (STRIPE_SECRET_KEY).", "In Stripe: Developers > API keys. Use a test key until you open for business.");
+  for (const [setting, name] of PRICES) if (i.config[setting] && (c.CALLS_TIER_ENABLED || !setting.includes("CALLS")) && !i.config[setting].startsWith("price_")) notAPrice(a, setting, name, i.config[setting]); // needs no key
+  if (!key) return a.todo("Key", `No Stripe key yet (STRIPE_SECRET_KEY).${alsoBlank(c, "STRIPE_WEBHOOK_SECRET", "STRIPE_PRICE_PILOT_MONTHLY", "STRIPE_PRICE_PILOT_ANNUAL", ...(c.CALLS_TIER_ENABLED ? (["STRIPE_PRICE_CALLS_MONTHLY"] as const) : []))}`, "In Stripe: Developers > API keys. Use a test key until you open for business. The rest is checked with it.");
   if (!/^(sk|rk)_(test|live)_/.test(key)) {
     return a.fix("Key", `STRIPE_SECRET_KEY doesn't look like a Stripe secret key${key.startsWith("pk_") ? ": it is the publishable one" : ""}.`, "In Stripe: Developers > API keys. Copy the one that starts with sk_ or rk_.");
   }
@@ -61,12 +62,22 @@ export async function checkStripe(i: CheckInput, a: Area): Promise<void> {
   a.look(
     "Failed payments and disputes",
     "Stripe doesn't let a program read these two settings.",
-    `In Stripe: Billing > Revenue recovery > Retries: after the last retry the subscription must be cancelled or marked unpaid, never "leave past due" (the app would keep working for free). Then Settings > Billing > Subscriptions, Manage disputed payments: choose on purpose. At a dispute the app only stops working for the customer. With nothing chosen, Stripe keeps charging them until you close the account; with cancel, the account closes by itself ${c.BILLING_GRACE_DAYS} days later.`,
+    `In Stripe: Billing > Revenue recovery > Retries: after the last retry the subscription must be cancelled. "Leave past due" would keep the app working for free, and after "mark as unpaid" nobody is told that it stopped or gets the restart button. Then Settings > Billing > Subscriptions, Manage disputed payments: choose on purpose. At a dispute the app only stops working for the customer. With nothing chosen, Stripe keeps charging them until you close the account; with cancel, the account closes by itself ${c.BILLING_GRACE_DAYS} days later.`,
   );
   a.look("Invoice footer and card statement", "Two texts a customer sees that can't be read from here.", "In Stripe: Settings > Billing > Invoice template, default footer: \"Google Business Profile is free from Google. This invoice is for Profile Pilot's own service.\" And Settings > Business > Public details: a statement descriptor people will recognise.");
 }
 
 type PriceName = "STRIPE_PRICE_PILOT_MONTHLY" | "STRIPE_PRICE_PILOT_ANNUAL" | "STRIPE_PRICE_CALLS_MONTHLY" | "STRIPE_PRICE_CALLS_ANNUAL";
+
+const PRICES: Array<[PriceName, string]> = [
+  ["STRIPE_PRICE_PILOT_MONTHLY", "Pilot monthly price"],
+  ["STRIPE_PRICE_PILOT_ANNUAL", "Pilot yearly price"],
+  ["STRIPE_PRICE_CALLS_MONTHLY", "Pilot + Calls monthly price"],
+  ["STRIPE_PRICE_CALLS_ANNUAL", "Pilot + Calls yearly price"],
+];
+function notAPrice(a: Area, setting: PriceName, name: string, id: string): void {
+  a.fix(name, `${setting} is "${id.slice(0, 5)}...", which isn't a price id.`, `In Stripe: Product catalog, open the product, open the price's menu and copy the price id. It starts with price_ (prod_ is the product, not the price).`);
+}
 
 /** "stop" when the key itself is refused or Stripe is down: nothing after it can be checked. */
 async function price(i: CheckInput, a: Area, get: Get, live: boolean, setting: PriceName, name: string, dollars: number, interval: "month" | "year"): Promise<"stop" | void> {
@@ -81,7 +92,7 @@ async function price(i: CheckInput, a: Area, get: Get, live: boolean, setting: P
     if (interval === "year") return a.look(name, `${setting} is blank, so the site offers this plan by the month only.`, `Fine if you mean it. Otherwise make a $${dollars} yearly price in Stripe and put its id there.`);
     return a.todo(name, `No price id yet (${setting}).`, `In Stripe: Product catalog, add a $${dollars} price every ${interval}, and copy its id (it starts with price_).`);
   }
-  if (!id.startsWith("price_")) return a.fix(name, `${setting} is "${id.slice(0, 5)}...", which isn't a price id.`, `In Stripe: Product catalog, open the product, open the price's menu and copy the price id. It starts with price_ (prod_ is the product, not the price).`);
+  if (!id.startsWith("price_")) return; // said by notAPrice
   const r = await get(`/v1/prices/${encodeURIComponent(id)}?expand[]=product`);
   if (keyProblem(a, r)) return "stop";
   if (!r.got) return;
@@ -165,6 +176,9 @@ async function portal(i: CheckInput, a: Area, get: Get): Promise<void> {
   const ours = new Set([c.STRIPE_PRICE_PILOT_MONTHLY, c.STRIPE_PRICE_PILOT_ANNUAL, c.STRIPE_PRICE_CALLS_MONTHLY, c.STRIPE_PRICE_CALLS_ANNUAL]);
   if (at(p, "features", "subscription_update", "enabled") === true) {
     const offered = rows(at(p, "features", "subscription_update", "products")).flatMap((x) => (Array.isArray(x.prices) ? (x.prices as string[]) : []));
+    // Stripe's own default ends a free trial, and charges the card at once, when someone switches plan during it.
+    if (at(p, "features", "subscription_update", "trial_update_behavior") !== "continue_trial") wrong.push("keep the free trial running when someone switches plan (now it ends at once and their card is charged)");
+    if (at(p, "features", "subscription_update", "proration_behavior") === "none") wrong.push("prorate when someone switches plan (now they lose what they already paid for)");
     if (offered.some((x) => !ours.has(x))) wrong.push("take out prices that aren't in our settings from the plans people can switch to");
   }
   if (wrong.length) a.fix("Customer portal", `The portal needs ${wrong.length === 1 ? "a change" : `${wrong.length} changes`}.`, `${where}: ${wrong.join("; ")}. Then Save.`);
@@ -176,9 +190,9 @@ async function permissions(a: Area, get: Get, key: string): Promise<void> {
   const answers = await Promise.all(READS.map(async ([path, name]) => ({ name, r: await get(`${path}?limit=1`) })));
   const refused = answers.filter(({ r }) => r.got && r.status === 403).map((x) => x.name);
   const silent = answers.find(({ r }) => !r.got);
-  if (refused.length) a.fix("Permissions", `The restricted key may not read ${refused.join(", ")}.`, "In Stripe: Developers > API keys, edit the key: Write on Checkout Sessions, Customers, Subscriptions and Customer portal, Read on Prices, Charges, Invoices and Webhook Endpoints.");
+  if (refused.length) a.fix("Permissions", `The restricted key may not read ${refused.join(", ")}.`, "In Stripe: Developers > API keys, edit the key: Write on Checkout Sessions, Customers, Subscriptions, Invoices and Customer portal, Read on Prices, Charges and Webhook Endpoints.");
   else if (silent && !silent.r.got) a.down("Permissions", "Stripe", silent.r.why);
-  else a.look("Permissions", "The restricted key reads everything the app needs. Whether it may also write can't be tried without changing something.", "In Stripe: Developers > API keys, open the key and check it has Write on Checkout Sessions, Customers, Subscriptions and Customer portal. Then go through one sign-up yourself.");
+  else a.look("Permissions", "The restricted key reads everything the app needs. Whether it may also write can't be tried without changing something.", "In Stripe: Developers > API keys, open the key and check it has Write on Checkout Sessions, Customers, Subscriptions, Invoices and Customer portal. Then go through one sign-up yourself.");
 }
 
 async function account(a: Area, get: Get): Promise<void> {

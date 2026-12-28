@@ -5,7 +5,6 @@ import { localParts, isoDate } from "../lib/time.js";
 import { type Account, ValidationError } from "../services/accounts.js";
 import { cancelMobileChange, checkEmailToken, confirmEmailChange, pendingMobileLabel, requestEmailChange, requestMobileChange, TIME_ZONES, updateDetails } from "../services/details.js";
 import { exportAccount } from "../services/export.js";
-import { onboardingStep } from "../services/onboarding.js";
 import { hitRateLimit } from "../services/ratelimit.js";
 import { checkCsrf, csrfToken, currentAccount, fields } from "./session.js";
 import { errorPage, html, page } from "./views.js";
@@ -44,7 +43,7 @@ ${a.operator_hold_at ? html`<div class="banner" role="status"><strong>Your accou
 ${waiting ? html`<p>Waiting for a YES from <strong>${waiting}</strong>.</p>` : ""}
 <label for="new_mobile">New mobile number</label>
 <input id="new_mobile" name="mobile" type="tel" inputmode="tel" autocomplete="tel" maxlength="40" required value="${typed("mobile")}" ${bad("mobile")}>
-<p class="muted">We'll text the new number to confirm. By asking, you agree to get account texts there (review drafts, photo confirmations, account alerts, a Monday summary). Msg frequency varies. Msg &amp; data rates may apply. Reply HELP for help, STOP to cancel.</p>
+<p class="muted">We'll text the new number to confirm. By asking, you agree to get account texts there: review drafts, photo confirmations and reminders, questions about your hours, alerts about your Google profile, a weekly summary,${a.plan === "calls" ? " missed-call alerts," : ""} a question about how it's working for you, and setup and billing notices. Msg frequency varies. Msg &amp; data rates may apply. Reply HELP for help, STOP to cancel.</p>
 <button type="submit">Text my new number</button></form>
 ${waiting ? html`<form method="post" action="/account/mobile/cancel">${csrf}<button class="btn btn-quiet" type="submit">Keep my old number</button></form>` : ""}
 <h2 id="email">Email</h2>
@@ -72,7 +71,7 @@ ${TIME_ZONES.map(([z, label]) => html`<option value="${z}" ${z === (problem?.tim
 <p class="muted">For a new profile we ask for your permission again before posting anything.</p></div>
 <h2 id="data">Your data</h2>
 <form class="card" method="post" action="/account/export">${csrf}${err("export")}
-<p>Everything we have on your account in one file: your details, permissions, texts, review replies, photo posts${a.plan === "calls" ? ", missed calls" : ""}.</p>
+<p>A copy of your data in one file: your details, permissions, texts, review replies, photo posts${a.plan === "calls" ? ", missed calls" : ""}.</p>
 <button class="btn btn-quiet" type="submit">Download my data</button></form>
 <h2 id="close">Close your account</h2>
 <div class="card"><p>Stops the texts, cancels your subscription, removes our access to Google and deletes your data.</p><a class="btn btn-quiet danger" href="/account/cancel">Cancel account</a></div>`,
@@ -83,7 +82,7 @@ ${TIME_ZONES.map(([z, label]) => html`<option value="${z}" ${z === (problem?.tim
     const a = await currentAccount(ctx, req);
     if (!a) return reply.redirect("/login");
     // Before setup is done, the setup pages cover all of this.
-    if (a.status === "pending") return reply.redirect(onboardingStep(a, true) === "done" ? "/history" : "/onboarding");
+    if (a.status !== "active") return reply.redirect("/onboarding");
     return send(reply, accountPage(a, fields(req.query).done));
   });
 

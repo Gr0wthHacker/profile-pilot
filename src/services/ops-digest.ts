@@ -21,6 +21,7 @@ const SECTIONS: Array<[NeedsYou["kind"], string]> = [
   ["dispute", "Card disputes"],
   ["backup", "Database copies"],
   ["refund", "Refunds"],
+  ["question", "Owners who asked something"],
   ["notice", "Notices that didn't arrive"],
   ["job", "Jobs that gave up"],
   ["post", "Not posted to Google"],
@@ -69,7 +70,7 @@ export async function buildDigest(ctx: AppContext): Promise<{ subject: string; t
     if (!mine.length) continue;
     lines.push(title);
     for (const i of mine.slice(0, MAX_LINES_PER_SECTION)) lines.push(`- ${scrub(i.text)}${i.accountId ? `\n  ${base}/customers/${i.accountId}` : kind === "job" ? `\n  ${base}/jobs` : i.link ? `\n  ${ctx.config.PUBLIC_BASE_URL}${i.link}` : ""}`);
-    if (mine.length > MAX_LINES_PER_SECTION) lines.push(`- and ${mine.length - MAX_LINES_PER_SECTION} more`);
+    if (mine.length > MAX_LINES_PER_SECTION) lines.push(`- and ${mine.length - MAX_LINES_PER_SECTION} more\n  ${base}?all=1`);
     lines.push("");
   }
   if (!items.length) lines.push("Nothing needs you today.", "");

@@ -8,7 +8,7 @@ import { queueBackups, runBackup, tidyBackups } from "../services/backup.js";
 import { sendAnnouncement, sendTestAnnouncement } from "../services/announcements.js";
 import { runSetupCheck } from "../services/setup-check.js";
 import { cancelUnfinished, queueUnfinishedSetups } from "../services/unfinished.js";
-import { sendBillingEndedNotice, sendCheckoutReminder, sendTrialEndingText, syncStripeCustomer } from "../services/billing.js";
+import { reconcileWithStripe, sendBillingEndedNotice, sendCheckoutReminder, sendTrialEndingText, syncStripeCustomer } from "../services/billing.js";
 import { accountsDueForNoPostNudge, afterOptIn, dayThreeCheckIn, enableReviewNotifications, sendNoPostNudge } from "../services/onboarding.js";
 import { alertOnce } from "../services/alerting.js";
 import { recordReceipt, sendTextsFailingEmail } from "../services/delivery.js";
@@ -17,7 +17,7 @@ import { askHours, checkHours, postHours, remindHours } from "../services/hours.
 import { askHowItsGoing, queueCheckinsHourly } from "../services/feedback.js";
 import { queueProfileWatch, watchProfile } from "../services/profile-watch.js";
 import { sendReviewLink } from "../services/review-link.js";
-import { deliverMessage, sendEmailCopy } from "../services/messaging.js";
+import { deliverMessage, sendEmailCopy, sendToOwner } from "../services/messaging.js";
 import { checkPostState, processPhoto } from "../services/photos.js";
 import { checkReplyState, expireDraft, expireOverdue, handleReviewNotification, postReply, promptNext, reconcileReviews, reviseDraft, sendRejectedNotice } from "../services/reviews.js";
 import { looksLikeABug } from "../lib/error-report.js";
@@ -27,8 +27,8 @@ import { queueDueSummaries, sendWeeklySummary } from "../services/summary.js";
 import { sendNewEmailLink } from "../services/details.js";
 import { sendSignupEmail } from "../services/signup.js";
 import { queueOperatorWork, sendDigest } from "../services/ops-digest.js";
-import { RetryAfterError } from "../lib/http.js";
-import { type Account, GoogleDisconnectedError, isServiceable } from "../services/accounts.js";
+import { isOutage, RetryAfterError } from "../lib/http.js";
+import { type Account, getAccount, GoogleDisconnectedError, isServiceable } from "../services/accounts.js";
 import { claim, complete, enqueue, enqueueForAccounts, fail, HEARTBEAT_MS, heartbeat, type Job, type JobPayloads, type JobType, PermanentJobError, PRIORITY, release } from "./queue.js";
 
 type Handler<T extends JobType> = (ctx: AppContext, payload: JobPayloads[T], job: Job<T>) => Promise<void>;
@@ -82,7 +82,7 @@ const handlers: { [T in JobType]: Handler<T> } = {
   "hours.check": (ctx, p) => checkHours(ctx, p.requestId, p.attempt),
   "hours.remind": (ctx, p) => remindHours(ctx, p.accountId, p.attempt),
   "profile.watch": (ctx, p) => watchProfile(ctx, p.accountId, p),
-  "account.signup_email": (ctx, p) => sendSignupEmail(ctx, p.accountId, p.kind, p.next),
+  "account.signup_email": (ctx, p, job) => sendSignupEmail(ctx, p.accountId, p.kind, p.next, job.attempts + job.throttled > 1),
   "message.receipt": async (ctx, p, job) => {
     if (await recordReceipt(ctx, p.receipt)) return;
     // Still no such text after a few minutes: it was sent by hand from the Telnyx portal, or by a test.
@@ -103,6 +103,9 @@ const handlers: { [T in JobType]: Handler<T> } = {
     await tidyBackups(ctx);
   },
   "billing.cancel_unfinished": (ctx, p) => cancelUnfinished(ctx, p.accountId),
+  "billing.reconcile": async (ctx) => {
+    await reconcileWithStripe(ctx);
+  },
   "announcement.send": (ctx, p, job) => sendAnnouncement(ctx, p.announcementId, p.accountId, job),
   "ops.setup_check": (ctx, p) => runSetupCheck(ctx, p.checkId),
   "announcement.test": (ctx, p) => sendTestAnnouncement(ctx, p.announcementId, p.to),
@@ -119,6 +122,7 @@ export async function schedulerTick(ctx: AppContext): Promise<void> {
     ["closings that would be charged", () => queueDueClosings(ctx)],
     ["unfinished setups", () => queueUnfinishedSetups(ctx)],
     ["billing notices", () => queueBillingNotices(ctx)],
+    ["compare with Stripe", () => enqueue(ctx, "billing.reconcile", {}, { dedupeKey: `billing_reconcile:${day}`, reviveFailed: false })],
     ["summaries", () => queueDueSummaries(ctx)],
     ["daily checks", () => queueDailyAccountChecks(ctx, day)],
     ["profile checks", () => queueProfileWatch(ctx)],
@@ -179,47 +183,101 @@ export const ALERT_ON_FAILURE: ReadonlySet<JobType> = new Set<JobType>([
   "account.signup_email",
   "message.email_copy",
   "backup.run",
+  "ops.digest", // no email means "all clear" to its reader, so a lost one must not look like that
   "backup.tidy", // copies kept too long hold people who left
 ]);
 /** Each of these is one customer's own emergency, so every one is reported, not one per quarter hour. */
 const ALERT_EACH: ReadonlySet<JobType> = new Set<JobType>(["account.offboard", "calls.release"]);
 
+/**
+ * How long one run of a job may take. Every call to a service has its own limit, so this only ends a run that hangs
+ * for a reason nobody thought of: its heartbeat would otherwise hold a slot, and everything else for that customer, until the next deploy.
+ */
+const MAX_RUN_MS = 10 * 60_000;
+const LONG_RUNS: Partial<Record<JobType, number>> = { "backup.run": 2 * HOUR, "backup.tidy": HOUR, "retention.purge": HOUR, "retention.offboard_sweep": HOUR };
+
+/**
+ * What an owner approved or sent us, which can go up just as well an hour later. While Google, the photo store or the model is
+ * away these wait without using up their tries. Each looks for what an earlier try left on Google first, so a late try can't double it.
+ */
+const WAITS_OUT_OUTAGES: ReadonlySet<JobType> = new Set<JobType>(["review.post_reply", "photo.process", "hours.post", "review.notification"]);
+/** Emails wait it out the same way, unless we only got no answer in time: then it may have gone, and a dozen more would follow. */
+const EMAILS: ReadonlySet<JobType> = new Set<JobType>(["message.email_copy", "account.signup_email", "account.confirm_new_email", "account.closed_email", "billing.notice", "billing.ended_notice"]);
+const waitsOut = (type: JobType, e: unknown): boolean => isOutage(e) && (WAITS_OUT_OUTAGES.has(type) || (EMAILS.has(type) && (e as Error).name !== "TimeoutError"));
+/** Half a minute, then twice as long each time up to ten minutes: about an hour and a half in all. After that the usual tries count, and the owner hears it didn't work. */
+const OUTAGE_WAITS = 13;
+export const outageWaitMs = (waited: number): number => Math.min(30_000 * 2 ** waited, 10 * 60_000);
+/** About 15 minutes of waiting, in outage waits or in "slow down" answers a minute apart: the owner has been wondering for long enough. */
+const TELL_AFTER = { outage: 5, slowDown: 15 };
+
+/** Once per outage: what they sent isn't lost, and there's nothing for them to do. And a person hears that a service is away. */
+async function tellAboutOutage(ctx: AppContext, job: Job, error: string): Promise<void> {
+  try {
+    await alertOnce(ctx, `outage:${job.type}`, 3 * HOUR, { title: `${job.type} is waiting for a service that isn't answering`, detail: { jobId: job.id, error: redact(error) } });
+    if (job.type === "review.notification" || EMAILS.has(job.type)) return; // nothing they are waiting to see on Google
+    // Nor about a thank-you that goes up by itself.
+    if (job.type === "review.post_reply" && (await ctx.db.query(`SELECT 1 FROM review_drafts WHERE id = $1 AND decision = 'auto'`, [(job.payload as { draftId: string }).draftId])).rowCount) return;
+    const lane = (await ctx.db.query<{ lane: string | null }>(`SELECT lane FROM jobs WHERE id = $1`, [job.id])).rows[0]?.lane;
+    const account = lane ? await getAccount(ctx, lane) : null;
+    if (!account || !isServiceable(account)) return;
+    const recent = await ctx.db.query(`SELECT 1 FROM messages WHERE account_id = $1 AND dedupe_key LIKE 'outage:%' AND created_at > $2 LIMIT 1`, [account.id, new Date(ctx.clock.now().getTime() - 3 * HOUR)]);
+    if (recent.rowCount) return;
+    await sendToOwner(ctx, account, { kind: "info", body: "Posting to Google isn't working right now, so what you sent isn't up yet. I'll keep trying and text you when it's done. No need to send it again.", once: `outage:${job.id}` });
+  } catch (e) {
+    ctx.log.error("could not tell the owner about an outage", { error: (e as Error).message });
+  }
+}
+
+async function withinTime<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  // The work can't be stopped, only no longer waited for: like after a crash, the next try takes over from what is saved.
+  const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`still running after ${Math.round(ms / 60_000)} minutes: given up on`)), ms)));
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Run one job if one is due. Returns false when the queue had nothing runnable. */
-export async function runOnce(ctx: AppContext, opts: { heartbeatMs?: number } = {}): Promise<boolean> {
+export async function runOnce(ctx: AppContext, opts: { heartbeatMs?: number; maxRunMs?: number } = {}): Promise<boolean> {
   const job = await claim(ctx);
   if (!job) return false;
   await runJob(ctx, job, opts);
   return true;
 }
 
-function runJob(ctx: AppContext, job: Job, opts: { heartbeatMs?: number } = {}): Promise<void> {
+function runJob(ctx: AppContext, job: Job, opts: { heartbeatMs?: number; maxRunMs?: number } = {}): Promise<void> {
   const accountId = (job.payload as { accountId?: string }).accountId;
   return withLogFields({ jobId: job.id, job: job.type, ...(accountId ? { accountId } : {}) }, () => runClaimed(ctx, job, opts));
 }
 
-async function runClaimed(ctx: AppContext, job: Job, opts: { heartbeatMs?: number }): Promise<void> {
+async function runClaimed(ctx: AppContext, job: Job, opts: { heartbeatMs?: number; maxRunMs?: number }): Promise<void> {
   const handler = handlers[job.type] as Handler<JobType> | undefined;
   // Keep the lock fresh while the handler runs, so a slow job isn't taken over by a second worker.
   const beat = opts.heartbeatMs ? setInterval(() => void heartbeat(ctx, job).catch(() => {}), opts.heartbeatMs) : null;
   try {
     // A job taken over from dead workers more times than it is allowed to run is not run again.
     if (job.attempts > job.max_attempts) throw new PermanentJobError("gave up after repeated worker crashes");
-    if (!handler) throw new PermanentJobError(`No handler for job type ${job.type}`);
-    await handler(ctx, job.payload, job);
+    // During a deploy the new web service can queue a kind of job that this, older worker has never heard of. Leave it for the new one.
+    if (!handler) throw new RetryAfterError(`No handler for job type ${job.type}`, 60_000);
+    await withinTime(handler(ctx, job.payload, job), opts.maxRunMs ?? LONG_RUNS[job.type] ?? MAX_RUN_MS);
     if (!(await complete(ctx, job))) ctx.log.warn("job finished after another worker took it over");
   } catch (e) {
     // No Google connection: retrying can't help, and the owner has already been told to reconnect.
     const disconnected = e instanceof GoogleDisconnectedError;
     // A dead email address or phone number: the same answer every time, and nothing for us to fix.
     const refused = e instanceof SendRejectedError && e.reason !== "sender";
-    const wait = e instanceof RetryAfterError ? e.retryAfterMs : undefined;
+    const outage = !(e instanceof RetryAfterError) && job.throttled < OUTAGE_WAITS && waitsOut(job.type, e);
+    const wait = e instanceof RetryAfterError ? e.retryAfterMs : outage ? outageWaitMs(job.throttled) : undefined;
     if (e instanceof PermanentJobError || disconnected || refused) job.attempts = job.max_attempts;
     const outcome = await fail(ctx, job, e, wait);
     const error = (e as Error).message;
     ctx.log[outcome === "retry" ? "warn" : "error"]("job failed", { attempt: job.attempts, outcome, error, ...(wait ? { waitMs: wait } : {}) });
     // A service that is down sorts itself out on a retry: report it once we give up. A bug won't, so report it the first time.
     if (!disconnected && !refused && (outcome === "failed" || (outcome === "retry" && looksLikeABug(e)))) ctx.errors.capture(e, { where: job.type, tags: { jobId: job.id, attempt: String(job.attempts) } });
-    if (outcome === "failed") await onFinalFailure(ctx, job, error, ALERT_ON_FAILURE.has(job.type) && !disconnected && !refused);
+    if (wait && outcome === "retry" && (WAITS_OUT_OUTAGES.has(job.type) || EMAILS.has(job.type)) && job.throttled + 1 >= TELL_AFTER[outage ? "outage" : "slowDown"]) await tellAboutOutage(ctx, job, error);
+    if (outcome === "failed") await onFinalFailure(ctx, job, error, ALERT_ON_FAILURE.has(job.type) && !disconnected && (!refused || job.type === "ops.digest")); // our own inbox refused is ours to fix
   } finally {
     if (beat) clearInterval(beat);
   }

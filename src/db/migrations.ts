@@ -639,4 +639,12 @@ CREATE INDEX owner_feedback_answered ON owner_feedback (answered_at) WHERE answe
 ALTER TABLE accounts ADD COLUMN setup_unsure_at timestamptz;
 `,
   },
+  {
+    id: "024_billing",
+    sql: `
+-- What Stripe's price on the subscription is each period, in cents. Null: not told yet, so our own price list counts.
+-- An owner can stay on an older price than the one our pages show to new customers.
+ALTER TABLE accounts ADD COLUMN price_cents int;
+`,
+  },
 ];

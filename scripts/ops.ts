@@ -200,7 +200,7 @@ async function status(ctx: AppContext, print: (line: string) => void): Promise<n
   const failed = o.failedJobs7d.reduce((n, j) => n + j.n, 0);
   print(`Jobs: ${o.queue.due} due (oldest ${o.queue.oldestDueSeconds}s), ${o.queue.later} for later, ${failed} failed in 7 days`);
   const seen = (await workerHealth(ctx)).workerSeenSecondsAgo;
-  print(`Worker last checked in: ${seen === null ? "never" : `${seen}s ago`}. Scheduler last ran: ${when(o.lastTick)}`);
+  print(`Worker last checked in: ${seen === null ? "never" : `${seen}s ago`}. Five minute round last ran: ${when(o.lastTick)}`);
   print(`Last copy of the database outside the host: ${copyLine(await backupHealth(ctx))}`);
   print(`Drafts waiting: ${o.drafts.waitingOnOwner} on owners, ${o.drafts.inLine} in line`);
   print(`Estimated spend in 30 days: $${o.spend30d.total.toFixed(2)}`);

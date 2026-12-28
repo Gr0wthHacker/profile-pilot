@@ -1,7 +1,7 @@
 import { buildAdapters } from "./adapters/index.js";
 import { type Config, loadConfig, missingRecommended, mockModes, poolSize } from "./config.js";
 import { consoleLogger, createContext, withLogFields } from "./context.js";
-import { createPgDb, createPgliteDb } from "./db/db.js";
+import { ANSWER_WITHIN_MS, createPgDb, createPgliteDb } from "./db/db.js";
 import { migrate } from "./db/migrate.js";
 import { type ErrorReporter, noReports, SentryReporter } from "./lib/error-report.js";
 import { systemClock } from "./lib/time.js";
@@ -36,11 +36,14 @@ const service = workerOnly ? "worker" : runsWorker ? "web+worker" : "web";
 
 // Without DATABASE_URL (local dev only) we run on in-memory PGlite so the app starts with zero setup.
 const db = config.DATABASE_URL
-  ? createPgDb(config.DATABASE_URL, { max: poolSize(config, runsWorker, !workerOnly), ssl: config.DATABASE_SSL, name: `profile-pilot ${service}` })
+  ? createPgDb(config.DATABASE_URL, { max: poolSize(config, runsWorker, !workerOnly), ssl: config.DATABASE_SSL, name: `profile-pilot ${service}`, answerWithinMs: ANSWER_WITHIN_MS })
   : await createPgliteDb();
 
 await withLogFields({ service }, async () => {
-  const applied = await migrate(db);
+  // On a connection of its own: waiting for the other service's migration, or building an index, can take longer than the app's queries may.
+  const migrations = config.DATABASE_URL ? createPgDb(config.DATABASE_URL, { max: 1, ssl: config.DATABASE_SSL, name: `profile-pilot ${service} start` }) : db;
+  const applied = await migrate(migrations);
+  if (migrations !== db) await migrations.close();
   const ctx = createContext({ config, db, adapters: buildAdapters(config), clock: systemClock, errors: errorReporter(config, service) });
   if (applied.length) ctx.log.info("database migrated", { applied: applied.join(", ") });
   // A wrong price id would charge people an amount our pages never mentioned: check once, and tell a person.

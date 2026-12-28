@@ -1,6 +1,7 @@
 import { type AppContext, inTx, signedByUs } from "../context.js";
 import { hmac } from "../lib/crypto.js";
 import { mentionsHours, parseHours } from "../lib/hours-parse.js";
+import { asideOf } from "../lib/owner-talk.js";
 import { catchUpWord, changeRequest, isNo, isSkip, isTapback, isYes } from "../lib/replies.js";
 import { DAY, HOUR, localParts } from "../lib/time.js";
 import { enqueueForAccounts, PRIORITY } from "../queue/queue.js";
@@ -80,15 +81,15 @@ export async function askHowItsGoing(ctx: AppContext, accountId: string): Promis
   });
 }
 
-type Checkin = { id: string; asked: Date | null; answered_at: Date | null; answer: string | null; held_text: string | null; held_draft_id: string | null; held_at: Date | null; newest: boolean; after_thanks: boolean; newest_at: Date | null };
+type Checkin = { id: string; asked: Date | null; answered_at: Date | null; answer: string | null; held_text: string | null; held_draft_id: string | null; held_at: Date | null; newest: boolean; after_thanks: boolean; newest_at: Date | null; newest_body: string };
 
 /** The question, if it reached their phone, and whether it (or our thanks) is the last thing they read from us. */
 async function checkin(ctx: AppContext, accountId: string): Promise<Checkin | null> {
   const r = await ctx.db.query<Checkin>(
     `SELECT f.id, m.sent_at AS asked, f.answered_at, f.answer, f.held_text, f.held_draft_id, f.held_at, last.id = f.message_id AS newest,
-       COALESCE(last.dedupe_key = 'checkin_thanks:' || f.account_id, false) AS after_thanks, last.sent_at AS newest_at
+       COALESCE(last.dedupe_key = 'checkin_thanks:' || f.account_id, false) AS after_thanks, last.sent_at AS newest_at, last.body AS newest_body
      FROM owner_feedback f JOIN messages m ON m.id = f.message_id AND m.status = 'sent'
-     CROSS JOIN LATERAL (SELECT id, dedupe_key, sent_at FROM messages WHERE account_id = f.account_id AND direction = 'out' AND to_mobile IS NULL AND status = 'sent' ORDER BY sent_at DESC, created_at DESC LIMIT 1) last
+     CROSS JOIN LATERAL (SELECT id, dedupe_key, sent_at, body FROM messages WHERE account_id = f.account_id AND direction = 'out' AND to_mobile IS NULL AND status = 'sent' ORDER BY sent_at DESC, created_at DESC LIMIT 1) last
      WHERE f.account_id = $1 AND f.kind = 'checkin'`,
     [accountId],
   );
@@ -150,8 +151,10 @@ export async function takeFeedback(ctx: AppContext, account: Account, text: stri
     return "taken";
   }
 
-  // Something else has gone out since.
-  if (isTapback(text)) return null;
+  // Something else has gone out since, and "wait" or "who is this" is about that.
+  if (isTapback(text) || asideOf(text)) return null;
+  // Asked once already ("Just checking: ..."): an answer to that is an answer, however fast it comes.
+  if (short && /^(?:Just checking|Back to your hours):/.test(f.newest_body)) return null;
   if (short) return f.newest_at && now - f.newest_at.getTime() < CROSSED_MS && now - f.asked.getTime() < DOUBT_WINDOW_MS ? "unsure" : null;
   if (await hasAwaitingDraft(ctx, account.id)) {
     const plainlyForReview = changeRequest(text) !== null || /^(?:reply|respond|say|post|send|write)\b.{0,12}:/i.test(text.trim());
@@ -297,9 +300,9 @@ export function reasonCounts(said: Said[]): Array<{ label: string; n: number }> 
   return [...by].map(([label, n]) => ({ label, n })).sort((x, y) => y.n - x.n);
 }
 
-/** Daily. Their words go after a year; which reason they picked stays, for as long as the account record does. */
+/** Daily. What they told us goes after a year, the reason they picked included: the privacy page says so. */
 export async function purgeFeedback(ctx: AppContext): Promise<void> {
   const now = ctx.clock.now().getTime();
-  await ctx.db.query(`UPDATE owner_feedback SET answer = NULL WHERE answer IS NOT NULL AND answered_at < $1`, [new Date(now - 365 * DAY)]);
+  await ctx.db.query(`UPDATE owner_feedback SET answer = NULL, reason = NULL WHERE (answer IS NOT NULL OR reason IS NOT NULL) AND answered_at < $1`, [new Date(now - 365 * DAY)]);
   await ctx.db.query(`UPDATE owner_feedback SET held_text = NULL, held_draft_id = NULL WHERE held_text IS NOT NULL AND held_at < $1`, [new Date(now - DAY)]);
 }

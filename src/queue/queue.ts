@@ -49,6 +49,7 @@ export type JobPayloads = {
   "billing.sync_customer": { accountId: string };
   "billing.notice": { accountId: string; key: string };
   "billing.cancel_unfinished": { accountId: string };
+  "billing.reconcile": Record<string, never>;
   "announcement.send": { accountId: string; announcementId: string };
   "announcement.test": { announcementId: string; to: string };
   "message.receipt": { receipt: DeliveryReceipt };

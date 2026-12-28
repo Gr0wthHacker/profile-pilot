@@ -35,7 +35,8 @@ describe("sign-up never says whether a number has an account", () => {
     const fresh = await postSignup(app, { mobile: "(512) 555-0177", email: "new@example.com" }, "10.0.0.1");
     const taken = await postSignup(app, { mobile: "(512) 555-0142", email: "someone@else.com" }, "10.0.0.2");
     expect(taken.statusCode).toBe(fresh.statusCode);
-    expect(taken.body).toBe(fresh.body);
+    // Each page repeats the address its own visitor typed, and differs in nothing else.
+    expect(taken.body.replace("someone@else.com", "new@example.com")).toBe(fresh.body);
     expect(taken.body).toContain("Check your email");
     expect(taken.body).not.toContain("already has an account.");
     // Neither signs the browser in, and neither calls an outside service while the visitor waits.

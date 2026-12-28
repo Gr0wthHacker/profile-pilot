@@ -80,6 +80,7 @@ describe("invites in the console", () => {
     const make = async () => un((await c.get(String((await c.post("/ops/invites", { csrf: c.csrf, first_name: "Maria", business_name: "Rivera Plumbing", mobile: "(512) 555-0142" })).headers.location))).body);
     expect(await make()).toContain("already has an account");
     await t.ctx.db.query(`UPDATE accounts SET status = 'deleted' WHERE id = $1`, [a.id]);
+    t.clock.advance(2 * 60_000); // later than a second press of the same button, which makes no second invite
     const second = await make();
     expect(second).toContain("has had a free trial before");
     expect(second).toContain("another open invite");

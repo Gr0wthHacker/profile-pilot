@@ -119,8 +119,8 @@ export async function handleHoursText(ctx: AppContext, account: Account, text: s
 }
 
 /** Nothing was changed, and how to ask. A few times a day at most: a phone's automatic "we're closed today" must not talk to us for ever. */
-export async function explainHours(ctx: AppContext, account: Account, lead: string): Promise<"hours"> {
-  if (!(await hitRateLimit(ctx, `hours_howto:${account.id}`, 5, DAY))) await sendToOwner(ctx, account, { kind: "info", body: `${lead} ${HOURS_HOWTO}` });
+export async function explainHours(ctx: AppContext, account: Account, lead: string, after = ""): Promise<"hours"> {
+  if (!(await hitRateLimit(ctx, `hours_howto:${account.id}`, 5, DAY))) await sendToOwner(ctx, account, { kind: "info", body: `${lead} ${HOURS_HOWTO}${after}` });
   return "hours";
 }
 
@@ -168,6 +168,13 @@ async function openRequest(ctx: AppContext, accountId: string): Promise<HoursReq
     [accountId, new Date(now.getTime() - 10 * 60_000)],
   );
   return r.rows[0] ?? null;
+}
+
+/** The hours question their next YES or NO would answer, in words for "still waiting", or null. */
+export async function hoursOnTop(ctx: AppContext, account: Account): Promise<{ what: string; until: Date; again: () => Promise<void> } | null> {
+  const req = await openRequest(ctx, account.id);
+  if (!req || req.status !== "awaiting" || !req.asked_at || req.yielded_at || (await promptedSince(ctx, account.id, req.asked_at))) return null;
+  return { what: changeText(req.change, localToday(ctx, account)), until: req.expires_at!, again: () => askAgain(ctx, account, req) };
 }
 
 /** Whether a review draft was texted after this moment: it is then the newer question, or was. */

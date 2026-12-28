@@ -90,8 +90,9 @@ export async function startSignup(ctx: AppContext, input: SignupInput, invite?: 
   }
   if (invite && !(await useInvite(ctx, invite, existing.id))) return false;
   if (unconfirmedSignup(existing)) {
+    // The form sent twice, or filled in again: the link already in their inbox goes on working. One that went to a mistyped address ends.
     const upd = await ctx.db.query(
-      `UPDATE accounts SET owner_name = $2, business_name = $3, email = $4, timezone = $5, sms_consent_at = $6, resume_nonce = NULL
+      `UPDATE accounts SET owner_name = $2, business_name = $3, email = $4, timezone = $5, sms_consent_at = $6, resume_nonce = CASE WHEN email = $4 THEN resume_nonce END
        WHERE id = $1 AND status = 'pending' AND email_confirmed_at IS NULL AND billing_status = 'none' AND google_sub IS NULL`,
       [existing.id, v.ownerName, v.businessName, v.email, v.timezone, agreedAt],
     );
@@ -158,11 +159,13 @@ export async function startSignIn(ctx: AppContext, typed: string, next?: SignInN
 }
 
 /** The email a sign-up asked for. Runs as a job, so the sign-up page answers before (and whether or not) any email goes. */
-export async function sendSignupEmail(ctx: AppContext, accountId: string, kind: "confirm" | "existing" | "sign_in", next?: SignInNext): Promise<void> {
+export async function sendSignupEmail(ctx: AppContext, accountId: string, kind: "confirm" | "existing" | "sign_in", next?: SignInNext, again = false): Promise<void> {
   const a = await getAccount(ctx, accountId);
   if (!a || a.status === "deleted") return;
   // Sign-in links have their own budget: someone filling in the sign-up form with an owner's number can't use up their way in.
-  if (kind === "sign_in" ? await hitRateLimit(ctx, `signin_email:${a.id}`, SIGN_IN_EMAILS_PER_DAY, 24 * 3600_000) : await hitRateLimit(ctx, `signup_email:${a.id}`, EMAILS_PER_DAY, 24 * 3600_000)) return;
+  // One email counts once, however many tries it takes: an outage would otherwise use up the day's budget and the email never go.
+  const [bucket, perDay] = kind === "sign_in" ? [`signin_email:${a.id}`, SIGN_IN_EMAILS_PER_DAY] : [`signup_email:${a.id}`, EMAILS_PER_DAY];
+  if (!again && (await hitRateLimit(ctx, bucket, perDay, 24 * 3600_000))) return;
   const base = ctx.config.PUBLIC_BASE_URL;
   const name = firstName(a.owner_name);
   if (a.status === "cancelled") {

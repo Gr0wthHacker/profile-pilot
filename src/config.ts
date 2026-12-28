@@ -141,6 +141,9 @@ const schema = z.object({
     .transform((v) => v === "true"),
 });
 
+/** Every setting there is, for the setup check. */
+export const SETTING_NAMES = Object.keys(schema.shape) as Array<keyof typeof schema.shape>;
+
 export type Mode = z.infer<typeof mode>;
 
 export interface Config extends Omit<z.infer<typeof schema>, "GOOGLE_MODE" | "SMS_MODE" | "EMAIL_MODE" | "STORAGE_MODE" | "LLM_MODE" | "BILLING_MODE" | "VOICE_MODE" | "TRANSCRIBE_MODE"> {
@@ -187,6 +190,8 @@ function toConfig(parsed: z.infer<typeof schema>): Config {
   const d = parsed.ADAPTER_MODE;
   return {
     ...parsed,
+    // Links are made by adding a path. With a slash at the end every one gets two, and Google refuses a sign-in address that isn't exactly the one it knows.
+    PUBLIC_BASE_URL: parsed.PUBLIC_BASE_URL.replace(/\/+$/, ""),
     modes: {
       google: parsed.GOOGLE_MODE ?? d,
       sms: parsed.SMS_MODE ?? d,

@@ -23,6 +23,8 @@ export type GoogleLocation = {
   locationId: string; // 456
   title: string;
   websiteUri?: string;
+  /** "123 Main St, Austin". Not set for a business that hides its address. */
+  address?: string;
 };
 
 export type StarRating = 1 | 2 | 3 | 4 | 5;
@@ -260,6 +262,8 @@ export type BillingEvent = (
       periodEnd?: Date;
       plan?: Plan;
       interval?: BillingInterval;
+      /** What the price on the subscription is each period, before discounts and tax. It keeps the price they signed up at when ours changes. Undefined: not reported. */
+      priceCents?: number;
       /** Collection is paused, or the subscription itself is (Stripe's portal can do either). Undefined means not reported (kept as is). */
       collectionPaused?: boolean;
       /** Set to end on this date (cancelled in the portal, still running). Null: not ending. Undefined: not reported. */
@@ -292,12 +296,17 @@ export type BillingInterval = "month" | "year";
 
 export type SubscriptionNow = { status: string; trialEnd: Date | null; lastPayment: { cents: number; at: Date } | null };
 
+/** The next invoice as Stripe would make it now: a discount, a credit or a switch part way through a period is in it, sales tax isn't. */
+export type NextCharge = { cents: number };
+
 export interface BillingAdapter {
   createCheckout(input: { accountId: string; email: string; customerId?: string; plan: Plan; interval: BillingInterval; successUrl: string; cancelUrl: string; trialDays: number }): Promise<{ url: string }>;
   createPortal(input: { customerId: string; returnUrl: string }): Promise<{ url: string }>;
   cancelSubscription(subscriptionId: string): Promise<void>;
   /** The subscription as Stripe has it this minute, and the last money it took (a free trial's $0 invoice isn't money). Null if Stripe has no such subscription. */
   subscriptionNow(subscriptionId: string): Promise<SubscriptionNow | null>;
+  /** What the next charge will be. Null if Stripe doesn't say (none is coming, or the key may not ask). */
+  nextCharge(subscriptionId: string): Promise<NextCharge | null>;
   /** Move the end of a running trial. Fails if the subscription isn't in its trial any more. */
   extendTrial(subscriptionId: string, trialEnd: Date): Promise<void>;
   /** End a running trial and charge the card on file now. "declined": the bank refused, so nothing changed. Does nothing to a subscription that is already paid for. */

@@ -95,7 +95,7 @@ describe("why they leave", () => {
     expect(closedMail(t).text).not.toContain("/leaving");
   });
 
-  it("shows in the Monday email and in their data, and their words go after a year", async () => {
+  it("shows in the Monday email and in their data, and all they said goes after a year", async () => {
     const t = await createTestEnv({ OPERATOR_EMAILS: "op@example.com" });
     const a = await createActiveAccount(t);
     t.clock.set(new Date("2026-12-12T15:00:00Z"));
@@ -107,6 +107,6 @@ describe("why they leave", () => {
     expect(mail).toContain(`I don't get enough reviews. "Two reviews a year. Card [number removed]"`);
     t.clock.advance(366 * DAY);
     await purgeExpired(t.ctx);
-    expect(await left(t)).toMatchObject([{ reason: "few_reviews", answer: null }]);
+    expect(await left(t)).toMatchObject([{ reason: null, answer: null }]);
   });
 });
