@@ -1,4 +1,4 @@
-import type { BillingAdapter, BillingEvent, BillingInterval, Plan, SubscriptionNow } from "../src/adapters/types.js";
+import type { BillingAdapter, BillingEvent, BillingInterval, NextCharge, Plan, SubscriptionNow } from "../src/adapters/types.js";
 import { DAY, HOUR } from "../src/lib/time.js";
 import { MockBilling } from "../src/adapters/mocks.js";
 
@@ -22,8 +22,16 @@ export type Sub = {
   /** An invoice that will be collected. */
   invoice: { at: Date; tries: number; kind: Charge["kind"]; due: Date } | null;
   warned: string | null;
+  /** The price they signed up at, or switched to. It stays theirs when the list changes. */
+  cents: number;
+  /** A discount put on by hand in the dashboard, 0 to 1. */
+  off: number;
+  /** Money of theirs that a switch left over: it pays for later invoices first. */
+  credit: number;
+  /** The rest of a switch made part way through a period: on the next invoice. */
+  extra: number;
 };
-export type Charge = { sub: Sub; at: Date; cents: number; /** The date it was due by the subscription. */ due: Date; kind: "checkout" | "first" | "renewal" };
+export type Charge = { sub: Sub; at: Date; cents: number; /** The date it was due by the subscription. */ due: Date; kind: "checkout" | "first" | "renewal" | "switch" };
 type Delivery = { at: Date; ev: BillingEvent };
 
 const later = (d: Date, ms: number) => new Date(d.getTime() + ms);
@@ -33,7 +41,7 @@ const nextPeriod = (from: Date, i: BillingInterval) => {
   else d.setUTCMonth(d.getUTCMonth() + 1);
   return d;
 };
-const CENTS: Record<Plan, Record<BillingInterval, number>> = { pilot: { month: 3900, year: 39000 }, calls: { month: 5900, year: 59000 } };
+export const CENTS: Readonly<Record<Plan, Record<BillingInterval, number>>> = { pilot: { month: 3900, year: 39000 }, calls: { month: 5900, year: 59000 } };
 /** Three more tries after the first, then the subscription ends (the dashboard's setting in our README). */
 const RETRIES = [3 * DAY, 5 * DAY, 7 * DAY];
 
@@ -45,6 +53,10 @@ export class FakeStripe extends MockBilling implements BillingAdapter {
   /** The API answers nothing: every call fails, though what was asked may still have happened. */
   down = () => false;
   loseNextAnswer = false;
+  /** The webhook endpoint is switched off or its events are never delivered: they are gone for good. */
+  webhookOff = () => false;
+  /** What new subscriptions cost. */
+  prices: Record<Plan, Record<BillingInterval, number>> = { pilot: { ...CENTS.pilot }, calls: { ...CENTS.calls } };
   sessions = new Map<string, { accountId: string; customerId?: string; plan: Plan; interval: BillingInterval; trialDays: number; subId?: string }>();
   private n = 0;
 
@@ -66,10 +78,11 @@ export class FakeStripe extends MockBilling implements BillingAdapter {
   }
   private emit(at: Date, ev: BillingEvent): void {
     const full = { ...ev, eventId: `evt_${++this.n}`, created: new Date(Math.floor(at.getTime() / 1000) * 1000) };
+    if (this.webhookOff()) return;
     for (const d of this.delays()) this.deliveries.push({ at: later(at, d), ev: full });
   }
   state(s: Sub): BillingEvent {
-    return { type: "subscription_updated", accountId: s.accountId, customerId: s.customerId, subscriptionId: s.id, status: s.status, trialEnd: s.trialEnd, startedAt: s.startedAt, periodEnd: s.periodEnd, plan: s.plan, interval: s.interval, collectionPaused: s.paused, endsAt: s.cancelAt };
+    return { type: "subscription_updated", accountId: s.accountId, customerId: s.customerId, subscriptionId: s.id, status: s.status, trialEnd: s.trialEnd, startedAt: s.startedAt, periodEnd: s.periodEnd, plan: s.plan, interval: s.interval, priceCents: s.cents, collectionPaused: s.paused, endsAt: s.cancelAt };
   }
 
   override async createCheckout(i: { accountId: string; email: string; customerId?: string; plan: Plan; interval: BillingInterval; successUrl: string; trialDays?: number }) {
@@ -85,12 +98,12 @@ export class FakeStripe extends MockBilling implements BillingAdapter {
     const trialEnd = c.trialDays ? later(at, c.trialDays * DAY) : null;
     const s: Sub = {
       id: `sub_${++this.n}`, accountId: c.accountId, customerId: c.customerId ?? `cus_${++this.n}`, status: trialEnd ? "trialing" : "active", plan: c.plan, interval: c.interval,
-      startedAt: at, trialEnd, periodEnd: trialEnd ?? nextPeriod(at, c.interval), cancelAt: null, paused: false, invoice: null, warned: null,
+      startedAt: at, trialEnd, periodEnd: trialEnd ?? nextPeriod(at, c.interval), cancelAt: null, paused: false, invoice: null, warned: null, cents: this.prices[c.plan][c.interval], off: 0, credit: 0, extra: 0,
     };
     c.subId = s.id;
     this.subs.set(s.id, s);
     this.cardWorks.set(s.customerId, true);
-    if (!trialEnd) this.charges.push({ sub: s, at, due: at, cents: CENTS[s.plan][s.interval], kind: "checkout" });
+    if (!trialEnd) this.charges.push({ sub: s, at, due: at, cents: s.cents, kind: "checkout" });
     this.emit(at, { type: "checkout_completed", accountId: s.accountId, customerId: s.customerId, subscriptionId: s.id, plan: s.plan });
     this.emit(at, this.state(s));
     return s;
@@ -123,6 +136,14 @@ export class FakeStripe extends MockBilling implements BillingAdapter {
     const paid = this.charges.filter((c) => c.sub === s).at(-1);
     return { status: s.status, trialEnd: s.trialEnd, lastPayment: paid ? { cents: paid.cents, at: paid.at } : null };
   }
+  private due(s: Sub): number {
+    return Math.max(0, Math.round(s.cents * (1 - s.off)) + s.extra - s.credit);
+  }
+  override async nextCharge(id: string): Promise<NextCharge | null> {
+    this.api();
+    const s = this.subs.get(id);
+    return !s || s.status === "canceled" || s.cancelAt ? null : { cents: this.due(s) };
+  }
   override async extendTrial(id: string, trialEnd: Date) {
     this.api();
     const s = this.subs.get(id)!;
@@ -152,6 +173,37 @@ export class FakeStripe extends MockBilling implements BillingAdapter {
     this.cardWorks.set(s.customerId, true);
     if (s.status === "past_due" && s.invoice) s.invoice.at = this.now();
   }
+  /**
+   * Another plan, or monthly to yearly, in the portal. In a trial nothing is charged until it ends (the portal set as our README says).
+   * The same interval: the difference goes on the next invoice. Another interval: a new period starts and is charged at once, less what was left.
+   */
+  portalSwitch(s: Sub, plan: Plan, interval: BillingInterval): void {
+    const at = this.now();
+    const was = s.cents;
+    const start = s.interval === "year" ? 365 * DAY : 30 * DAY;
+    const left = s.status === "trialing" ? 0 : Math.min(1, Math.max(0, (s.periodEnd.getTime() - at.getTime()) / start));
+    const other = s.interval !== interval;
+    s.plan = plan;
+    s.interval = interval;
+    s.cents = this.prices[plan][interval];
+    if (left && !other) {
+      const difference = Math.round((s.cents - was) * left);
+      if (difference > 0) s.extra += difference;
+      else s.credit -= difference;
+    } else if (other && s.status !== "trialing") {
+      s.credit += Math.round(was * left);
+      const cents = this.due(s);
+      s.credit = Math.max(0, s.credit - s.cents - s.extra);
+      s.extra = 0;
+      s.periodEnd = nextPeriod(at, interval);
+      if (cents) this.charges.push({ sub: s, at, due: at, cents, kind: "switch" });
+    }
+    this.emit(at, this.state(s));
+  }
+  /** Cancelled there and then in the dashboard. */
+  cancelNow(s: Sub): void {
+    this.end(s, this.now(), "cancellation_requested");
+  }
   dispute(s: Sub, id: string, closed?: "won" | "lost"): void {
     this.emit(this.now(), { type: closed ? "dispute_closed" : "dispute_opened", disputeId: id, customerId: s.customerId, status: closed ?? "needs_response", reason: "fraudulent" });
   }
@@ -175,9 +227,13 @@ export class FakeStripe extends MockBilling implements BillingAdapter {
         if (s.invoice && s.invoice.at <= at) {
           if (s.paused) s.invoice = null; // pause_collection: void
           else if (this.cardWorks.get(s.customerId)) {
-            const c: Charge = { sub: s, at: s.invoice.at, due: s.invoice.due, cents: CENTS[s.plan][s.interval], kind: s.invoice.kind };
-            this.charges.push(c);
-            made.push(c);
+            const c: Charge = { sub: s, at: s.invoice.at, due: s.invoice.due, cents: this.due(s), kind: s.invoice.kind };
+            s.credit = Math.max(0, s.credit - Math.round(s.cents * (1 - s.off)) - s.extra);
+            s.extra = 0;
+            if (c.cents) {
+              this.charges.push(c);
+              made.push(c);
+            }
             const was = s.status;
             s.status = "active";
             s.invoice = null;

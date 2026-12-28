@@ -165,6 +165,9 @@ async function portal(i: CheckInput, a: Area, get: Get): Promise<void> {
   const ours = new Set([c.STRIPE_PRICE_PILOT_MONTHLY, c.STRIPE_PRICE_PILOT_ANNUAL, c.STRIPE_PRICE_CALLS_MONTHLY, c.STRIPE_PRICE_CALLS_ANNUAL]);
   if (at(p, "features", "subscription_update", "enabled") === true) {
     const offered = rows(at(p, "features", "subscription_update", "products")).flatMap((x) => (Array.isArray(x.prices) ? (x.prices as string[]) : []));
+    // Stripe's own default ends a free trial, and charges the card at once, when someone switches plan during it.
+    if (at(p, "features", "subscription_update", "trial_update_behavior") !== "continue_trial") wrong.push("keep the free trial running when someone switches plan (now it ends at once and their card is charged)");
+    if (at(p, "features", "subscription_update", "proration_behavior") === "none") wrong.push("prorate when someone switches plan (now they lose what they already paid for)");
     if (offered.some((x) => !ours.has(x))) wrong.push("take out prices that aren't in our settings from the plans people can switch to");
   }
   if (wrong.length) a.fix("Customer portal", `The portal needs ${wrong.length === 1 ? "a change" : `${wrong.length} changes`}.`, `${where}: ${wrong.join("; ")}. Then Save.`);
@@ -176,9 +179,9 @@ async function permissions(a: Area, get: Get, key: string): Promise<void> {
   const answers = await Promise.all(READS.map(async ([path, name]) => ({ name, r: await get(`${path}?limit=1`) })));
   const refused = answers.filter(({ r }) => r.got && r.status === 403).map((x) => x.name);
   const silent = answers.find(({ r }) => !r.got);
-  if (refused.length) a.fix("Permissions", `The restricted key may not read ${refused.join(", ")}.`, "In Stripe: Developers > API keys, edit the key: Write on Checkout Sessions, Customers, Subscriptions and Customer portal, Read on Prices, Charges, Invoices and Webhook Endpoints.");
+  if (refused.length) a.fix("Permissions", `The restricted key may not read ${refused.join(", ")}.`, "In Stripe: Developers > API keys, edit the key: Write on Checkout Sessions, Customers, Subscriptions, Invoices and Customer portal, Read on Prices, Charges and Webhook Endpoints.");
   else if (silent && !silent.r.got) a.down("Permissions", "Stripe", silent.r.why);
-  else a.look("Permissions", "The restricted key reads everything the app needs. Whether it may also write can't be tried without changing something.", "In Stripe: Developers > API keys, open the key and check it has Write on Checkout Sessions, Customers, Subscriptions and Customer portal. Then go through one sign-up yourself.");
+  else a.look("Permissions", "The restricted key reads everything the app needs. Whether it may also write can't be tried without changing something.", "In Stripe: Developers > API keys, open the key and check it has Write on Checkout Sessions, Customers, Subscriptions, Invoices and Customer portal. Then go through one sign-up yourself.");
 }
 
 async function account(a: Area, get: Get): Promise<void> {

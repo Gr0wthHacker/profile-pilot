@@ -48,6 +48,8 @@ export type Account = {
   last_info_reply_at: Date | null;
   auto_reply_at: Date | null;
   billing_interval: string;
+  /** The price on their subscription each period, as Stripe has it. Null: our price list. */
+  price_cents: number | null;
   checkout_reminder_at: Date | null;
   resume_nonce: string | null;
   email_confirmed_at: Date | null;

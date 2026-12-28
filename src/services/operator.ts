@@ -977,6 +977,7 @@ const JOB_LABELS: Record<JobType, string> = {
   "billing.notice": "Emailing a trial or renewal notice",
   "billing.checkout_reminder": "Unfinished checkout email",
   "billing.cancel_unfinished": "Cancelling a trial nobody finished setting up",
+  "billing.reconcile": "Daily comparison with Stripe",
   "announcement.send": "Emailing a notice to a customer",
   "announcement.test": "Emailing you a test of a notice",
   "nudge.no_post": "Photo reminder",
@@ -1051,7 +1052,7 @@ export async function jobAccount(ctx: AppContext, job: Pick<FailedJob, "payload"
 /** Jobs that text the owner at a set time: a retry at night waits for the morning. */
 const TEXTS_THE_OWNER = new Set(["message.deliver", "summary.send", "onboarding.after_opt_in", "onboarding.day3", "billing.trial_ending", "billing.ended_notice", "review.rejected_notice", "link.send", "hours.ask", "hours.remind", "calls.mobile_changed"]);
 /** Jobs that come round again by themselves, so a retry adds nothing. */
-const COMES_ROUND = new Set(["scheduler.tick", "feedback.ask", "billing.cancel_unfinished", "review.reconcile", "calls.check", "call.test_timeout", "nudge.no_post", "ops.digest", "billing.checkout_reminder", "review.expire", "profile.watch", "photo.check_post", "message.receipt", "account.texts_failing", "hours.remind", "backup.tidy", "ops.setup_check"]);
+const COMES_ROUND = new Set(["scheduler.tick", "feedback.ask", "billing.cancel_unfinished", "billing.reconcile", "review.reconcile", "calls.check", "call.test_timeout", "nudge.no_post", "ops.digest", "billing.checkout_reminder", "review.expire", "profile.watch", "photo.check_post", "message.receipt", "account.texts_failing", "hours.remind", "backup.tidy", "ops.setup_check"]);
 /** Carrier-required answers, which go even after STOP. */
 const REQUIRED_TEXTS = new Set(["stop_confirm", "help"]);
 

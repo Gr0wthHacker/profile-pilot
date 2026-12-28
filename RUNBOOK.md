@@ -177,6 +177,12 @@ A job was tried several times and stopped. The type is in the title. Open `/ops/
 - **Check:** their subscription in Stripe. If it is active, the payment went through and their setup page moves on when they try again. It can't charge them twice.
 - **Do:** nothing if it was once and they got through. Several in a row is Stripe, or a key without permission to update subscriptions.
 
+### Stripe is charging someone who has no account here
+
+- **Means:** the daily comparison with Stripe found a running subscription that belongs to nobody here, or to an account that is closed. They pay and get nothing.
+- **Check:** `customerId` in Stripe: who it is, and whether the subscription was made by hand or in a test.
+- **Do:** if they left, cancel the subscription now and refund what it took since (see "Giving a refund"). If you made it by hand, end it and have them sign up on the website.
+
 ### Stripe prices don't match what our pages say
 
 - **Means:** a price id in the settings charges something other than what our pages promise. Checked when the app starts.

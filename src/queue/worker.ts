@@ -8,7 +8,7 @@ import { queueBackups, runBackup, tidyBackups } from "../services/backup.js";
 import { sendAnnouncement, sendTestAnnouncement } from "../services/announcements.js";
 import { runSetupCheck } from "../services/setup-check.js";
 import { cancelUnfinished, queueUnfinishedSetups } from "../services/unfinished.js";
-import { sendBillingEndedNotice, sendCheckoutReminder, sendTrialEndingText, syncStripeCustomer } from "../services/billing.js";
+import { reconcileWithStripe, sendBillingEndedNotice, sendCheckoutReminder, sendTrialEndingText, syncStripeCustomer } from "../services/billing.js";
 import { accountsDueForNoPostNudge, afterOptIn, dayThreeCheckIn, enableReviewNotifications, sendNoPostNudge } from "../services/onboarding.js";
 import { alertOnce } from "../services/alerting.js";
 import { recordReceipt, sendTextsFailingEmail } from "../services/delivery.js";
@@ -103,6 +103,9 @@ const handlers: { [T in JobType]: Handler<T> } = {
     await tidyBackups(ctx);
   },
   "billing.cancel_unfinished": (ctx, p) => cancelUnfinished(ctx, p.accountId),
+  "billing.reconcile": async (ctx) => {
+    await reconcileWithStripe(ctx);
+  },
   "announcement.send": (ctx, p, job) => sendAnnouncement(ctx, p.announcementId, p.accountId, job),
   "ops.setup_check": (ctx, p) => runSetupCheck(ctx, p.checkId),
   "announcement.test": (ctx, p) => sendTestAnnouncement(ctx, p.announcementId, p.to),
@@ -119,6 +122,7 @@ export async function schedulerTick(ctx: AppContext): Promise<void> {
     ["closings that would be charged", () => queueDueClosings(ctx)],
     ["unfinished setups", () => queueUnfinishedSetups(ctx)],
     ["billing notices", () => queueBillingNotices(ctx)],
+    ["compare with Stripe", () => enqueue(ctx, "billing.reconcile", {}, { dedupeKey: `billing_reconcile:${day}`, reviveFailed: false })],
     ["summaries", () => queueDueSummaries(ctx)],
     ["daily checks", () => queueDailyAccountChecks(ctx, day)],
     ["profile checks", () => queueProfileWatch(ctx)],
