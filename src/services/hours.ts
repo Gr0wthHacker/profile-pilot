@@ -170,6 +170,13 @@ async function openRequest(ctx: AppContext, accountId: string): Promise<HoursReq
   return r.rows[0] ?? null;
 }
 
+/** The hours question their next YES or NO would answer, in words for "still waiting", or null. */
+export async function hoursOnTop(ctx: AppContext, account: Account): Promise<{ what: string; until: Date; again: () => Promise<void> } | null> {
+  const req = await openRequest(ctx, account.id);
+  if (!req || req.status !== "awaiting" || !req.asked_at || req.yielded_at || (await promptedSince(ctx, account.id, req.asked_at))) return null;
+  return { what: changeText(req.change, localToday(ctx, account)), until: req.expires_at!, again: () => askAgain(ctx, account, req) };
+}
+
 /** Whether a review draft was texted after this moment: it is then the newer question, or was. */
 async function promptedSince(ctx: AppContext, accountId: string, since: Date): Promise<boolean> {
   const r = await ctx.db.query(`SELECT 1 FROM review_drafts WHERE account_id = $1 AND prompted_at > $2 LIMIT 1`, [accountId, since]);

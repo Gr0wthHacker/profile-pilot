@@ -1,23 +1,25 @@
 import type { InboundSms } from "../adapters/types.js";
 import { type AppContext, inTx } from "../context.js";
 import { normalizeUsPhone } from "../lib/phone.js";
-import { mentionsHours } from "../lib/hours-parse.js";
-import { catchUpWord, isLooseYes, isNo, isRefundRequest, isSkip, isStopPhrase, isTapback, isYes, mentionsOptOut, noticeAnswer } from "../lib/replies.js";
+import { mentionsHours, parseHours } from "../lib/hours-parse.js";
+import { asideOf, holdsPhoto, isAutoReply, looksLikeLateReply, namesPhoto, soundsLikeAReply, takesPhotoBack } from "../lib/owner-talk.js";
+import { catchUpWord, changeRequest, isLooseYes, isMaybeYes, isNo, isRefundRequest, isSkip, isStopPhrase, isTapback, isWrongNumber, isYes, mentionsOptOut, noticeAnswer, saysPost } from "../lib/replies.js";
 import { DAY, localParts, shortDate } from "../lib/time.js";
 import { catchUpTrialReminder } from "./billing.js";
 import { alertOnce } from "./alerting.js";
 import { completeMobileChange, declineMobileChange, pendingMobileChange } from "./details.js";
 import { type Account, findByMobile, isServiceable, recordConsent } from "./accounts.js";
-import { logInbound, newestTextIfNotAQuestion, newestTextIsProfileNotice, OPT_OUT_CHECK, sendHeldQuestion, sendToOwner } from "./messaging.js";
+import { answerAside, followsMissedCall, notToTheCaller } from "./asides.js";
+import { logInbound, newestText, newestTextIfNotAQuestion, toldOfProfileChange, OPT_OUT_CHECK, sendHeldQuestion, sendToOwner } from "./messaging.js";
 import { noteFeedback, takeFeedback } from "./feedback.js";
 import { hitRateLimit } from "./ratelimit.js";
 import { offboardScheduled, requestCancellation, scheduleCancellation, scheduleLapsedClosing, undoScheduledCancellation } from "./offboarding.js";
 import { AUTO_REPLY_TEXT, handleOptIn, OPT_IN_TEXT, sendOptInPrompt } from "./onboarding.js";
-import { attachCaptionToRecentPhoto, postAnywayWithoutPhoto, receivePhoto } from "./photos.js";
+import { attachCaptionToRecentPhoto, postAnywayWithoutPhoto, receivePhoto, takeBackPhoto } from "./photos.js";
 import { enqueue } from "../queue/queue.js";
-import { handleOwnerDecision, hasAwaitingDraft, yesAfterExpiry } from "./reviews.js";
-import { explainHours, handleHoursText } from "./hours.js";
-import { handleLinkText } from "./review-link.js";
+import { handleOwnerDecision, hasAwaitingDraft, lateReply, yesAfterExpiry } from "./reviews.js";
+import { explainHours, handleHoursText, hoursOnTop, localToday } from "./hours.js";
+import { handleLinkText, isLinkText } from "./review-link.js";
 import { noteQuestion } from "./unanswered.js";
 
 /**
@@ -50,6 +52,7 @@ export type InboundOutcome =
   | "hours"
   | "refund"
   | "feedback"
+  | "aside"
   | "other";
 
 export async function handleInboundSms(ctx: AppContext, sms: InboundSms): Promise<InboundOutcome> {
@@ -66,7 +69,9 @@ export async function handleInboundSms(ctx: AppContext, sms: InboundSms): Promis
   const text = sms.text.trim();
   // An MMS can carry a text part (or a contact card) beside the photo; only images go down the photo path.
   const media = sms.media.filter((m) => !m.contentType || m.contentType.startsWith("image/"));
+  // A text part, a contact card or an MMS layout file isn't something they expected us to post.
   const otherMedia = sms.media.length - media.length;
+  const video = sms.media.some((m) => /^(?:video|audio)\/|^application\/(?!smil)/.test(m.contentType ?? ""));
   const kind = media.length ? "photo_in" : "owner_text";
   // A tapback quotes our text back, review excerpt and reviewer's name included, so it is Google data too.
   const messageId = await logInbound(ctx, account.id, { providerId: sms.providerId, body: text, mediaCount: media.length, kind, containsApiContent: isTapback(text) });
@@ -79,12 +84,12 @@ export async function handleInboundSms(ctx: AppContext, sms: InboundSms): Promis
         await declineMobileChange(ctx, moving, mobile!, messageId);
         // The same phone has an account of its own (set up since the move was asked for): STOP covers those texts as well.
         const own = isNo(text) ? null : await findByMobile(ctx, mobile!);
-        if (own) return await routeInbound(ctx, own, { ...sms, media }, text, messageId, otherMedia);
+        if (own) return await routeInbound(ctx, own, { ...sms, media }, text, messageId, otherMedia, video);
       }
       else await sendToOwner(ctx, moving, { kind: "help", body: helpText(ctx), to: mobile! });
       return "mobile_change";
     }
-    return await routeInbound(ctx, account, { ...sms, media }, text, messageId, otherMedia);
+    return await routeInbound(ctx, account, { ...sms, media }, text, messageId, otherMedia, video);
   } catch (e) {
     // Let the carrier's retry through, so a STOP or a YES is never lost to a passing error.
     if (messageId) {
@@ -117,15 +122,64 @@ export const START_TO_OPT_IN_TEXT =
 /** What a number being confirmed said. Null: something else, which gets no reply (it isn't a customer's number yet). */
 function mobileChangeAnswer(text: string): "yes" | "no" | "help" | null {
   const keyword = keywordOf(text);
-  if (STOP_WORDS.has(keyword) || isNo(text) || isStopPhrase(text)) return "no";
+  if (STOP_WORDS.has(keyword) || isNo(text) || isStopPhrase(text) || isWrongNumber(text)) return "no";
   if (HELP_WORDS.has(keyword)) return "help";
   return isYes(text) || RESUBSCRIBE_WORDS.has(keyword) ? "yes" : null;
 }
 
-async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, text: string, messageId: string | null, otherMedia = 0): Promise<InboundOutcome> {
+/** Whether a yes or no would answer something. */
+async function somethingWaits(ctx: AppContext, account: Account): Promise<boolean> {
+  return (await hasAwaitingDraft(ctx, account.id)) || (await hoursOnTop(ctx, account)) !== null;
+}
+
+async function photoTakenBack(ctx: AppContext, account: Account): Promise<InboundOutcome> {
+  await sendToOwner(ctx, account, { kind: "photo_problem", body: "OK, I haven't posted that photo. Send the right one any time." });
+  return "photo";
+}
+
+/** A photo, with or without words. The words are its caption's raw material unless they plainly say something else. */
+async function takePhoto(ctx: AppContext, account: Account, media: InboundSms["media"], text: string, messageId: string | null, video: boolean): Promise<InboundOutcome> {
+  const hold = holdsPhoto(text);
+  if (hold) {
+    const body = hold === "later" ? "I can't keep a photo for later, so I haven't posted it. Send it again when you want it on Google." : "OK, I haven't posted that photo. Send it again without those words if you do want it on Google.";
+    await sendToOwner(ctx, account, { kind: "photo_problem", body });
+    return "photo";
+  }
+  const answer = isYes(text) || isNo(text) || isSkip(text);
+  const command = parseHours(text, localToday(ctx, account))?.ok === true || isLinkText(text);
+  // Whether the answer was for the draft or about the photo can't be told, and a caption that says "YES" is no use to anyone.
+  const unclear = answer && (await somethingWaits(ctx, account));
+  await receivePhoto(ctx, account, { media, text: answer || command ? "" : text, inboundMessageId: messageId, wordsCame: text !== "" });
+  if (video) await sendToOwner(ctx, account, { kind: "info", body: "I can only post photos, so the video with it isn't going up." });
+  if (unclear) await sendToOwner(ctx, account, { kind: "info", body: `Got your photo and I'll post it. If "${text}" was your answer to my last question, text it again on its own.` });
+  if (command) await routeInbound(ctx, account, { providerId: "", from: "", to: "", text, media: [] }, text, messageId);
+  return "photo";
+}
+
+/**
+ * Two things in one text: "YES. closed Friday", "yes and send my link", "SKIP. Skip the next one too". Null for anything
+ * else. Without a full stop, a new line or an "and" the first word is only a lead-in ("Yes, closed Friday"), so nothing
+ * is approved on the strength of it.
+ */
+function twoInOne(text: string, isCommand: (t: string) => boolean): { answer: string | null; command: string | null } | null {
+  const lines = text.split(/\n+/).map((l) => l.trim()).filter(Boolean);
+  const word = (t: string) => isYes(t) || isNo(t) || isSkip(t);
+  if (lines.length === 2) {
+    if (word(lines[0]!) && isCommand(lines[1]!)) return { answer: lines[0]!, command: lines[1]! };
+    if (word(lines[1]!) && isCommand(lines[0]!)) return { answer: lines[1]!, command: lines[0]! };
+  }
+  const m = /^(yes|yep|yeah|yea|yup|ok|okay|sure|perfect|great|good|cool|thanks|no|nope|skip(?: it)?|post it|send it)(?: please| thanks)?(\s*[.!;]+\s*|,?\s+(?:and|also|then)\s+|,\s*|\s+)(?:(?:and|also|then|please|we'?re|we are) )*(.+)$/i.exec(text.trim());
+  if (!m) return null;
+  const plainly = /[.!;]|and|also|then/i.test(m[2]!) && /^(?:y|no|skip|post|send)/i.test(m[1]!);
+  if (isCommand(m[3]!)) return { answer: plainly ? m[1]! : null, command: m[3]! };
+  if (plainly && /^(?:(?:skip|post|yes to|no to|do) )(?:the )?(?:next|other|rest|second|last)\b[\w\s]*[.!]*$/i.test(m[3]!)) return { answer: m[1]!, command: null }; // the next one comes with a question of its own
+  return null;
+}
+
+async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, text: string, messageId: string | null, otherMedia = 0, video = false): Promise<InboundOutcome> {
   const keyword = keywordOf(text);
   // Before they've opted in there is nothing else a "stop sending" could be about, so any mention counts.
-  const optOut = isStopPhrase(text) || (!account.sms_opt_in_at && mentionsOptOut(text));
+  const optOut = isStopPhrase(text) || (!account.sms_opt_in_at && (mentionsOptOut(text) || isWrongNumber(text)));
   if (STOP_WORDS.has(keyword) || (!sms.media.length && optOut)) {
     // "Stop texting me so late" can be what they think of the service as well. It is still a STOP.
     await noteFeedback(ctx, account, text);
@@ -134,6 +188,8 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
     else await ensureStopScheduled(ctx, account);
     return "stop";
   }
+  // The phone answering by itself while they drive. It says nothing about what is waiting.
+  if (isAutoReply(text)) return "other";
   // Carriers require HELP to be answered even after STOP.
   if (HELP_WORDS.has(keyword)) {
     await sendToOwner(ctx, account, { kind: "help", body: helpText(ctx) });
@@ -165,7 +221,12 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
       await handleOptIn(ctx, account, messageId);
       return "opt_in";
     }
-    if (account.consent_at && !account.sms_consent_at) {
+    if (account.consent_at && (isNo(text) || isSkip(text) || /^(?:i'?m |im |we'?re )?not interested\b.{0,20}$/i.test(text))) {
+      // A no is an answer: asking for a YES again would be nagging. STOP is what closes the account, so say so once.
+      if (!(await hitRateLimit(ctx, `optin_no:${account.id}`, 1, DAY))) {
+        await sendToOwner(ctx, account, { kind: "info", body: "Profile Pilot: OK, no texts then. If you change your mind, reply YES. To close your account as well, reply STOP." });
+      }
+    } else if (account.consent_at && !account.sms_consent_at) {
       // They wrote first, so an answer is fine, but the texts themselves still wait for their START.
       if (!(await hitRateLimit(ctx, `optin_nudge:${account.id}`, 3, DAY))) await sendToOwner(ctx, account, { kind: "info", body: START_TO_OPT_IN_TEXT });
     } else if (account.consent_at) {
@@ -179,6 +240,15 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
     await noteQuestion(ctx, messageId, text);
     return "awaiting_opt_in";
   }
+
+  // Said to us, not to a customer: "who is this", "not now", "how do I cancel". The ones about the account itself are
+  // answered whatever is going on, before anything can take them for feedback, a caption or a public reply.
+  const plainText = !sms.media.length && !otherMedia && !saysPost(text) && !isYes(text) && !isNo(text) && !isSkip(text);
+  // A heart or a "." with an hours question on top would otherwise be answered as if it were about the review.
+  const wordless = plainText && text !== "" && !/[\p{L}\p{N}]/u.test(text) && (await hoursOnTop(ctx, account)) !== null;
+  const aside = plainText ? (asideOf(text) ?? (wordless ? "confused" : null)) : null;
+  if (aside === "cancel_which" && (await takeBackPhoto(ctx, account))) return photoTakenBack(ctx, account);
+  if (aside && ["cancel_how", "cancel_which", "who", "person", "how", "account"].includes(aside) && (await answerAside(ctx, account, aside, text, helpText(ctx)))) return "aside";
 
   if (keyword === "AUTOOFF" || keyword === "AUTOON") {
     await setAutoReply(ctx, account, keyword === "AUTOON", messageId);
@@ -224,15 +294,31 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
     return "not_active";
   }
 
-  if (sms.media.length) {
-    await receivePhoto(ctx, account, { media: sms.media, text, inboundMessageId: messageId });
-    return "photo";
-  }
-  if (otherMedia && !text) {
+  if (sms.media.length) return takePhoto(ctx, account, sms.media, text, messageId, video);
+  if (video || (otherMedia && !text)) {
     await sendToOwner(ctx, account, { kind: "photo_problem", body: "I can only post photos, not videos or other files. Text a photo of the job and I'll put it on Google." });
-    return "photo";
+    // The words that came with it were about the video, unless they are an answer.
+    if (!isYes(text) && !isNo(text) && !isSkip(text)) return "photo";
   }
+  // "Wrong photo", "don't post that" about one they've just sent. A bare no is for the question that is waiting, if there is one.
+  const takesBack = takesPhotoBack(text) || (isNo(text) && !(await somethingWaits(ctx, account)));
+  if (takesBack && (await takeBackPhoto(ctx, account))) return photoTakenBack(ctx, account);
+  if (takesPhotoBack(text) && namesPhoto(text) && (await answerAside(ctx, account, "undo", text, helpText(ctx)))) return "aside";
   if (await postAnywayWithoutPhoto(ctx, account, text)) return "photo";
+  const two = twoInOne(text, (t) => parseHours(t, localToday(ctx, account)) !== null || isLinkText(t));
+  if (two) {
+    // "YES. closed Friday": the answer first, since it is for the question they've read, then the command.
+    const hoursOpen = await hoursOnTop(ctx, account);
+    const first = two.answer && !(hoursOpen && two.command && !isLinkText(two.command)) ? await routeInbound(ctx, account, sms, two.answer, messageId) : null;
+    return two.command ? routeInbound(ctx, account, sms, two.command, messageId) : first!;
+  }
+  if (aside && (await answerAside(ctx, account, aside, text, helpText(ctx)))) return "aside";
+  if (isMaybeYes(text)) {
+    // "Cool", "fine": with a question waiting we ask what they mean, and otherwise it needs no answer.
+    if (!(await somethingWaits(ctx, account))) return "other";
+    text = "ok";
+    mayBeAnswer = true;
+  }
   if ((isYes(text) || isNo(text) || isSkip(text)) && (await sendHeldQuestion(ctx, account.id))) {
     // An hours question they had seen may be what this was for: come back to it once the new one is settled.
     await enqueue(ctx, "hours.remind", { accountId: account.id, attempt: 1 }, { runAt: new Date(ctx.clock.now().getTime() + 60_000) });
@@ -247,7 +333,7 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
   const unsure = mayBeAnswer || (after === "news" ? isLooseYes(text) : after !== null);
   // "That was me" answers the notice that the profile changed. With a draft waiting it would be read back as their reply to a customer.
   const whose = noticeAnswer(text);
-  if (whose && (await newestTextIsProfileNotice(ctx, account.id))) {
+  if (whose && (await toldOfProfileChange(ctx, account.id))) {
     await sendToOwner(ctx, account, {
       kind: "info",
       body: whose === "mine" ? "Good, then there's nothing to do." : "Then open your profile in the Google Maps app, put it back under Edit profile, and check who has access to it. I can't change it back for you.",
@@ -256,23 +342,47 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
   }
   // Owner tools come before captions and drafts: LINK or "closed Friday" is never a caption or a review reply.
   if (await handleLinkText(ctx, account, text)) return "link";
+  const waits = await hasAwaitingDraft(ctx, account.id);
+  const answers = isYes(text) || isSkip(text) || isNo(text);
+  // A reply to a customer, even one typed while a photo was on its way or a caller was ringing.
+  const forReview = waits && (saysPost(text) || looksLikeLateReply(text, ""));
+  const forDraft = answers || (changeRequest(text) !== null && !/^(?:please )?(?:tell|ask)\b/i.test(text));
+  const readable = parseHours(text, localToday(ctx, account)) !== null;
+  if (!readable && !forReview && !isTapback(text) && !catchUpWord(text)) {
+    // "On my way": meant for the caller they've just been told about. A one-word answer to something waiting is asked about below.
+    if (!(forDraft && (await somethingWaits(ctx, account))) && !isLooseYes(text) && (await followsMissedCall(ctx, account))) {
+      if (!answers && (await attachCaptionToRecentPhoto(ctx, account, text))) return "photo";
+      await notToTheCaller(ctx, account);
+      return "other";
+    }
+    // Half of an hours change with a draft waiting: "closed Christmas and maybe Saturday". Hardly a reply to a customer.
+    if (waits && !forDraft && mentionsHours(text) && !soundsLikeAReply(text, "")) return explainHours(ctx, account, "I haven't changed anything.");
+  }
   const hours = await handleHoursText(ctx, account, text, messageId, unsure);
   if (hours) return hours;
 
   // A phone often sends a photo and its words as two texts. Words right after an uncaptioned photo describe the photo.
-  if (!isYes(text) && !isSkip(text) && !isNo(text) && !isTapback(text) && !catchUpWord(text) && (await attachCaptionToRecentPhoto(ctx, account, text))) return "photo";
+  if (!answers && !isTapback(text) && !catchUpWord(text) && !forReview && (await attachCaptionToRecentPhoto(ctx, account, text))) return "photo";
 
   if (await handleOwnerDecision(ctx, account, text, unsure)) return "decision";
   if (isTapback(text)) return "other"; // a reaction to one of our texts, with nothing waiting
   if (isYes(text) && (await yesAfterExpiry(ctx, account))) return "decision";
+  if (!isYes(text) && !isNo(text) && !isSkip(text) && (await lateReply(ctx, account, text))) return "decision";
 
   if (mentionsHours(text)) return explainHours(ctx, account, "I haven't changed anything.");
 
+  if (isLooseYes(text) && (await newestText(ctx, account.id))?.kind === "missed_call") return "other"; // "ok": they've seen it
   await noteQuestion(ctx, messageId, text);
   if (await mayAutoReply(ctx, account)) {
     await sendToOwner(ctx, account, {
       kind: "info",
       body: "Nothing is waiting on you right now. Text me a job photo and I'll post it to Google, and new review drafts will come here. Reply HELP for more.",
+    });
+  } else if (!((isYes(text) || isNo(text) || isSkip(text)) && (await justAnswered(ctx, account.id))) && !(await hitRateLimit(ctx, `idle:${account.id}`, 3, DAY))) {
+    // Said once today already. Silence would leave them thinking a YES went through, or a question was read by someone.
+    await sendToOwner(ctx, account, {
+      kind: "info",
+      body: isYes(text) || isNo(text) || isSkip(text) ? "There's nothing waiting for an answer, so I haven't posted or changed anything." : `I didn't get that, and nothing is waiting on you. Reply HELP for what I can do, or write to ${ctx.config.SUPPORT_EMAIL} for a person.`,
     });
   }
   return "other";
@@ -298,6 +408,17 @@ async function handleRefundRequest(ctx: AppContext, account: Account, messageId:
     title: "an owner asked for a refund by text",
     detail: { accountId: account.id, plan: account.plan, billing: account.billing_status, every: account.billing_interval, firstCharge: (account.trial_ends_at ?? account.subscription_started_at)?.toISOString() ?? "unknown" },
   });
+}
+
+/** The same YES sent twice, or an "ok" to "Posted your reply": they've just had their answer. */
+async function justAnswered(ctx: AppContext, accountId: string): Promise<boolean> {
+  const since = new Date(ctx.clock.now().getTime() - 5 * 60_000);
+  const r = await ctx.db.query(
+    `SELECT 1 FROM review_drafts WHERE account_id = $1 AND decided_at > $2 UNION ALL SELECT 1 FROM hours_requests WHERE account_id = $1 AND decided_at > $2
+     UNION ALL SELECT 1 FROM messages WHERE account_id = $1 AND direction = 'out' AND kind = 'info' AND created_at > $2 AND body ~ 'nothing is waiting|nothing waiting|Nothing is waiting' LIMIT 1`,
+    [accountId, since],
+  );
+  return r.rowCount > 0;
 }
 
 /** START from a phone the carrier had blocked: say texts work again, and ask again about a draft whose text never arrived. */

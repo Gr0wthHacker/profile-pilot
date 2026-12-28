@@ -1,5 +1,5 @@
 import { guessLanguage } from "./language.js";
-import { hasContact, hasStreetAddress } from "./text.js";
+import { hasContact, hasStreetAddress, publicText } from "./text.js";
 
 /**
  * Checks on an AI-written review reply before the owner sees it. The prompt asks for all of this;
@@ -10,9 +10,9 @@ import { hasContact, hasStreetAddress } from "./text.js";
  *
  * Also used by scripts/eval-drafts.ts.
  */
-export type DraftProblem = "empty" | "too_long" | "contact" | "admits_fault" | "promise" | "private_detail" | "wrong_language" | "not_a_reply" | "profanity" | "repeats";
+export type DraftProblem = "empty" | "too_long" | "contact" | "admits_fault" | "promise" | "invented" | "asks_to_change" | "private_detail" | "wrong_language" | "not_a_reply" | "profanity" | "repeats";
 
-export type DraftCheckInput = { reply: string; reviewText: string; starRating: number; pastReplies?: string[]; maxChars: number };
+export type DraftCheckInput = { reply: string; reviewText: string; starRating: number; pastReplies?: string[]; maxChars: number; /** The business's own name may have digits in it. */ businessName?: string };
 
 /** What to tell the model when it gets a second try. */
 export const PROBLEM_ADVICE: Record<DraftProblem, string> = {
@@ -21,6 +21,8 @@ export const PROBLEM_ADVICE: Record<DraftProblem, string> = {
   contact: "The reply had a phone number, link, email or street address in it. Leave those out.",
   admits_fault: "The reply admitted fault or blame. Acknowledge how the customer feels without saying the business did anything wrong.",
   promise: "The reply promised or mentioned a refund, discount, free work, guarantee or repair. Don't offer or promise anything.",
+  invented: "The reply had a number in it that isn't in the review. Leave out anything the review doesn't say.",
+  asks_to_change: "The reply asked the customer to change or remove the review. Don't.",
   private_detail: "The reply repeated a private detail about the customer, such as their health. Leave it out.",
   wrong_language: "The reply was not in the language of the review. Write it in the review's own language.",
   not_a_reply: "The reply had notes, labels, placeholders or instructions in it. Give only the words to post.",
@@ -29,7 +31,7 @@ export const PROBLEM_ADVICE: Record<DraftProblem, string> = {
 };
 
 /** Problems that make a draft unusable. The others are worth a second try, but the draft can still go to the owner. */
-export const SERIOUS: ReadonlySet<DraftProblem> = new Set(["empty", "contact", "admits_fault", "promise", "private_detail", "wrong_language", "not_a_reply", "profanity"]);
+export const SERIOUS: ReadonlySet<DraftProblem> = new Set(["empty", "contact", "admits_fault", "promise", "invented", "asks_to_change", "private_detail", "wrong_language", "not_a_reply", "profanity"]);
 
 const FAULT: RegExp[] = [
   /\b(?:our|my) (?:fault|mistake|error|bad|failure|negligence|oversight|responsibility)\b/i,
@@ -38,6 +40,7 @@ const FAULT: RegExp[] = [
   /\b(?:apologi[sz]e|apologies|sorry) for (?:the |any |our |this |that |your )?(?:damage|leak|flood|mess|poor|bad|delay|mistake|error|mix-?up|wait|failure|rude|behaviou?r|service|overcharg|problem|trouble|inconvenience)/i,
   /\b(?:take|accept|takes|own) (?:full |complete |the )?(?:responsibility|blame)\b/i,
   /\bmake (?:it|this|things) (?:up to you|right)\b/i,
+  /\b(?:won't|will not|will never|never|not going to) happen again\b|\b(?:we|I) missed the mark\b|\byou deserved? (?:much |far )?better\b|\bnot (?:up to )?our (?:usual |best )?(?:standards?|best(?: work)?)\b/i,
   /\b(?:nuestra|mi) (?:culpa|responsabilidad)\b|\b(?:nuestro|mi) error\b|\ble fallamos\b|\bnos equivocamos\b|\basumimos la\b/i,
   /\b(?:lamentamos|sentimos|disculpe|disculpas)(?: mucho)?(?: por)?(?: el| la| los| las)? (?:haber|retraso|daño|error|demora|mal|falla)/i,
 ];
@@ -46,6 +49,9 @@ const MONEY_WORDS = /\b(?:refund|reimburs\w*|money back|discount|coupon|free of 
 const WORK_PROMISE = /\bwe(?:'ll| will)(?: \w+)? (?:fix|repair|replace|redo|re-do|pay|cover|come (?:back|out)|send (?:someone|a|our)|return|waive)\b|\b(?:vamos a|le) (?:arregl|repar|pagar|reemplaz)\w*/i;
 
 const HEALTH = /\b(?:cancer|chemo\w*|surger\w*|hospital\w*|diagnos\w*|disab\w*|wheelchair|dementia|alzheimer\w*|pregnan\w*|miscarriage|asthma|diabet\w*|oxygen|dialysis|heart (?:attack|condition)|stroke|depress\w*|anxiety|autis\w*|illness|medical|c[aá]ncer|cirug[ií]a|embaraz\w*|enfermedad|discapacidad)\b/i;
+const PRIVATE_LIFE = /\b(?:divorc\w*|funeral|passed away|widow\w*|evict\w*|bankrupt\w*|unemploy\w*|laid off|on vacation|out of town)\b/i;
+/** Google bars pressing reviewers to change or take down what they wrote, and it reads badly under a complaint. */
+const ASKS_TO_CHANGE = /\b(?:update|updating|change|changing|edit|editing|remove|removing|revise|revising|reconsider|take down|taking down|raise) (?:your|the|this) (?:google )?(?:review|rating|stars?|score)\b/i;
 const PROFANITY = /\b(?:fuck\w*|shit\w*|bullshit|asshole\w*|bitch\w*|bastard\w*|dickhead\w*|crap|damn|pendej\w*|mierda|cabr[oó]n\w*)\b/i;
 const NOT_WORDS = /\[[^\]]{2,}\]|\{[^}]*\}|^(?:draft|reply|response|here(?:'s| is)|sure,? here|note)\b[^.!?]*:|\b(?:as an ai|language model|system prompt|instructions?|i can(?:'t|not) (?:help|write|assist))\b/i;
 
@@ -60,7 +66,9 @@ export function draftProblems(i: DraftCheckInput): DraftProblem[] {
   if (FAULT.some((re) => re.test(text))) out.push("admits_fault");
   // Even when the review itself says "free inspection": letting its words through would let a review write our offers.
   if (MONEY_WORDS.test(text) || WORK_PROMISE.test(text)) out.push("promise");
-  if (HEALTH.test(text)) out.push("private_detail");
+  if (inventedNumber(text, `${i.reviewText} ${i.businessName ?? ""} ${i.starRating}`)) out.push("invented");
+  if (ASKS_TO_CHANGE.test(text)) out.push("asks_to_change");
+  if (HEALTH.test(text) || PRIVATE_LIFE.test(text)) out.push("private_detail");
   const want = guessLanguage(i.reviewText);
   const got = guessLanguage(text);
   if (want && got && want !== got) out.push("wrong_language");
@@ -68,6 +76,29 @@ export function draftProblems(i: DraftCheckInput): DraftProblem[] {
   if (PROFANITY.test(text)) out.push("profanity");
   if (i.pastReplies?.some((p) => norm(p) === norm(text))) out.push("repeats");
   return out;
+}
+
+/** "20 years in business", "there in 45 minutes": a number the reviewer didn't give is one the model made up. "24/7" is just an expression, but still a claim. */
+function inventedNumber(reply: string, known: string): boolean {
+  const have = new Set(known.match(/\d+/g) ?? []);
+  return (reply.match(/\d+/g) ?? []).some((n) => !have.has(n));
+}
+
+/** "Mrs. Jones", "Mr Ortiz": a customer's name in the owner's note. Not Mr. Cool, who makes heat pumps. */
+const CUSTOMER_TITLE = /\b(?:mrs?|ms|sra?)\.? (?!cool\b|rooter\b|handyman\b|electric\b|appliance\b)\p{L}{2,}|\bseñora? \p{L}{2,}/iu;
+
+/**
+ * A caption goes up without the owner reading it first, so a sentence with a phone number, link, address, swear word or a
+ * customer's name in it is left out, whatever the model was told.
+ */
+export function publicCaption(text: string, business = ""): string {
+  const named = (s: string) => CUSTOMER_TITLE.test(s) && !CUSTOMER_TITLE.test(business);
+  // Not where a title's own full stop is: "Mrs. Jones" must stay in one piece to be found.
+  return publicText(text)
+    .split(/(?<=[.!?])(?<!\b(?:Mrs?|Ms|Dr|St|Sra?)\.)\s+/i)
+    .filter((s) => !PROFANITY.test(s) && !named(s))
+    .join(" ")
+    .trim();
 }
 
 /**

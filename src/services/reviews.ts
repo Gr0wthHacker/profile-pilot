@@ -2,14 +2,15 @@ import { type DraftInput, type DraftOutput, type GoogleReview, LlmDeclinedError,
 import { type AppContext, inTx } from "../context.js";
 import type { Db } from "../db/db.js";
 import { type DraftProblem, draftProblems, plainReply, PROBLEM_ADVICE, SERIOUS } from "../lib/draft-check.js";
+import { looksLikeLateReply, soundsLikeAReply } from "../lib/owner-talk.js";
 import { guessLanguage, languageName } from "../lib/language.js";
 import { RetryAfterError } from "../lib/http.js";
-import { catchUpWord, changeRequest, isNo, isSkip, isSkipAll, isTapback, isYes, mentionsOptOut, ownWording } from "../lib/replies.js";
-import { clip, clipSentence, fitsSms, hasContact, publicText, reviewerFirstName, reviewerShortName, splitTranslation, stripContactsAndLinks, truncateBytes } from "../lib/text.js";
+import { catchUpWord, changeRequest, isBareChange, isLooseYes, isNo, isSkip, isSkipAll, isTapback, isYes, mentionsOptOut, ownWording, saysPost } from "../lib/replies.js";
+import { clip, clipSentence, fitsSms, hasContact, publicText, reviewerFirstName, reviewerShortName, splitTranslation, stripContactsAndLinks, toSmsText, truncateBytes } from "../lib/text.js";
 import { DAY, HOUR, inQuietHours, nextSendableTime } from "../lib/time.js";
 import { enqueue, type Job } from "../queue/queue.js";
 import { type Account, businessName, firstName, getAccount, GoogleDisconnectedError, googleAccessToken, isServiceable, requireAccount, waitingOnGoogle } from "./accounts.js";
-import { type OutboundKind, sendToOwner } from "./messaging.js";
+import { newestText, type OutboundKind, sendToOwner } from "./messaging.js";
 
 /**
  * New review → LLM draft → texted to the owner → YES posts it, SKIP drops it, no answer
@@ -39,6 +40,7 @@ export type ReviewDraft = {
   yes_confirm_asked_at: Date | null;
   posted_at: Date | null;
   catch_up: boolean;
+  onboarding_sample: boolean;
   bumped_at: Date | null;
   pending_edit_at: Date | null;
 };
@@ -223,7 +225,7 @@ async function writeDraft(ctx: AppContext, account: Account, review: GoogleRevie
       continue;
     }
     const reply = out.reply.trim().replace(/^["“](.*)["”]$/s, "$1").trim();
-    problems = draftProblems({ reply, reviewText: input.textWithheld ? "" : original, starRating: review.starRating, pastReplies: past, maxChars: MAX_DRAFT_CHARS });
+    problems = draftProblems({ reply, reviewText: input.textWithheld ? "" : original, starRating: review.starRating, pastReplies: past, maxChars: MAX_DRAFT_CHARS, businessName: businessName(account) });
     if (!problems.some((p) => SERIOUS.has(p))) usable = { ...out, reply: truncateBytes(clipSentence(reply, MAX_DRAFT_CHARS), MAX_REPLY_BYTES) };
     if (!problems.length) return usable!;
     input.fix = problems.map((p) => PROBLEM_ADVICE[p]);
@@ -441,8 +443,7 @@ export async function promptNext(ctx: AppContext, accountId: string, opts: { upd
     const who = stored ? reviewerShortName(stored.reviewerName) : "a customer";
     let body: string;
     if (draft.reply_state === "REJECTED") {
-      const reason = draft.reply_state_reason ? ` (${draft.reply_state_reason})` : "";
-      body = `Google didn't accept the reply to ${who}'s review${reason}.\n\nText a new reply and I'll read it back before posting, or reply SKIP.`;
+      body = rejectedBody(draft, who);
     } else {
       const behind = await t.query<{ n: number }>(`SELECT count(*)::int AS n FROM review_drafts WHERE account_id = $1 AND status = 'queued' AND NOT catch_up`, [accountId]);
       body = promptBody(draft, stored, who, { updated: opts.updated, again: opts.again, behind: Number(behind.rows[0]?.n ?? 0), now });
@@ -452,6 +453,9 @@ export async function promptNext(ctx: AppContext, accountId: string, opts: { upd
   });
 }
 
+const rejectedBody = (draft: ReviewDraft, who: string): string =>
+  `Google didn't accept the reply to ${who}'s review${draft.reply_state_reason ? ` (${draft.reply_state_reason})` : ""}.\n\nText a new reply and I'll read it back before posting, or reply SKIP.`;
+
 const starsText = (n: number | null) => `${n} ${n === 1 ? "star" : "stars"}`;
 
 /** The review in a few words: in English when it wasn't, since that's what the owner needs to judge the reply. */
@@ -459,6 +463,17 @@ function excerptOf(stored: StoredReview | null): string {
   if (!stored?.comment) return " (no comment, stars only)";
   if (stored.language) return ` in ${languageName(stored.language)}: "${clip(stripContactsAndLinks(stored.english ?? stored.comment), 160)}"`;
   return `: "${clip(stripContactsAndLinks(stored.comment), 160)}"`;
+}
+
+const LEGAL = /\b(?:lawyers?|attorneys?|lawsuit|legal action|small claims|(?:take|see) you (?:to|in) court|police report|licensing board|sue (?:you|them|him|her|this|the)|suing|injur(?:y|ed|ies)|abogad[oa]s?|demandar\w*)\b/i;
+const THREAT = /\b(?:kill|hurt|shoot|beat|burn|come after|coming for) (?:you|him|her|them|your|his|their)\b|\bwatch your back\b|\bi know where (?:you|he|she|they) (?:live|work)/i;
+
+/** A complaint that a public reply could make worse. The draft still comes, with a word of warning before the owner says YES. */
+function cautionFor(stored: StoredReview | null, stars: number | null): string {
+  if (!stored || (stars ?? 5) > 3) return "";
+  const words = `${stored.comment} ${stored.english ?? ""}`;
+  if (THREAT.test(words)) return "\n\nThis one reads like a threat. You can report it: open it in the Google Maps app, tap the three dots, then Report review.";
+  return LEGAL.test(words) ? "\n\nThis one mentions legal trouble or an injury. Think about asking your insurer or a lawyer before you reply." : "";
 }
 
 function promptBody(draft: ReviewDraft, stored: StoredReview | null, who: string, o: { updated?: boolean; again?: boolean; behind: number; now: Date }): string {
@@ -471,7 +486,8 @@ function promptBody(draft: ReviewDraft, stored: StoredReview | null, who: string
   if (!draft.draft_text) return `${head}\n\nI couldn't write a draft this time. Text the reply you'd like posted and I'll read it back first, or reply SKIP.${behind}`;
   const inLang = stored?.language ? ` in ${languageName(stored.language)}` : "";
   const gist = stored?.language && stored.draftEnglish ? `\n\nIn English: "${clip(stripContactsAndLinks(stored.draftEnglish), MAX_DRAFT_CHARS)}"` : "";
-  const build = (g: string) => `${head}\n\nDraft reply${inLang}: "${draft.draft_text}"${g}\n\nReply YES to post it, SKIP to skip, or text your own reply.${behind}`;
+  const care = cautionFor(stored, draft.star_rating);
+  const build = (g: string) => `${head}${care}\n\nDraft reply${inLang}: "${draft.draft_text}"${g}\n\nReply YES to post it, SKIP to skip, or text your own reply.${behind}`;
   // In alphabets that take a text down to 67 characters a segment, all three quotes may not fit in one text.
   return fitsSms(build(gist)) ? build(gist) : build("");
 }
@@ -514,6 +530,15 @@ export async function handleOwnerDecision(ctx: AppContext, account: Account, tex
   const t = text.trim();
   const stored = await loadStoredReview(ctx, account.id, draft.review_name);
   const who = stored ? reviewerShortName(stored.reviewerName) : "the customer";
+  const first = stored ? reviewerFirstName(stored.reviewerName) : "";
+
+  // "Yes for Ann", "skip Bob's": an answer with a name on it counts only for the review that is waiting.
+  const named = namedAnswer(t);
+  if (named && first && named.name.toLowerCase() === first.toLowerCase()) return handleOwnerDecision(ctx, account, named.answer);
+  if (named && (await otherReviewers(ctx, account.id, draft.review_name)).some((n) => n.toLowerCase() === named.name.toLowerCase())) {
+    await sendToOwner(ctx, account, { kind: "info", body: `The one waiting right now is ${who}'s review, not ${named.name}'s. YES posts the reply to ${who}, SKIP skips it.`, containsApiContent: true });
+    return true;
+  }
 
   // A tapback quotes our own text back. Never read it back as their reply or post it.
   if (isTapback(t)) {
@@ -557,13 +582,17 @@ export async function handleOwnerDecision(ctx: AppContext, account: Account, tex
       await sendToOwner(ctx, account, { kind: "info", body: "Google turned that reply down, so text the new wording you'd like posted, or reply SKIP." });
       return true;
     }
-    if (unsure) {
-      await sendToOwner(ctx, account, { kind: "info", body: `Just checking: post ${draft.pending_edit ? "your" : "the draft"} reply to ${who}'s review? Reply YES to post it.`, containsApiContent: true });
+    // "Ok" to a read-back of "on my way" or "she never paid me" would put that under a customer's review for good.
+    // A plain YES does, as long as those words are the last thing they read.
+    const odd = draft.pending_edit !== null && !soundsLikeAReply(draft.pending_edit, first) && (isLooseYes(t) || !(await newestText(ctx, account.id))?.body.includes(toSmsText(draft.pending_edit)));
+    if (unsure || odd) {
+      await sendToOwner(ctx, account, { kind: "info", body: odd ? `Just checking: put "${draft.pending_edit}" on Google, for everyone to read, as your reply to ${who}'s review? Reply YES to post it, or NO.` : `Just checking: post ${draft.pending_edit ? "your" : "the draft"} reply to ${who}'s review? Reply YES to post it.`, containsApiContent: true });
       return true;
     }
-    // A YES that lands seconds after this draft went out was probably meant for the one before it.
+    // A YES that lands seconds after this draft went out was probably meant for the one before it. So was one that
+    // follows the sample at setup: the YES that turned the texts on, sent twice, or an "ok great" to the welcome.
     const justSent = draft.prompted_at && now.getTime() - draft.prompted_at.getTime() < LATE_YES_WINDOW_MS;
-    if (justSent && !draft.pending_edit && !draft.yes_confirm_asked_at && (await decidedRecently(ctx, account.id, now))) {
+    if (justSent && !draft.pending_edit && !draft.yes_confirm_asked_at && ((await decidedRecently(ctx, account.id, now)) || draft.onboarding_sample)) {
       await ctx.db.query(`UPDATE review_drafts SET yes_confirm_asked_at = $2 WHERE id = $1`, [draft.id, now]);
       await sendToOwner(ctx, account, { kind: "info", body: `Just checking: post the new draft reply to ${who}'s review? Reply YES again to post it.`, containsApiContent: true });
       return true;
@@ -583,6 +612,10 @@ export async function handleOwnerDecision(ctx: AppContext, account: Account, tex
     return true;
   }
 
+  if (isBareChange(t)) {
+    await sendToOwner(ctx, account, { kind: "info", body: draft.pending_edit ?? draft.draft_text ? "What should I change? Text something like: make it shorter, or: take out my name. Or text the whole reply you'd like posted." : "Text the reply you'd like posted and I'll read it back first, or reply SKIP." });
+    return true;
+  }
   // "Yes but take out the price": have the draft changed, never post those words.
   const change = changeRequest(t);
   if (change) {
@@ -602,7 +635,11 @@ export async function handleOwnerDecision(ctx: AppContext, account: Account, tex
   let words = ownWording(t);
   const rest = draft.pending_edit && draft.pending_edit_at && now.getTime() - draft.pending_edit_at.getTime() < SPLIT_TEXT_WINDOW_MS && draft.pending_edit.length >= SPLIT_TEXT_MIN_CHARS;
   if (rest) words = `${draft.pending_edit} ${words}`; // the second half of a long text the phone split
-  const warn = hasContact(words) ? "\n\nGoogle may turn it down because it has a phone number, email or link in it." : "";
+  const warn = [
+    hasContact(words) ? "\n\nGoogle may turn it down because it has a phone number, email or link in it." : "",
+    await wrongName(ctx, account.id, draft, words, first, stored) ? `\n\nCheck the name first: this is ${who}'s review.` : "",
+    saysPost(t) || rest || soundsLikeAReply(words, first) ? "" : `\n\nIf you were texting me and not ${who}, reply NO: everyone can read what goes on Google.`,
+  ].join("");
   const readBack = `I'll post this as your reply to ${who}: "${words}"${warn}\n\nReply YES to post it, NO to keep the original draft, or text a different reply.${mentionsOptOut(words) ? " If you meant you want these texts to stop, reply STOP and I'll cancel your account." : ""}`;
   if (words.length > MAX_READBACK_CHARS || Buffer.byteLength(words, "utf8") > MAX_REPLY_BYTES || !fitsSms(readBack)) {
     await sendToOwner(ctx, account, { kind: "info", body: `That reply is too long to read back by text. Text one under ${(words.length > MAX_READBACK_CHARS ? MAX_READBACK_CHARS : 500).toLocaleString("en-US")} characters, or reply YES for the draft.` });
@@ -617,10 +654,37 @@ export async function handleOwnerDecision(ctx: AppContext, account: Account, tex
       await sendToOwner(tc, account, { kind: "info", body: `Your YES came in first, so I'm posting the draft reply to ${who}'s review. You can change it later in the Google Maps app.`, containsApiContent: true });
       return;
     }
+    // Now the last question they were asked, so a YES is for this one and not for a question about their hours further up.
+    await tc.db.query(`UPDATE hours_requests SET yielded_at = $2 WHERE account_id = $1 AND status = 'awaiting' AND yielded_at IS NULL`, [account.id, now]);
     await sendToOwner(tc, account, { kind: "info", body: readBack, containsApiContent: who !== "the customer" && who !== "a customer" });
     if (!draft.expires_at || draft.expires_at.getTime() < expiresAt.getTime()) await enqueue(tc, "review.expire", { draftId: draft.id }, { runAt: expiresAt });
   });
   return true;
+}
+
+/** "Yes for Ann", "post Ann's", "skip Bob". The name decides nothing by itself: the caller compares it with real reviewers. */
+function namedAnswer(text: string): { answer: "YES" | "SKIP"; name: string } | null {
+  const m = /^(yes|yep|yeah|post|send|skip|no)(?: (?:it|that|the one|the (?:reply|draft|review)))?(?: (?:to|for|on|from))? ([\p{L}][\p{L}'\u2019-]+?)(?:['\u2019]?s)?(?: \p{L}\.?)?(?: (?:one|review|reply))?[.!]*$/iu.exec(text.trim());
+  return m ? { answer: /^(?:skip|no)$/i.test(m[1]!) ? "SKIP" : "YES", name: m[2]! } : null;
+}
+
+/** First names on the owner's other recent reviews. */
+async function otherReviewers(ctx: AppContext, accountId: string, except: string): Promise<string[]> {
+  const r = await ctx.db.query<{ name: string }>(
+    `SELECT data->>'reviewerName' AS name FROM api_content c JOIN review_drafts d ON d.account_id = c.account_id AND d.review_name = c.ref
+     WHERE c.account_id = $1 AND c.kind = 'review' AND c.ref <> $2 AND d.created_at > $3 ORDER BY d.created_at DESC LIMIT 20`,
+    [accountId, except, new Date(ctx.clock.now().getTime() - 14 * DAY)],
+  );
+  return r.rows.map((x) => reviewerFirstName(x.name ?? "")).filter(Boolean);
+}
+
+/** Whether their words greet the customer from another review: an answer typed for the one before this. */
+async function wrongName(ctx: AppContext, accountId: string, draft: ReviewDraft, words: string, first: string, stored: StoredReview | null): Promise<boolean> {
+  // Capitals count: "we will" isn't a customer called Will.
+  const has = (text: string, name: string) => new RegExp(`(?<!\\p{L})${name.replace(/[^\p{L}\p{M}-]/gu, ".")}(?!\\p{L})`, "u").test(text);
+  if (first && words.toLowerCase().includes(first.toLowerCase())) return false;
+  // A name the review itself mentions ("Mike was great") is somebody else.
+  return (await otherReviewers(ctx, accountId, draft.review_name)).some((n) => has(words, n) && !has(stored?.comment ?? "", n));
 }
 
 /** SKIP ALL: drop the draft waiting on them and everything in line behind it. */
@@ -637,11 +701,13 @@ async function skipAll(ctx: AppContext, account: Account): Promise<boolean> {
 /** Rewrite the waiting draft the way the owner asked, and show it to them. A job, because the model takes seconds and the carrier won't wait. */
 export async function reviseDraft(ctx: AppContext, draftId: string, request: string, job: Job): Promise<void> {
   const draft = await loadDraft(ctx, draftId);
-  const from = draft?.pending_edit ?? draft?.draft_text;
-  if (!draft || draft.status !== "awaiting" || !from) return;
+  const was = draft?.pending_edit ?? draft?.draft_text;
+  if (!draft || draft.status !== "awaiting" || !was) return;
   const account = await requireAccount(ctx, draft.account_id);
   if (!isServiceable(account)) return;
   const stored = await loadStoredReview(ctx, account.id, draft.review_name);
+  // "Make it shorter" after "on my way" was read back is about the draft, not about those words.
+  const from = draft.pending_edit && draft.draft_text && draft.reply_state !== "REJECTED" && !soundsLikeAReply(draft.pending_edit, reviewerFirstName(stored?.reviewerName ?? "")) ? draft.draft_text : was;
   let out: DraftOutput;
   try {
     out = await ctx.adapters.llm.draftReviewReply({
@@ -653,6 +719,8 @@ export async function reviseDraft(ctx: AppContext, draftId: string, request: str
       pastReplies: [],
       revise: { draft: from, request },
     });
+    // They asked for the change, so an offer or a number they gave is theirs to make. Notes and "[Name]" gaps aren't words to post.
+    if (draftProblems({ reply: out.reply, reviewText: "", starRating: 3, maxChars: 10_000 }).some((p) => p === "not_a_reply" || p === "empty")) throw new Error("the changed draft isn't a reply");
   } catch (e) {
     if (job.attempts < job.max_attempts && !(e instanceof LlmDeclinedError)) throw e;
     await sendToOwner(ctx, account, { kind: "info", body: "I couldn't make that change just now. Text the whole reply you'd like posted, reply YES for the draft as it was, or SKIP." });
@@ -669,19 +737,22 @@ export async function reviseDraft(ctx: AppContext, draftId: string, request: str
       `UPDATE review_drafts SET draft_text = CASE WHEN reply_state = 'REJECTED' THEN draft_text ELSE $2 END, pending_edit = CASE WHEN reply_state = 'REJECTED' THEN $2 END,
          pending_edit_at = NULL, expires_at = GREATEST(expires_at, $3), yes_confirm_asked_at = $5 -- they are plainly talking about this one: no "just checking" on the YES
        WHERE id = $1 AND status = 'awaiting' AND COALESCE(pending_edit, draft_text) = $4`,
-      [draftId, text, expiresAt, from, now],
+      [draftId, text, expiresAt, was, now],
     );
     if (!upd.rowCount) return;
     // This is now the last question they were asked, so a YES is for it and not for a question about their hours sent meanwhile.
     await tc.db.query(`UPDATE hours_requests SET yielded_at = $2 WHERE account_id = $1 AND status = 'awaiting' AND yielded_at IS NULL`, [account.id, now]);
-    await sendToOwner(tc, account, { kind: "review_prompt", body: `Here's the new version: "${text}"${gist}\n\nReply YES to post it, SKIP to skip, or tell me what else to change.`, containsApiContent: true });
+    await sendToOwner(tc, account, { kind: "review_prompt", body: `Here's the new version: "${text}"${gist}${hasContact(text) ? "\n\nGoogle may turn it down because it has a phone number, email or link in it." : ""}\n\nReply YES to post it, SKIP to skip, or tell me what else to change.`, containsApiContent: true });
     await enqueue(tc, "review.expire", { draftId }, { runAt: expiresAt });
   });
 }
 
-/** A YES with nothing waiting, sent soon after a draft expired: text that draft again, so a second YES posts it. */
+/** Someone who comes back from a few days off can still answer a draft that ran out this recently. */
+const LATE_ANSWER_MS = 7 * DAY;
+
+/** A YES with nothing waiting, sent after a draft expired: text that draft again, so a second YES posts it. */
 export async function yesAfterExpiry(ctx: AppContext, account: Account): Promise<boolean> {
-  const since = new Date(ctx.clock.now().getTime() - DAY);
+  const since = new Date(ctx.clock.now().getTime() - LATE_ANSWER_MS);
   return inTx(ctx, async (tc) => {
     const back = await tc.db.query(
       `UPDATE review_drafts SET status = 'queued', decision = NULL, decided_at = NULL
@@ -690,6 +761,73 @@ export async function yesAfterExpiry(ctx: AppContext, account: Account): Promise
     );
     if (back.rowCount) await enqueue(tc, "review.prompt_next", { accountId: account.id, again: true });
     return back.rowCount > 0;
+  });
+}
+
+/**
+ * Their own reply, with nothing waiting: the draft ran out over the weekend, or they said NO and then wrote what they'd
+ * rather say. That review goes back to waiting and their words are read back, so nothing they typed is lost or posted unseen.
+ */
+export async function lateReply(ctx: AppContext, account: Account, text: string): Promise<boolean> {
+  const now = ctx.clock.now();
+  const last = await ctx.db.query<ReviewDraft>(
+    `SELECT * FROM review_drafts WHERE account_id = $1 AND reply_state IS DISTINCT FROM 'REJECTED'
+       AND ((status = 'expired' AND decision = 'timeout' AND decided_at > $2) OR (status = 'skipped' AND decision = 'skip' AND decided_at > $3)) ORDER BY decided_at DESC LIMIT 1`,
+    [account.id, new Date(now.getTime() - LATE_ANSWER_MS), new Date(now.getTime() - DAY)],
+  );
+  const draft = last.rows[0];
+  const stored = draft && (await loadStoredReview(ctx, account.id, draft.review_name));
+  const first = reviewerFirstName(stored?.reviewerName ?? "");
+  if (!draft || !stored || !looksLikeLateReply(text, first)) return false;
+  // A review they skipped only comes back for words that name its customer: "thanks, that's all for today" isn't one.
+  if (draft.status === "skipped" && first && !text.toLowerCase().includes(first.toLowerCase())) return false;
+  const expiresAt = new Date(now.getTime() + ctx.config.APPROVAL_WINDOW_HOURS * HOUR);
+  const back = await ctx.db.query(
+    `UPDATE review_drafts SET status = 'awaiting', decision = NULL, decided_at = NULL, prompted_at = $2, expires_at = $3 WHERE id = $1 AND status IN ('expired', 'skipped')
+       AND NOT EXISTS (SELECT 1 FROM review_drafts WHERE account_id = $4 AND status = 'awaiting')`,
+    [draft.id, now, expiresAt, account.id],
+  );
+  if (!back.rowCount) return false;
+  await enqueue(ctx, "review.expire", { draftId: draft.id }, { runAt: expiresAt });
+  return handleOwnerDecision(ctx, account, text);
+}
+
+/** The review their next YES or SKIP is about, in words for "still waiting". */
+export async function reviewWaiting(ctx: AppContext, accountId: string): Promise<{ who: string; what: string; until: Date | null } | null> {
+  const r = await ctx.db.query<ReviewDraft>(`SELECT * FROM review_drafts WHERE account_id = $1 AND status = 'awaiting' LIMIT 1`, [accountId]);
+  const draft = r.rows[0];
+  if (!draft) return null;
+  const stored = await loadStoredReview(ctx, accountId, draft.review_name);
+  const who = stored ? reviewerShortName(stored.reviewerName) : "a customer";
+  const what = draft.pending_edit
+    ? `your own reply to ${who}'s review. YES posts it, NO drops it.`
+    : draft.draft_text && draft.reply_state !== "REJECTED"
+      ? `the draft reply to ${who}'s review. YES posts it, SKIP skips it.`
+      : `${who}'s review. Text the reply you'd like posted, or SKIP.`;
+  return { who, what, until: draft.expires_at };
+}
+
+/** "What did they say?", "send it again": the review and the reply that is waiting, once more. */
+export async function showWaitingReview(ctx: AppContext, account: Account): Promise<boolean> {
+  const now = ctx.clock.now();
+  const expiresAt = new Date(now.getTime() + ctx.config.APPROVAL_WINDOW_HOURS * HOUR);
+  return inTx(ctx, async (tc) => {
+    const r = await tc.db.query<ReviewDraft>(
+      `UPDATE review_drafts SET prompted_at = $2, expires_at = $3, yes_confirm_asked_at = $2 WHERE account_id = $1 AND status = 'awaiting' RETURNING *`,
+      [account.id, now, expiresAt],
+    );
+    const draft = r.rows[0];
+    if (!draft) return false;
+    const stored = await loadStoredReview(tc, account.id, draft.review_name);
+    const who = stored ? reviewerShortName(stored.reviewerName) : "a customer";
+    const body = draft.pending_edit
+      ? `${draft.star_rating ?? ""}-star review from ${who}${excerptOf(stored)}\n\nYour reply, not posted yet: "${draft.pending_edit}"\n\nReply YES to post it, NO to keep the original draft, or text a different reply.`
+      : draft.reply_state === "REJECTED"
+        ? rejectedBody(draft, who)
+        : promptBody(draft, stored, who, { behind: 0, now });
+    await sendToOwner(tc, account, { kind: "review_prompt", body, containsApiContent: true });
+    await enqueue(tc, "review.expire", { draftId: draft.id }, { runAt: expiresAt });
+    return true;
   });
 }
 

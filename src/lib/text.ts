@@ -12,6 +12,11 @@ const REPLACEMENTS: Array<[RegExp, string]> = [
   [/…/g, "..."],
   [/[   ]/g, " "],
   [/•/g, "-"],
+  // Letters that aren't a plain letter with an accent on it, so foldAccents can't see through them. One of them doubles a Vietnamese or Polish text.
+  [/đ/g, "d"],
+  [/Đ/g, "D"],
+  [/ł/g, "l"],
+  [/Ł/g, "L"],
 ];
 
 // Basic GSM-7 set plus the extension table characters (which cost two septets but stay GSM-7).
