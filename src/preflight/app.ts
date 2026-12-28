@@ -4,18 +4,24 @@ import { longDate } from "../lib/time.js";
 import { checkAgreement } from "./agree.js";
 import { ask, at, str } from "./ask.js";
 import { base, domainOf, hasSite, isExample, isFreeMail, looksLikeEmail, onHostAddress, sameSite, siteHost } from "./names.js";
+import { misspelled, numbers, unusable } from "./settings.js";
 import type { Area, CheckInput, FromWeb } from "./types.js";
+
+/** Said once already, as a value that can't be read. "It is blank" on top of that would be wrong. */
+const saidAlready = (i: CheckInput, name: string): boolean => i.unreadable.some((u) => u.name === name);
 
 const ENV_PAGE = "at the host, on the web service's Environment page";
 
 /** The settings that belong to no supplier, and the running site as a visitor and the suppliers meet it. */
 export async function checkApp(i: CheckInput, a: Area): Promise<void> {
   const c = i.config;
-  for (const u of i.unreadable) a.fix(u.name, `Its value can't be read: ${u.why}. The app won't start with it.`, `Correct it ${ENV_PAGE}. .env.example says what each one looks like.`);
+  unusable(i, a);
+  misspelled(i, a);
   if (c.NODE_ENV !== "production") a.look("Where this ran", "With the settings on this computer, not the host's.", "Once it is deployed, run it again there: /ops/setup, or node dist/scripts/doctor.js in the worker's shell.");
   else if (mockModes(c).length) a.fix("Mode", `Still pretending for: ${mockModes(c).join(", ")}. The app won't start like this.`, `Set ADAPTER_MODE to live, and take out any ..._MODE setting, ${ENV_PAGE}.`);
   secrets(i, a);
   company(i, a);
+  numbers(i, a);
   if (i.fromWeb) {
     checkAgreement(c, i.fromWeb, a);
     visitorAddress(i.fromWeb.address, a);
@@ -44,7 +50,7 @@ function secrets(i: CheckInput, a: Area): void {
 function company(i: CheckInput, a: Area): void {
   const c = i.config;
   const missing = (["COMPANY_NAME", "COMPANY_POSTAL_ADDRESS"] as const).filter((n) => !c[n]);
-  if (missing.length) a.todo("Company", `${missing.join(" and ")} blank. The terms, the privacy page and some emails need ${missing.length === 1 ? "it" : "them"}.`, `The legal name, and a postal address on one line (a PO box is fine), ${ENV_PAGE}.`);
+  if (missing.length) a.todo("Company", `${missing.join(" and ")} ${missing.length === 1 ? "is" : "are"} blank. The terms, the privacy page and some emails need ${missing.length === 1 ? "it" : "them"}.`, `The legal name, and a postal address on one line (a PO box is fine), ${ENV_PAGE}.`);
   else a.ok("Company", `${c.COMPANY_NAME}, ${c.COMPANY_POSTAL_ADDRESS}`);
 
   const support = c.SUPPORT_EMAIL.trim();
@@ -54,11 +60,14 @@ function company(i: CheckInput, a: Area): void {
   else a.ok("Support email", support);
 
   const bad = c.operatorEmails.filter((e) => !looksLikeEmail(e));
-  if (!c.operatorEmails.length) a.todo("Operator emails", "OPERATOR_EMAILS is blank: no /ops console and no morning email.", "Your Google address, on both services.");
+  if (!c.operatorEmails.length) a.todo("Operator emails", "OPERATOR_EMAILS is blank: no /ops console and no morning email.", "Your Google address, on both services. A Gmail or Google Workspace one, because /ops opens with Google sign-in.");
   else if (bad.length) a.fix("Operator emails", `OPERATOR_EMAILS holds something that isn't an email address: ${bad.join(", ")}.`, "Put a comma between addresses, and nothing else.");
   else a.ok("Operator emails", c.operatorEmails.join(", "));
 
-  if (!c.ALERT_WEBHOOK_URL) a.todo("Alerts", "ALERT_WEBHOOK_URL is blank: a lost text or a failed payment page is only written to the log.", "In Slack: create an app with an incoming webhook, and paste its address.");
+  const byMail = c.operatorEmails.length && !bad.length;
+  if (saidAlready(i, "ALERT_WEBHOOK_URL")) void 0;
+  else if (!c.ALERT_WEBHOOK_URL && byMail) a.look("Alerts", `ALERT_WEBHOOK_URL is blank, so alerts come by email, to ${c.operatorEmails.join(", ")}. Nobody hears it when email itself is what broke.`, "Better have both. In Slack: create an app with an incoming webhook, and paste its address. Then email is the second way.");
+  else if (!c.ALERT_WEBHOOK_URL) a.todo("Alerts", "ALERT_WEBHOOK_URL is blank, and there is no operator to email: a lost text or a failed payment page is only written to the log.", "Set OPERATOR_EMAILS and alerts come by email. For Slack as well: create an app with an incoming webhook, and paste its address.");
   else if (!c.ALERT_WEBHOOK_URL.startsWith("https://")) a.fix("Alerts", "ALERT_WEBHOOK_URL doesn't start with https://.", "Paste the whole address of the incoming webhook.");
   else a.look("Alerts", "Set. This check never sends one.", `To see one arrive: curl -X POST -H 'content-type: application/json' -d '{"text":"Test"}' and then the address.`);
 
@@ -80,6 +89,7 @@ function visitorAddress(seen: FromWeb["address"], a: Area): void {
 async function site(i: CheckInput, a: Area): Promise<void> {
   const c = i.config;
   const url = c.PUBLIC_BASE_URL;
+  if (saidAlready(i, "PUBLIC_BASE_URL")) return;
   if (!hasSite(c)) return a.todo("Public address", "No public address yet (PUBLIC_BASE_URL).", `Your domain, like https://yourdomain.com, ${ENV_PAGE}. The addresses each supplier needs are checked once it is set.`);
   const u = new URL(url);
   if (u.protocol !== "https:") return a.fix("Public address", "PUBLIC_BASE_URL has to start with https://.", `Correct it ${ENV_PAGE}.`);

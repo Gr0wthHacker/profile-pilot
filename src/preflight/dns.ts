@@ -1,5 +1,5 @@
 import { Resolver } from "node:dns/promises";
-import { domainOf, emailIn, hasSite, isExample, looksLikeEmail, onHostAddress, siteHost } from "./names.js";
+import { domainOf, emailIn, hasSite, isExample, isFreeMail, looksLikeEmail, onHostAddress, siteHost } from "./names.js";
 import type { Area, CheckInput } from "./types.js";
 
 /** null: the name has no such record. Throws when no answer came, which says nothing about the record. */
@@ -51,7 +51,7 @@ export async function checkDns(i: CheckInput, a: Area): Promise<void> {
   }
 
   const support = c.SUPPORT_EMAIL.trim().toLowerCase();
-  if (!isExample(support) && looksLikeEmail(support)) {
+  if (!isExample(support) && looksLikeEmail(support) && !isFreeMail(domainOf(support))) {
     const d = domainOf(support);
     await guarded("Support mailbox", `Send an email to ${support} from another account.`, async () => {
       if ((await i.dns.mx(d))?.length) a.ok("Support mailbox", `${d} receives email. Send ${support} a test to see that this address exists.`);
@@ -60,7 +60,8 @@ export async function checkDns(i: CheckInput, a: Area): Promise<void> {
   }
 
   const from = emailIn(c.EMAIL_FROM);
-  if (isExample(c.EMAIL_FROM) || !looksLikeEmail(from)) return;
+  // gmail.com's records say nothing about us. That it can't be the sender is said under Postmark.
+  if (isExample(c.EMAIL_FROM) || !looksLikeEmail(from) || isFreeMail(domainOf(from))) return;
   const d = domainOf(from);
   await guarded("SPF", `Look up the TXT records of ${d} on any DNS checker.`, async () => {
     const spf = ((await i.dns.txt(d)) ?? []).filter((t) => /^v=spf1(\s|$)/i.test(t));

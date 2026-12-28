@@ -242,8 +242,11 @@ describe("the setup text and the sign-in email", () => {
     const link = /resume\?t=(\S+)/.exec(mail.text)![1]!;
     expect(JSON.stringify([r, (await t.ctx.db.query(`SELECT * FROM operator_audit`)).rows])).not.toContain(link.slice(0, 40));
     expect(mail.text).not.toContain("tried to sign up"); // the sign-up form's wording would alarm them
+    t.clock.advance(61_000); // later than a second press of the same button
     await act(t, a, "sign-in-email");
+    t.clock.advance(61_000); // later than a second press of the same button
     await act(t, a, "sign-in-email");
+    t.clock.advance(61_000);
     expect((await act(t, a, "sign-in-email")).ok).toBe(false);
     expect(t.mocks.email.sent).toHaveLength(3);
   });
@@ -492,7 +495,7 @@ describe("the morning email", () => {
     expect(items.filter((i) => i.kind === "setup").map((i) => i.accountId)).toEqual([longPaid, charged, middle, fresh]);
     expect(daily("payment")).toEqual([owes.id]);
     expect(daily("closing")).toEqual([closing.id]);
-    expect(daily("job")).toEqual(["Closing an account: failed once in 7 days, 1 since yesterday."]);
+    expect(daily("job")).toEqual(["Closing an account: failed once in 7 days, 1 since yesterday. Open it to see why and whether to retry."]);
     expect(items[0]!.kind).toBe("closing");
     const text = (await buildDigest(t.ctx))!.text;
     expect(text).toContain("setup stopped, Google not connected");

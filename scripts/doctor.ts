@@ -1,8 +1,9 @@
 import { loadConfig, readSettings } from "../src/config.js";
 import { createPgDb } from "../src/db/db.js";
 import { liveDns } from "../src/preflight/dns.js";
-import { count, runChecks } from "../src/preflight/index.js";
+import { count, databaseAddress, runChecks } from "../src/preflight/index.js";
 import { report } from "../src/preflight/report.js";
+import { strangers } from "../src/preflight/settings.js";
 import { liveBuckets } from "../src/preflight/storage.js";
 
 /**
@@ -25,10 +26,11 @@ if (unknown.length) {
 
 const { config, unreadable } = readSettings();
 const type = process.env.RENDER_SERVICE_TYPE;
-const db = config.DATABASE_URL ? createPgDb(config.DATABASE_URL, { max: 3, ssl: config.DATABASE_SSL, name: "profile-pilot setup check" }) : null;
+const db = config.DATABASE_URL && databaseAddress(config.DATABASE_URL) ? createPgDb(config.DATABASE_URL, { max: 3, ssl: config.DATABASE_SSL, name: "profile-pilot setup check" }) : null;
 const findings = await runChecks({
   config,
   unreadable,
+  strangers: strangers(process.env),
   stage: flags.includes("--launch") ? "launch" : "setup",
   askAi: flags.includes("--ai"),
   now: new Date(),
