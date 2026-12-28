@@ -284,6 +284,12 @@ function readDay(raw: string, today: Today, near: LocalDate | null, after?: Loca
   const s = raw.trim().replace(/^on /, "");
   if (s === "today") return today;
   if (IS_TOMORROW.test(s)) return addDays(today, 1);
+  if (near && /^(?:the )?(?:day after|next day|following day)$/.test(s)) return addDays(near, 1); // "Christmas and the day after"
+  const beside = /^(?:the )?day (after|before) (.+)$/.exec(s);
+  if (beside) {
+    const d = readDay(beside[2]!, today, near);
+    return d && addDays(d, beside[1] === "after" ? 1 : -1);
+  }
 
   let m = ON_WEEKDAY.exec(s);
   if (m) {

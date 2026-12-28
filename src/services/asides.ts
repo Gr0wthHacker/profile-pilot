@@ -1,0 +1,122 @@
+import type { AppContext } from "../context.js";
+import type { Aside } from "../lib/owner-talk.js";
+import { namesPhoto } from "../lib/owner-talk.js";
+import { commandDates, type HoursChange } from "../lib/hours-parse.js";
+import { reviewerShortName } from "../lib/text.js";
+import { DAY, localParts, localTime, shortDate } from "../lib/time.js";
+import { callbackNumber } from "../calls/service.js";
+import type { Account } from "./accounts.js";
+import { hoursOnTop, localToday } from "./hours.js";
+import { newestText, newestTextIfNotAQuestion, type OutboundKind, sendToOwner } from "./messaging.js";
+import { hitRateLimit } from "./ratelimit.js";
+import { reviewWaiting, showWaitingReview } from "./reviews.js";
+
+/**
+ * Answers to texts that are for us and not for a customer (lib/owner-talk.ts). None of them decides anything. Each says
+ * what is still waiting, worded so that an "ok" to the explanation is not taken for a YES to the draft (messaging.ts
+ * looks for "reply YES" in the newest text).
+ */
+
+/** The question their next one-word answer is for, or null when nothing is waiting. */
+async function waiting(ctx: AppContext, account: Account): Promise<{ kind: "hours" | "review"; line: string; who?: string; until: Date | null; again?: () => Promise<void> } | null> {
+  const hours = await hoursOnTop(ctx, account);
+  if (hours) return { kind: "hours", line: `Still waiting: ${hours.what}. YES puts that on Google, NO leaves your hours as they are.`, until: hours.until, again: hours.again };
+  const review = await reviewWaiting(ctx, account.id);
+  return review && { kind: "review", line: `Still waiting: ${review.what}`, who: review.who, until: review.until };
+}
+
+const MORE_THAN_ENOUGH = 12;
+
+/** Returns true when the text is dealt with. False: treat it like any other text. */
+export async function answerAside(ctx: AppContext, account: Account, aside: Aside, text: string, help: string): Promise<boolean> {
+  const { PUBLIC_BASE_URL: base, SUPPORT_EMAIL: support } = ctx.config;
+  const w = await waiting(ctx, account);
+  const still = w ? `\n\n${w.line}` : "";
+  const say = async (body: string, kind: OutboundKind = "info"): Promise<true> => {
+    // Two machines could go on like this for ever. How to cancel is always answered.
+    if (aside.startsWith("cancel") || !(await hitRateLimit(ctx, `aside:${account.id}`, MORE_THAN_ENOUGH, DAY))) await sendToOwner(ctx, account, { kind, body, containsApiContent: Boolean(w) });
+    return true;
+  };
+  switch (aside) {
+    case "cancel_how":
+      return say(`Profile Pilot: to cancel, reply CANCEL. Texts and posting stop right away. Or do it on the web: ${base}/account/cancel`);
+    case "cancel_which":
+      if (!w) return say("Profile Pilot: do you want to cancel your account? Reply CANCEL and it will be closed. If not, you don't need to do anything.");
+      return say(`Which one? ${w.kind === "hours" ? "To leave your hours as they are, reply NO." : `To skip ${w.who}'s review, reply SKIP.`} To cancel Profile Pilot itself, reply CANCEL.`);
+    case "who":
+      return say(`This is Profile Pilot, the service you signed up for that looks after your Google profile by text. It's automated. For a person, write to ${support}.${still}`);
+    case "person":
+      return say(`This line is automated and can't take calls. A person reads ${support}, so write there.${still}`);
+    case "how":
+      return say(help, "help");
+    case "account":
+      return say(`Your plan, card and invoices are at ${base}/history. Your phone number and email are at ${base}/account. To cancel, reply CANCEL.${still}`);
+    case "numbers":
+      return say(`Your Google numbers come by text every Monday morning. Past texts are at ${base}/history.${still}`);
+    case "thanks":
+      // A thanks for "Posted your reply" needs no answer. Straight after a draft it may be a yes, or the words they want posted.
+      if (!w || (await newestTextIfNotAQuestion(ctx, account.id)) !== null) return true;
+      return say(`You're welcome. ${w.line}${w.kind === "review" ? ` To post "${text.trim()}" itself, text: POST: ${text.trim()}` : ""}`);
+    case "later":
+      if (!w) return false;
+      return say(`No rush. ${w.line}${w.until ? ` It waits until ${shortDate(localParts(w.until, account.timezone))}, ${localTime(w.until, account.timezone)}.` : ""}`);
+    case "again":
+      if (!w) return false;
+      if (await hitRateLimit(ctx, `aside:${account.id}`, MORE_THAN_ENOUGH, DAY)) return true;
+      if (w.again) await w.again();
+      else await showWaitingReview(ctx, account);
+      return true;
+    case "fake":
+      return say(
+        `If it isn't from a real customer, ask Google to take it down: open the review in the Google Maps app, tap the three dots, then Report review. Leave it without a reply meanwhile.${w?.kind === "review" ? ` SKIP drops my draft for ${w.who}, YES posts it anyway.` : still}`,
+      );
+    case "undo": {
+      const how = await undoHowTo(ctx, account, text);
+      return how ? say(`${how}${still}`) : w ? say(`Nothing has been posted. ${w.line}`) : false;
+    }
+    case "confused":
+      return w ? say(`${w.line} Text HELP for everything I can do.`) : say(help, "help");
+  }
+}
+
+/** How to take back the last thing that went up. We can't pull it down for them, so say where they can. */
+async function undoHowTo(ctx: AppContext, account: Account, text: string): Promise<string | null> {
+  const since = new Date(ctx.clock.now().getTime() - 3 * DAY);
+  const about = namesPhoto(text) || /\b(?:caption|post)\b/i.test(text) ? "photo" : /\b(?:reply|response|review)\b/i.test(text) ? "reply" : null;
+  const r = await ctx.db.query<{ kind: "reply" | "photo" | "hours"; ref: string | null; change: HoursChange | null }>(
+    `SELECT * FROM (
+       SELECT 'reply' AS kind, COALESCE(posted_at, decided_at) AS at, review_name AS ref, NULL::jsonb AS change FROM review_drafts WHERE account_id = $1 AND status IN ('approved', 'posting', 'posted') AND decided_at > $2
+       UNION ALL SELECT 'photo', COALESCE(posted_at, media_started_at), NULL, NULL FROM photos WHERE account_id = $1 AND (status = 'posted' OR (status = 'received' AND media_started_at IS NOT NULL)) AND created_at > $2
+       UNION ALL SELECT 'hours', decided_at, NULL, change FROM hours_requests WHERE account_id = $1 AND status IN ('approved', 'posting', 'posted') AND decided_at > $2
+     ) x WHERE $3::text IS NULL OR kind = $3 ORDER BY at DESC LIMIT 1`,
+    [account.id, since, about],
+  );
+  const last = r.rows[0];
+  if (!last) return null;
+  if (last.kind === "photo") return "That photo is already on your Google profile, and I can't take it down from here. Open your profile in the Google Maps app, find the photo and the post with it, and delete them there.";
+  if (last.kind === "hours") return `That hours change has already gone to Google. To go back to your usual hours, text: open ${commandDates(last.change!.dates, localToday(ctx, account))}.`;
+  const who = await ctx.db.query<{ name: string | null }>(`SELECT data->>'reviewerName' AS name FROM api_content WHERE account_id = $1 AND kind = 'review' AND ref = $2`, [account.id, last.ref]);
+  return `Your reply to ${reviewerShortName(who.rows[0]?.name ?? "")}'s review has already gone to Google, and I can't take it down from here. Open the review in the Google Maps app to change or delete your reply.`;
+}
+
+const CALL_ANSWER_MS = 12 * 3600_000;
+const NOT_TO_CALLER = "That only came to me.";
+
+/**
+ * "On my way", straight after a missed-call alert. The owner may think the caller gets it. Nobody but the owner ever hears
+ * from us, so say so and give the number again: a caller left waiting is a lost job.
+ */
+export async function notToTheCaller(ctx: AppContext, account: Account): Promise<boolean> {
+  const last = await newestText(ctx, account.id);
+  if (!last || (last.kind !== "missed_call" && !last.body.startsWith(NOT_TO_CALLER)) || ctx.clock.now().getTime() - last.at.getTime() > CALL_ANSWER_MS) return false;
+  if (await hitRateLimit(ctx, `to_caller:${account.id}`, MORE_THAN_ENOUGH, DAY)) return true;
+  const r = await ctx.db.query<{ caller: string }>(`SELECT caller FROM calls WHERE account_id = $1 AND alerted_at IS NOT NULL ORDER BY alerted_at DESC LIMIT 1`, [account.id]);
+  const number = callbackNumber(r.rows[0]?.caller === account.mobile ? null : r.rows[0]?.caller);
+  const w = await waiting(ctx, account);
+  await sendToOwner(ctx, account, {
+    kind: "info",
+    body: `${NOT_TO_CALLER} The caller can't see it, and I never text your customers. ${number ? `Call or text them at ${number}.` : "Call them back from your phone."}${w ? `\n\n${w.line}${w.kind === "review" ? " If that was your reply to the review, text it again starting with POST:" : ""}` : ""}`,
+    containsApiContent: Boolean(w),
+  });
+  return true;
+}

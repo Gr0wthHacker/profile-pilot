@@ -297,6 +297,9 @@ export const OPT_OUT_CHECK = "Profile Pilot: did you want these texts to stop? R
 /** Texts that end on something a person answers with a yes or a no, though we never wait for an answer to them. */
 const INVITES_AN_ANSWER = /If that was you, all good\.|If that's wrong, open your profile|If you answered them all, great\.|If you didn't answer it, forwarding|Do you mean |^Is that 5 in the morning|If you mean next year|Text LINK for your review link|Reply CATCHUP and I'll|How is Profile Pilot working for you|Text REVIEW or ANSWER/;
 
+/** "Yes" straight after one of these is far more likely about the caller, the card or the phone than about a review further up. */
+const ABOUT_SOMETHING_ELSE = new Set<OutboundKind>(["missed_call", "trial_ending", "billing_notice", "payment_failed", "billing_paused", "google_disconnected", "calls_check", "calls_still_forwarding", "email_problem"]);
+
 /**
  * What our newest text was, when it wasn't a question we act on: a notice that invites an answer of its own
  * ("If that was you, all good"), or only news ("Posted your photo"). Null when it did ask for a YES. A "yes" or
@@ -304,8 +307,8 @@ const INVITES_AN_ANSWER = /If that was you, all good\.|If that's wrong, open you
  * "out_of_order": two questions arrived the wrong way round, so we can't tell which one they are answering.
  */
 export async function newestTextIfNotAQuestion(ctx: AppContext, accountId: string): Promise<"opt_out_check" | "invites_answer" | "out_of_order" | "news" | null> {
-  const r = await ctx.db.query<{ body: string; at: Date }>(
-    `SELECT body, COALESCE(sent_at, created_at) AS at FROM messages WHERE account_id = $1 AND direction = 'out' AND to_mobile IS NULL AND status IN ('sent', 'queued') ORDER BY 2 DESC LIMIT 5`,
+  const r = await ctx.db.query<{ body: string; kind: OutboundKind; at: Date }>(
+    `SELECT body, kind, COALESCE(sent_at, created_at) AS at FROM messages WHERE account_id = $1 AND direction = 'out' AND to_mobile IS NULL AND status IN ('sent', 'queued') ORDER BY 3 DESC LIMIT 5`,
     [accountId],
   );
   // A text that had to be tried again can arrive after a newer question: the last one they read isn't the last one we asked.
@@ -316,19 +319,29 @@ export async function newestTextIfNotAQuestion(ctx: AppContext, accountId: strin
     [accountId],
   );
   if (late.rowCount) return "out_of_order";
-  const newest = r.rows.filter((m) => m.at.getTime() === r.rows[0]!.at.getTime()).map((m) => m.body);
+  const last = r.rows.filter((m) => m.at.getTime() === r.rows[0]!.at.getTime());
+  const newest = last.map((m) => m.body);
   if (!newest.length || newest.some((b) => /\b(?:reply|text) yes\b/i.test(b))) return null;
   if (newest.includes(OPT_OUT_CHECK)) return "opt_out_check";
-  return newest.some((b) => INVITES_AN_ANSWER.test(b)) ? "invites_answer" : "news";
+  return last.some((m) => ABOUT_SOMETHING_ELSE.has(m.kind) || INVITES_AN_ANSWER.test(m.body)) ? "invites_answer" : "news";
 }
 
-/** Whether the last text they got was the one that says their Google profile changed. */
-export async function newestTextIsProfileNotice(ctx: AppContext, accountId: string): Promise<boolean> {
-  const r = await ctx.db.query<{ kind: string }>(
-    `SELECT kind FROM messages WHERE account_id = $1 AND direction = 'out' AND to_mobile IS NULL AND status = 'sent' ORDER BY COALESCE(sent_at, created_at) DESC, created_at DESC LIMIT 1`,
+/** The last text that reached them, and when: what they're most likely answering. */
+export async function newestText(ctx: AppContext, accountId: string): Promise<{ kind: OutboundKind; body: string; at: Date } | null> {
+  const r = await ctx.db.query<{ kind: OutboundKind; body: string; at: Date }>(
+    `SELECT kind, body, sent_at AS at FROM messages WHERE account_id = $1 AND direction = 'out' AND to_mobile IS NULL AND status = 'sent' ORDER BY sent_at DESC, created_at DESC LIMIT 1`,
     [accountId],
   );
-  return r.rows[0]?.kind === "profile_changed";
+  return r.rows[0] ?? null;
+}
+
+/** Whether one of the last few texts they got was the one that says their Google profile changed. "That was my wife" is about nothing else. */
+export async function toldOfProfileChange(ctx: AppContext, accountId: string): Promise<boolean> {
+  const r = await ctx.db.query<{ kind: string }>(
+    `SELECT kind FROM messages WHERE account_id = $1 AND direction = 'out' AND to_mobile IS NULL AND status = 'sent' AND sent_at > $2 ORDER BY sent_at DESC, created_at DESC LIMIT 4`,
+    [accountId, new Date(ctx.clock.now().getTime() - 24 * 3600_000)],
+  );
+  return r.rows.some((m) => m.kind === "profile_changed");
 }
 
 /** When a text must wait for the morning, the time it may go. Null: send it now. */

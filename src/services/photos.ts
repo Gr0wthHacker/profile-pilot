@@ -1,7 +1,10 @@
 import { LlmDeclinedError } from "../adapters/types.js";
 import { type AppContext, inTx } from "../context.js";
 import { photoProblem, sniffImage, stripMetadata } from "../lib/image.js";
-import { clip, clipSentence, publicText, stripContactsAndLinks } from "../lib/text.js";
+import { publicCaption } from "../lib/draft-check.js";
+import { clip, clipSentence, stripContactsAndLinks } from "../lib/text.js";
+import { asideOf, takesPhotoBack } from "../lib/owner-talk.js";
+import { isMaybeYes } from "../lib/replies.js";
 import { enqueue, type Job } from "../queue/queue.js";
 import { type Account, businessName, GoogleDisconnectedError, googleAccessToken, isServiceable, requireAccount, waitingOnGoogle } from "./accounts.js";
 import { sendToOwner } from "./messaging.js";
@@ -110,6 +113,20 @@ export function safeGoogleUrl(u: string | undefined): string | null {
   }
 }
 
+/**
+ * "Wrong photo", "don't post that" just after sending one: stop it if nothing has gone to Google yet. processPhoto takes
+ * the same row before its first call to Google, so either this wins or the owner is told the photo is up.
+ */
+export async function takeBackPhoto(ctx: AppContext, account: Account): Promise<boolean> {
+  const since = new Date(ctx.clock.now().getTime() - 10 * 60_000);
+  const r = await ctx.db.query(
+    `UPDATE photos p SET status = 'rejected', error = 'the owner took it back' WHERE account_id = $1 AND status = 'received' AND media_started_at IS NULL AND created_at > $2
+       AND inbound_message_id IS NOT DISTINCT FROM (SELECT inbound_message_id FROM photos WHERE account_id = $1 AND status = 'received' AND created_at > $2 ORDER BY created_at DESC LIMIT 1)`,
+    [account.id, since],
+  );
+  return r.rowCount > 0;
+}
+
 /** One processing job per photo: two at once would each post it to Google. A failed one is revived by the same key. */
 export const photoJobKey = (photoId: string) => `photo:${photoId}`;
 
@@ -119,7 +136,8 @@ const CAPTION_WINDOW_MS = 3 * 60_000;
 /** Words texted on their own just after an uncaptioned photo: they go with that photo. Returns false if there is no such photo. */
 export async function attachCaptionToRecentPhoto(ctx: AppContext, account: Account, text: string): Promise<boolean> {
   const t = text.trim();
-  if (!t) return false;
+  // "Who is this", "thanks", "wrong photo": said to us, and a caption is public.
+  if (!t || asideOf(t) || isMaybeYes(t) || takesPhotoBack(t)) return false;
   const now = ctx.clock.now();
   const r = await ctx.db.query<{ id: string }>(
     `UPDATE photos SET owner_text = $2 WHERE id = (
@@ -197,7 +215,7 @@ export async function processPhoto(ctx: AppContext, photoId: string, job: Job): 
       if (out.holdBack && !anyway) {
         return refusePhoto(ctx, account, photo, `I held that photo back because it looks like it shows ${clip(stripContactsAndLinks(out.holdBack), 80).replace(/[.\s]+$/, "")}. If it's fine for everyone to see, send it again with the words POST ANYWAY.`);
       }
-      caption = clipSentence(publicText(out.caption), MAX_CAPTION_CHARS) || `A recent job by ${businessName(account)}.`;
+      caption = clipSentence(publicCaption(out.caption, businessName(account)), MAX_CAPTION_CHARS) || `A recent job by ${businessName(account)}.`;
       await ctx.db.query(`UPDATE photos SET caption = $2 WHERE id = $1`, [photoId, caption]);
     }
 
@@ -209,7 +227,9 @@ export async function processPhoto(ctx: AppContext, photoId: string, job: Job): 
       // this photo, look for it before adding it again.
       let media = photo.media_started_at ? await findOurMedia(ctx, account, token, url, photo.media_started_at) : null;
       if (!media) {
-        await ctx.db.query(`UPDATE photos SET media_started_at = $2 WHERE id = $1`, [photoId, ctx.clock.now()]);
+        // From here on it can't be taken back by text. If it already was, stop.
+        const mine = await ctx.db.query(`UPDATE photos SET media_started_at = $2 WHERE id = $1 AND status = 'received'`, [photoId, ctx.clock.now()]);
+        if (!mine.rowCount) return;
         media = await ctx.adapters.google.createMedia(token, account.google_account_name!, account.google_location_id!, url);
       }
       await ctx.db.query(`UPDATE photos SET media_name = $2 WHERE id = $1`, [photoId, media.name]);
