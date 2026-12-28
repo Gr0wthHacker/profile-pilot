@@ -132,3 +132,25 @@ describe("where alerts go", () => {
     expect(none.find("Alerts")).toMatchObject({ status: "todo" });
   });
 });
+
+describe("the two documents", () => {
+  const docs = ["RUNBOOK.md", "INCIDENT.md"].map((f) => [f, readFileSync(f, "utf8")] as const);
+  it("name only settings, commands, scripts and console pages that exist", () => {
+    const scripts = (JSON.parse(readFileSync("package.json", "utf8")) as { scripts: Record<string, string> }).scripts;
+    const pages = readdirSync("src/web").filter((f) => f.startsWith("operator")).map((f) => readFileSync(`src/web/${f}`, "utf8")).join("\n");
+    const other = new Set(["BACKUP_PRIVATE_KEY", "RESTORE_DATABASE_URL", "RESTORE_DATABASE_SSL", "BACKUP_S3_", "STRIPE_PRICE_"]); // the restore command's own, and two families
+    for (const [file, text] of docs) {
+      for (const [, name] of text.matchAll(/`([A-Z][A-Z0-9]+(?:_[A-Z0-9]*)+)[…`]/g)) expect((SETTING_NAMES as string[]).includes(name!) || other.has(name!), `${file}: ${name}`).toBe(true);
+      for (const [, name] of text.matchAll(/npm run ([\w:-]+)/g)) expect(scripts[name!], `${file}: npm run ${name}`).toBeTruthy();
+      for (const [, name] of text.matchAll(/node dist\/scripts\/([\w-]+)\.js/g)) expect(readdirSync("scripts"), `${file}: ${name}`).toContain(`${name}.ts`);
+      for (const [, path] of text.matchAll(/`(\/ops\/[a-z]+)/g)) expect(pages, `${file}: ${path}`).toContain(`"${path}"`);
+    }
+  });
+
+  it("have every secret of render.yaml in the table of keys to change", () => {
+    const incident = docs[1]![1];
+    const secrets = [...readFileSync("render.yaml", "utf8").matchAll(/key: ([A-Z0-9_]*(?:KEY|SECRET|TOKEN|KEY_ID|DSN|WEBHOOK_URL|INVITE_CODE))\b/g)].map((m) => m[1]!);
+    expect(secrets.length).toBeGreaterThan(15);
+    expect([...new Set(secrets)].filter((n) => !incident.includes(`\`${n}\``))).toEqual([]);
+  });
+});

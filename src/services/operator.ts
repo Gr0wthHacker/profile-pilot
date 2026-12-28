@@ -847,7 +847,7 @@ export function unavailable(ctx: AppContext, a: Account, action: Action): string
     }
     case "sign-in-email":
       if (a.status === "cancelled") return "This account is being closed.";
-      return emailIsDead(a) ? "Our emails to that address come back. They have to give you a new one first." : null;
+      return emailIsDead(a) ? "Our emails to that address come back. They can sign in with Google at /login and change it on their account page." : null;
     case "clear-dispute":
       return a.disputed_at ? null : "There is no dispute hold on this account.";
     case "extend-trial":

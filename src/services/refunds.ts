@@ -21,6 +21,7 @@ export function firstPayment(a: Account, now: Date): Date | null {
 export function refundWords(ctx: Pick<AppContext, "config">, a: Account, now: Date): string {
   const paid = firstPayment(a, now)!;
   const day = (d: Date) => longDate(localParts(d, OPERATOR_TZ));
+  if (a.disputed_at) return `About ${day(paid)}. There is a card dispute: answer that in Stripe and don't refund as well, or they get the money twice`;
   if (!ctx.config.REFUND_POLICY_TEXT.includes(`${REFUND_DAYS} days`)) return `About ${day(paid)}`;
   const until = new Date(paid.getTime() + REFUND_DAYS * DAY);
   return `About ${day(paid)}. ${until > now ? `Refundable in full if they ask by ${day(until)}: do it in Stripe` : `The ${REFUND_DAYS} days for a refund are over`}. Stripe has the exact date.`;

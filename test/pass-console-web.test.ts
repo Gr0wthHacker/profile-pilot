@@ -188,7 +188,7 @@ describe("what the pages say", () => {
     const list = (body: string) => /<h2>Needs you<\/h2><div class="card">([\s\S]*?)<\/div>/.exec(body)![1]!.split("<li>").slice(1);
     const short = list((await b.go("GET", "/ops")).body);
     expect(short.length).toBeGreaterThan(8);
-    for (const line of short) expect(line).toContain("<a href=");
+    for (const line of short) expect(line).toMatch(/<a [^>]*href="\/ops/);
     expect(short.some((l) => l.includes("more like that") && l.includes("/ops?all=1"))).toBe(true);
     expect(list((await b.go("GET", "/ops?all=1")).body).filter((l) => l.includes("payment failed"))).toHaveLength(12);
     expect((await b.go("GET", "/ops/customers?google=off")).body).toContain("Google disconnected");

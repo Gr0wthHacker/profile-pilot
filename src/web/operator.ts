@@ -69,6 +69,12 @@ import { esc, type Html, html } from "./views.js";
  */
 
 export const OPS_SESSION_MS = 12 * 3600_000;
+/** "Rivera Plumbing: card payment failed": the name in bold, so a list of twenty can be read down its left side. */
+function nameFirst(text: string): Html {
+  const m = /^([^:"]{2,80}): ([\s\S]+)$/.exec(text);
+  return m ? html`<strong>${m[1]}</strong>: ${m[2]}` : html`${text}`;
+}
+
 /** On the overview; the rest is one tap away, so a busy week of sign-ups doesn't push the numbers off a phone's screen. */
 const STUCK_SHOWN = 8;
 /** The scheduler ticks every 5 minutes. Quiet for this long means it is stuck behind other work. */
@@ -143,10 +149,13 @@ h1{font-size:1.5rem;margin:.7em 0 .3em}h2{font-size:1.1rem;margin:1.5em 0 .4em}p
 .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}.tiles .card{margin:0}.big{font-size:1.45rem;font-weight:650;line-height:1.2}
 .muted{color:var(--muted);font-size:.92rem}.error,.warn{color:var(--warn);font-weight:600}
 ul{list-style:none;padding:0;margin:0}li{border-top:1px solid var(--line);padding:9px 0}li:first-child{border-top:0}li.row{display:flex;justify-content:space-between;gap:12px}
+/* On a phone a long value must wrap by itself, not squeeze the name beside it down to a letter a line. */
+li.row>:first-child{overflow-wrap:break-word}li.row>:last-child{text-align:right}
 .body{white-space:pre-wrap;margin:2px 0}
 label{display:block;font-weight:600;margin:12px 0 4px}input,select,textarea{width:100%;font-family:inherit;padding:11px;border:1px solid var(--field);border-radius:8px;background:var(--bg);color:var(--text);font-size:16px}
 button,.btn{display:inline-block;background:var(--accent);color:var(--accent-text);border:0;border-radius:8px;padding:10px 16px;font-size:16px;font-weight:600;text-decoration:none;cursor:pointer;margin-top:12px}
 .quiet{background:transparent;color:var(--text);border:1px solid var(--line)}nav button{margin:0;padding:5px 10px;font-size:.9rem}a{color:var(--accent)}a.btn{color:var(--accent-text)}a.quiet{color:var(--text)}
+a.line{display:block;color:var(--text);text-decoration:none}a.line::after{content:"\\00a0\\203A";color:var(--accent);font-weight:700}a.line:hover{text-decoration:underline}a.danger{color:var(--warn)}
 summary{cursor:pointer;padding:4px 0}
 .actions{display:flex;flex-wrap:wrap;gap:0 10px}.banner{border-left:4px solid var(--warn)}:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 `;
@@ -295,11 +304,12 @@ export function registerOperator(app: FastifyInstance, ctx: AppContext): void {
           "Overview",
           html`<h1>Overview</h1><p class="muted">${when(o.at)} Eastern</p>
 ${down ? html`<div class="card banner"><p class="error">The worker looks down.</p><p>${health.workerSeenSecondsAgo === null ? "It has never checked in." : `It last checked in ${howLong(health.workerSeenSecondsAgo)} ago.`} Until it runs again, nothing is texted or posted. Check the worker service at the host.</p></div>` : ""}
-${!down && (late || health.problems.length) ? html`<div class="card banner"><p class="error">The worker is running but behind.</p><p>${health.problems.includes("missed-call alerts late") ? "Missed-call texts are going out late. " : ""}${o.lastTick ? `The scheduler last finished ${when(o.lastTick)}.` : "The scheduler has never finished a run."} See the jobs waiting below.</p></div>` : ""}
+${!down && (late || health.problems.length) ? html`<div class="card banner"><p class="error">The worker is running but behind.</p><p>${health.problems.includes("missed-call alerts late") ? "Missed-call texts are going out late. " : ""}${o.lastTick ? `The round it does every five minutes last finished ${when(o.lastTick)}.` : "The round it does every five minutes has never finished."} See the jobs waiting below.</p></div>` : ""}
 <h2>Needs you</h2><div class="card">${
-            todo.length ? html`<ul>${todo.map((t) => html`<li>${t.accountId ? html`<a href="/ops/customers/${t.accountId}">${scrub(t.text)}</a>` : t.kind === "job" || t.link ? html`<a href="${t.link ?? "/ops/jobs"}">${scrub(t.text)}</a>` : scrub(t.text)}</li>`)}</ul>` : html`<p>Nothing. All clear.</p>`
+            todo.length ? html`<ul>${todo.map((t) => html`<li><a class="line" href="${t.accountId ? `/ops/customers/${t.accountId}` : (t.link ?? "/ops/jobs")}">${nameFirst(scrub(t.text))}</a></li>`)}</ul>` : html`<p>Nothing. All clear.</p>`
           }</div>
 ${stuck.length ? html`<h2>Stuck in setup for over a day</h2><p class="muted">Open a name for words you could send them yourself. The app sends nothing.</p><div class="card"><ul>${stuckShown.map((x) => html`<li><details><summary><strong>${x.name}</strong> <span class="muted">${STATES[x.state]}, since ${when(x.since)}</span></summary>${wordsToSend(x.message, x.account, "Setting up Profile Pilot", `Message for ${x.name}`)}<p><a href="/ops/customers/${x.account.id}">Open their page</a></p></details></li>`)}</ul>${stuck.length > stuckShown.length ? html`<p><a href="/ops?all=1">Show ${stuck.length - stuckShown.length} more</a></p>` : ""}</div>` : ""}
+${!o.states.some((x) => x.n) && !invites ? html`<h2>Nobody here yet</h2><div class="card"><p>1. <a href="/ops/setup">Run the setup check</a> and fix what it finds.</p><p>2. Go through one sign-up yourself, card included.</p><p>3. <a href="/ops/invites">Invite your first owner</a>.</p></div>` : ""}
 ${invites ? html`<h2>Invites</h2><div class="card"><p><a href="/ops/invites">${invites}</a></p></div>` : ""}
 <h2>Money</h2><div class="tiles">
 <div class="card"><div class="big">${usd(o.mrr)}</div><div class="muted">a month, from ${s(count("active"), "paying customer")}</div></div>
@@ -323,11 +333,11 @@ ${left.length ? html`<h2>Why people left, in 90 days</h2><div class="card"><ul>$
 <li class="row"><span>Jobs waiting</span><span>${o.queue.due} due${o.queue.due ? `, the oldest for ${howLong(o.queue.oldestDueSeconds)}` : ""}, ${o.queue.later} for later</span></li>
 <li class="row"><a href="/ops/jobs">Failed jobs in 7 days</a><span>${failed}</span></li>
 <li class="row"><span>Worker last checked in</span><span>${health.workerSeenSecondsAgo === null ? "never" : `${howLong(health.workerSeenSecondsAgo)} ago`}</span></li>
-<li class="row"><span>Scheduler last ran</span><span>${when(o.lastTick)}</span></li>
+<li class="row"><span>Five minute round last ran</span><span>${when(o.lastTick)}</span></li>
 <li class="row"><span>Last copy of the database</span><span>${copyLine(copy)}${copy.stale ? html` <span class="warn">(too old)</span>` : ""}</span></li>
 <li class="row"><span>Review drafts waiting</span><span>${o.drafts.waitingOnOwner} on owners, ${o.drafts.inLine} in line</span></li>
-<li class="row"><span>Review heard of to draft texted</span><span>${minutes(o.minutesToText)}</span></li>
-<li class="row"><span>Review heard of to reply posted</span><span>${minutes(o.minutesToPost)}</span></li></ul>
+<li class="row"><span>From a new review to its draft texted</span><span>${minutes(o.minutesToText)}</span></li>
+<li class="row"><span>From a new review to the reply posted</span><span>${minutes(o.minutesToPost)}</span></li></ul>
 <p class="muted">Times are for the last 30 days and include nights, when drafts wait until 8 AM the owner's time.</p>
 <p class="muted">To stop every text and post at once, suspend the worker at the host. What owners text meanwhile is kept, and everything waiting goes out when you resume it. For one customer, use Put on hold on their page.</p></div>
 ${o.spend30d.highest.length ? html`<h2>Costing the most in 30 days</h2><div class="card"><ul>${o.spend30d.highest.map((h) => html`<li class="row"><a href="/ops/customers/${h.id}">${h.name}</a><span>${usd(h.dollars)}</span></li>`)}</ul></div>` : ""}`,
@@ -638,7 +648,7 @@ async function customerPage(ctx: AppContext, a: Account, beforeRaw: string): Pro
   const said = (await Promise.all((["checkin", "leaving"] as const).map(async (kind) => (await recentFeedback(ctx, kind, new Date(0), a.id)).map((x) => ({ ...x, kind }))))).flat();
   return html`<h1>${businessName(a)}</h1><p class="muted">${STATES[state]}</p>
 <div class="card${problems.length ? " banner" : ""}"><p><strong>${headline(a, state, now)}</strong></p>${problems.map((p) => html`<p>${p}</p>`)}</div>
-${usable.length ? html`<h2>Actions</h2><div class="actions">${usable.map((x) => html`<a class="btn quiet" href="/ops/customers/${a.id}/${x}">${ACTION_NAMES[x]}</a>`)}</div>` : ""}
+${usable.length ? html`<h2>Actions</h2><div class="actions">${usable.map((x) => html`<a class="btn quiet${x === "close" ? " danger" : ""}" href="/ops/customers/${a.id}/${x}">${ACTION_NAMES[x]}</a>`)}</div>` : ""}
 ${!deleted && unavailable(ctx, a, "resend-setup") && a.status === "pending" ? html`<p class="muted">Setup text: ${unavailable(ctx, a, "resend-setup")}</p>` : ""}
 ${words ? html`<h2>Words you could send them</h2><div class="card">${wordsToSend(words, a.sms_opted_out_at ? { email: a.email } : a, "Setting up Profile Pilot", "Message to send")}</div>` : ""}
 ${said.length ? html`<h2>What they told us</h2><div class="card"><ul>${said.map((x) => html`<li><span class="muted">${when(x.at)}</span> <strong>${x.kind === "checkin" ? "How it's going" : `Why they left: ${reasonLabel(x.reason)}`}</strong>${x.answer ? html`<div class="body">${scrub(x.answer)}</div>` : ""}</li>`)}</ul></div>` : ""}
