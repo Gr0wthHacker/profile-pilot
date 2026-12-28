@@ -19,8 +19,8 @@ const COUNT = Number(process.env.CONVERSATIONS ?? 12);
 const FIRST = Number(process.env.FIRST ?? 1);
 const WEEKDAYS: GoogleHoursPeriod[] = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"].map((d) => ({ openDay: d, openTime: { hours: 8 }, closeDay: d, closeTime: { hours: 17 } }));
 const NAMES = "Ann Adams,Bob Brown,Cid Clark,Dee Davis,Eve Evans,Fay Ford,Gus Green,Hal Hill,Ida Irwin,Jim Jones,Kay King,Lou Lane,Moe Moss,Ned Nash,Ola Olson,Pam Price,Quin Quill,Ray Reed,Sue Stone,Tim Todd".split(",");
-const YES = ["YES", "yes", "👍", "ok", "Yep", "sure"];
-const OTHER = ["NO", "SKIP", "closed Dec 24", "closed Friday", "open Dec 24 8-12", "closed Dec 25", "make it shorter", "Thanks from all of us", "Thanks from the crew", "yes but take out my name", "LINK", "CATCHUP", "SKIP ALL", "HOLIDAYS OFF", "AUTO OFF", "photo", "photo", "Liked “New 5-star review”", "closed", "we're open", "hours", "Works well for us", "ANSWER", "REVIEW"];
+const YES = ["YES", "yes", "👍", "ok", "Yep", "sure", "Yea", "yeah that looks good go ahead and post it", "cool", "that works"];
+const OTHER = ["NO", "SKIP", "closed Dec 24", "closed Friday", "open Dec 24 8-12", "closed Dec 25", "make it shorter", "Thanks from all of us", "Thanks from the crew", "yes but take out my name", "LINK", "CATCHUP", "SKIP ALL", "HOLIDAYS OFF", "AUTO OFF", "photo", "photo", "Liked “New 5-star review”", "closed", "we're open", "hours", "Works well for us", "ANSWER", "REVIEW", "who is this", "thanks", "not now", "wait", "undo", "wrong photo", "this is fake", "what did they say", "??", "no way", "never mind", "yes and mention the crew", "yes?", "on my way", "she never paid me", "cancel it", "how do I cancel", "hello?", "yes no", "skip it please", "closed Christmas and maybe Saturday"];
 
 function random(seed: number) {
   let n = seed * 7919;

@@ -40,6 +40,7 @@ export type ReviewDraft = {
   yes_confirm_asked_at: Date | null;
   posted_at: Date | null;
   catch_up: boolean;
+  onboarding_sample: boolean;
   bumped_at: Date | null;
   pending_edit_at: Date | null;
 };
@@ -588,9 +589,10 @@ export async function handleOwnerDecision(ctx: AppContext, account: Account, tex
       await sendToOwner(ctx, account, { kind: "info", body: odd ? `Just checking: put "${draft.pending_edit}" on Google, for everyone to read, as your reply to ${who}'s review? Reply YES to post it, or NO.` : `Just checking: post ${draft.pending_edit ? "your" : "the draft"} reply to ${who}'s review? Reply YES to post it.`, containsApiContent: true });
       return true;
     }
-    // A YES that lands seconds after this draft went out was probably meant for the one before it.
+    // A YES that lands seconds after this draft went out was probably meant for the one before it. So was one that
+    // follows the sample at setup: the YES that turned the texts on, sent twice, or an "ok great" to the welcome.
     const justSent = draft.prompted_at && now.getTime() - draft.prompted_at.getTime() < LATE_YES_WINDOW_MS;
-    if (justSent && !draft.pending_edit && !draft.yes_confirm_asked_at && ((await decidedRecently(ctx, account.id, now)) || justOptedIn(account, now))) {
+    if (justSent && !draft.pending_edit && !draft.yes_confirm_asked_at && ((await decidedRecently(ctx, account.id, now)) || draft.onboarding_sample)) {
       await ctx.db.query(`UPDATE review_drafts SET yes_confirm_asked_at = $2 WHERE id = $1`, [draft.id, now]);
       await sendToOwner(ctx, account, { kind: "info", body: `Just checking: post the new draft reply to ${who}'s review? Reply YES again to post it.`, containsApiContent: true });
       return true;
@@ -824,9 +826,6 @@ export async function showWaitingReview(ctx: AppContext, account: Account): Prom
     return true;
   });
 }
-
-/** The YES that turned the texts on, sent twice, or an "ok great" to the welcome: the sample draft came right behind it. */
-const justOptedIn = (a: Account, now: Date): boolean => a.sms_opt_in_at !== null && now.getTime() - a.sms_opt_in_at.getTime() < 10 * 60_000;
 
 // Includes an expiry: a YES meant for a draft that just timed out must not approve the next one unread.
 // The same goes for a draft that was put back in line so a bad review could go first.

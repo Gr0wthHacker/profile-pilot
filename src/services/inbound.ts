@@ -148,7 +148,7 @@ async function takePhoto(ctx: AppContext, account: Account, media: InboundSms["m
   const command = parseHours(text, localToday(ctx, account))?.ok === true || isLinkText(text);
   // Whether the answer was for the draft or about the photo can't be told, and a caption that says "YES" is no use to anyone.
   const unclear = answer && (await somethingWaits(ctx, account));
-  await receivePhoto(ctx, account, { media, text: answer || command ? "" : text, inboundMessageId: messageId });
+  await receivePhoto(ctx, account, { media, text: answer || command ? "" : text, inboundMessageId: messageId, wordsCame: text !== "" });
   if (video) await sendToOwner(ctx, account, { kind: "info", body: "I can only post photos, so the video with it isn't going up." });
   if (unclear) await sendToOwner(ctx, account, { kind: "info", body: `Got your photo and I'll post it. If "${text}" was your answer to my last question, text it again on its own.` });
   if (command) await routeInbound(ctx, account, { providerId: "", from: "", to: "", text, media: [] }, text, messageId);

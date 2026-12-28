@@ -101,7 +101,7 @@ describe("an answer to a text that wasn't a question", () => {
     for (const [word, replies] of [["👍", 0], ["YES", 1]] as const) {
       const { t, a } = await setup();
       await draft(t, a.id);
-      await sendToOwner(t.ctx, await requireAccount(t.ctx, a.id), { kind: "missed_call", body: "Missed call from (737) 555-0110. They hung up without leaving a message." });
+      await sendToOwner(t.ctx, await requireAccount(t.ctx, a.id), { kind: "photo_posted", body: 'Posted your photo to Google with this caption: "New heater in."' });
       await drain(t.ctx);
       t.clock.advance(MINUTE);
       await ownerTexts(t, word);

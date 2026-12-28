@@ -335,13 +335,17 @@ export async function newestText(ctx: AppContext, accountId: string): Promise<{ 
   return r.rows[0] ?? null;
 }
 
-/** Whether one of the last few texts they got was the one that says their Google profile changed. "That was my wife" is about nothing else. */
+/**
+ * Whether one of the last few texts they got was the one that says their Google profile changed, and they haven't answered
+ * it yet. "That was my wife" is about nothing else, even with a "Just checking" in between.
+ */
 export async function toldOfProfileChange(ctx: AppContext, accountId: string): Promise<boolean> {
-  const r = await ctx.db.query<{ kind: string }>(
-    `SELECT kind FROM messages WHERE account_id = $1 AND direction = 'out' AND to_mobile IS NULL AND status = 'sent' AND sent_at > $2 ORDER BY sent_at DESC, created_at DESC LIMIT 4`,
+  const r = await ctx.db.query<{ kind: string; body: string }>(
+    `SELECT kind, body FROM messages WHERE account_id = $1 AND direction = 'out' AND to_mobile IS NULL AND status = 'sent' AND sent_at > $2 ORDER BY sent_at DESC, created_at DESC LIMIT 4`,
     [accountId, new Date(ctx.clock.now().getTime() - 24 * 3600_000)],
   );
-  return r.rows.some((m) => m.kind === "profile_changed");
+  const newer = r.rows.findIndex((m) => m.kind === "profile_changed");
+  return newer >= 0 && !r.rows.slice(0, newer).some((m) => m.body.startsWith("Good, then there's") || m.body.startsWith("Then open your profile"));
 }
 
 /** When a text must wait for the morning, the time it may go. Null: send it now. */

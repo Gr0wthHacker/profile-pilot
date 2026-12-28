@@ -105,7 +105,7 @@ const LEAVE_ME = /^(?:(?:please|pls|ok|just|hey|hi) )*(?:no more (?:texts?|messa
 /** From a phone that has never said yes to us, this means we have somebody else's number. */
 export function isWrongNumber(text: string): boolean {
   if (/^(?:(?:sorry|hi|hey|but|um) )*i (?:didn ?t|did not|never|haven ?t) (?:sign|signed) up(?: for (?:this|that|anything|it))?$/.test(plain(text))) return true;
-  return /^(?:(?:sorry|hi|hey|you have|you ve got|you got|i think you have|this is|its|it s) )*(?:the )?wrong (?:number|person)\b/.test(plain(text)) || /^(?:this is |that s |i m |i am )?not (?:my (?:account|business|company)|\w+)$/.test(plain(text)) && /\bnot (?:my|him|her|me|mine)\b/.test(plain(text));
+  return /^(?:(?:sorry|hi|hey|you have|you ve got|you got|i think you have|this is|its|it s) )*(?:the )?wrong (?:number|person)(?: sorry| man| dude| thanks| buddy)*$/.test(plain(text)) || /^(?:this is |that s |i m |i am )?not (?:my (?:account|business|company)|\w+)$/.test(plain(text)) && /\bnot (?:my|him|her|me|mine)\b/.test(plain(text));
 }
 
 /**
@@ -174,7 +174,7 @@ export function isSkipAll(text: string): boolean {
 const CHANGE =
   /^(?:please |pls |can you |could you |can we |just )*(?:make (?:it|that|this) |make (?:shorter|longer)|fix (?:the|my|that|it|her|his|their) |use (?:my|her|his|their|our) |sign (?:it|off) |(?:tell|ask) (?:him|her|them|the customer) |shorten|rewrite|reword|redo|rephrase|try again|another one|change |remove |take out |take off |leave out |delete |add (?:that|a|the|in|my|our|something) |mention |don't (?:say|mention|thank) |say (?:that|we|it|something) |(?:a )?(?:bit |little |lot )?(?:shorter|longer|friendlier|simpler)|(?:more|less) \w+$|too (?:long|short|formal|stiff|wordy|cheesy|much))/i;
 /** "Say thanks to Mike", "also mention the crew". Not "Say hi to the dog!", which ends a reply. */
-const SAY = /^(?:please |pls |can you |could you |just |also |and |then )*(?:(?:also|and) (?:mention|say|add|thank) |say (?:thanks|thank you|sorry) |put (?:in|that|something) )/i;
+const SAY = /^(?:please |pls |can you |could you |just |also |and |then )*(?:(?:also|and) (?:mention|say|add|thank) |say (?:thanks|thank you|sorry) )/i;
 
 /**
  * A change they want made to the draft, rather than words to post: "yes but take out my name",

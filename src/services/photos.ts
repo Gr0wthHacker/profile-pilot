@@ -71,7 +71,7 @@ async function findOurPost(ctx: AppContext, account: Account, token: string, cap
 export async function receivePhoto(
   ctx: AppContext,
   account: Account,
-  input: { media: Array<{ url: string; contentType?: string }>; text: string; inboundMessageId: string | null },
+  input: { media: Array<{ url: string; contentType?: string }>; text: string; inboundMessageId: string | null; /** Words came with it, though none that belong in a caption. */ wordsCame?: boolean },
 ): Promise<void> {
   const images = input.media.filter((m) => !m.contentType || m.contentType.startsWith("image/"));
   const first = images[0];
@@ -91,7 +91,7 @@ export async function receivePhoto(
       );
       const id = r.rows[0]!.id;
       // No words with it: give a caption sent as its own text a minute to arrive (phones often split them).
-      const runAt = i > 0 ? new Date(now + i * GALLERY_GAP_MS) : words ? undefined : new Date(now + CAPTION_WAIT_MS);
+      const runAt = i > 0 ? new Date(now + i * GALLERY_GAP_MS) : words || input.wordsCame ? undefined : new Date(now + CAPTION_WAIT_MS);
       await enqueue(tc, "photo.process", { photoId: id }, { maxAttempts: 4, runAt, dedupeKey: photoJobKey(id) });
     }
     if (taken.length > 1) {

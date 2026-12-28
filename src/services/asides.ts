@@ -75,6 +75,7 @@ export async function answerAside(ctx: AppContext, account: Account, aside: Asid
       return how ? say(`${how}${still}`) : w ? say(`Nothing has been posted. ${w.line}`) : false;
     }
     case "confused":
+      if (w?.kind === "hours") return false; // hours.ts spells the change out again
       return w ? say(`${w.line} Text HELP for everything I can do.`) : say(help, "help");
   }
 }
