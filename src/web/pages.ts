@@ -245,7 +245,7 @@ ${error ? html`<p class="error" role="alert" id="login_error">${error}</p>` : ""
     };
     return page(
       title,
-      html`<h1>${title}</h1><div class="card"><p>${today}${finish ? ` ${finish}` : ""}</p>
+      html`<h1>${title}</h1><div class="card"><p>${today}${ctx.config.BILLING_AUTOMATIC_TAX ? " Sales tax is added where it applies." : ""}${finish ? ` ${finish}` : ""}</p>
 ${cancelled ? html`<p class="error" role="alert">Checkout was cancelled and nothing was charged. You can try again.</p>` : ""}
 ${plans.map((p) => {
   const name = p === "calls" ? "Pilot + Calls" : "Pilot";
