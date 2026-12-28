@@ -3,7 +3,7 @@ import type { AppContext } from "../context.js";
 import { HOUR } from "../lib/time.js";
 import type { Account } from "../services/accounts.js";
 import { alertOnce } from "../services/alerting.js";
-import { priceLabel } from "../services/billing.js";
+import { ownPrice } from "../services/billing.js";
 import { hitRateLimit } from "../services/ratelimit.js";
 import { payInstead, payTodayWords, repeatTrial, type RepeatTrial, TOOK_OVER_WORDS, tookOver, trialEnd } from "../services/repeat-trial.js";
 import { cancelsUnfinished } from "../services/unfinished.js";
@@ -18,7 +18,7 @@ type Tools = {
 
 /** /onboarding/trial: this business has had its free trial. What they can do about it, with the price in plain sight (services/repeat-trial.ts). */
 export function registerRepeatTrial(app: FastifyInstance, ctx: AppContext, { send, notYet }: Tools): void {
-  const price = (a: Account) => `${priceLabel(a.billing_interval, a.plan).split(" ")[0]}${ctx.config.BILLING_AUTOMATIC_TAX ? " plus any sales tax" : ""}`;
+  const price = (a: Account) => `${ownPrice(a).split(" ")[0]}${ctx.config.BILLING_AUTOMATIC_TAX ? " plus any sales tax" : ""}`;
 
   function trialPage(a: Account, r: RepeatTrial, error?: string): string {
     const csrf = html`<input type="hidden" name="csrf" value="${csrfToken(ctx, a.id, a.session_version)}">`;

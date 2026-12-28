@@ -2,7 +2,7 @@ import { type AppContext, inTx } from "../context.js";
 import { localParts, longDate } from "../lib/time.js";
 import { type Account, getAccount, recordConsent } from "./accounts.js";
 import { alertOnce } from "./alerting.js";
-import { priceLabel } from "./billing.js";
+import { ownPrice } from "./billing.js";
 import { recordTakeover, takeoverUsedBefore, trialUsedBefore } from "./trials.js";
 
 /**
@@ -29,7 +29,7 @@ export async function repeatTrial(ctx: AppContext, a: Account): Promise<RepeatTr
 
 /** The button that charges them, and the sentence above it. Kept word for word with their answer. */
 export function payTodayWords(ctx: AppContext, a: Account): string {
-  const [amount] = priceLabel(a.billing_interval, a.plan).split(" ");
+  const [amount] = ownPrice(a).split(" ");
   return `End my free trial and charge my card ${amount}${ctx.config.BILLING_AUTOMATIC_TAX ? " plus any sales tax" : ""} today, then every ${a.billing_interval === "year" ? "year" : "month"} until I cancel.`;
 }
 export const TOOK_OVER_WORDS = "I took over this business after that, and I haven't had a free trial.";

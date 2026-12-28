@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { enqueue } from "../src/queue/queue.js";
 import type { BillingEvent } from "../src/adapters/types.js";
+import { EmailAlerts } from "../src/adapters/alerts.js";
 import { DAY } from "../src/lib/time.js";
+import { payTodayWords } from "../src/services/repeat-trial.js";
 import { handleBillingEvent } from "../src/services/billing.js";
 import { requestCancellation, sweepOffboarding } from "../src/services/offboarding.js";
 import { page, html } from "../src/web/views.js";
@@ -83,6 +85,21 @@ describe("a second subscription we cancelled", () => {
     await handleBillingEvent(t.ctx, again);
     await handleBillingEvent(t.ctx, again);
     expect(t.mocks.alerts.sent.map((x) => x.title)).toEqual(["duplicate subscription cancelled"]);
+  });
+});
+
+describe("what an alert and the pay today button say", () => {
+  it("leaves out a detail there is nothing to say about", async () => {
+    const sent: string[] = [];
+    await new EmailAlerts({ send: async (m) => (sent.push(m.text), {}) }, ["founder@pilot-shop.net"]).send({ title: "x", detail: { subscriptionId: "sub_1", error: undefined, accountId: null } });
+    expect(sent[0]).toContain("subscriptionId: sub_1");
+    expect(sent[0]).not.toMatch(/undefined|null/);
+  });
+
+  it("names the price on their own subscription, not today's list price", async () => {
+    const t = await createTestEnv();
+    const a = await createActiveAccount(t);
+    expect(payTodayWords(t.ctx, { ...a, price_cents: 2900 })).toContain("charge my card $29 today");
   });
 });
 
