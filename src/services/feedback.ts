@@ -297,9 +297,9 @@ export function reasonCounts(said: Said[]): Array<{ label: string; n: number }> 
   return [...by].map(([label, n]) => ({ label, n })).sort((x, y) => y.n - x.n);
 }
 
-/** Daily. Their words go after a year; which reason they picked stays, for as long as the account record does. */
+/** Daily. What they told us goes after a year, the reason they picked included: the privacy page says so. */
 export async function purgeFeedback(ctx: AppContext): Promise<void> {
   const now = ctx.clock.now().getTime();
-  await ctx.db.query(`UPDATE owner_feedback SET answer = NULL WHERE answer IS NOT NULL AND answered_at < $1`, [new Date(now - 365 * DAY)]);
+  await ctx.db.query(`UPDATE owner_feedback SET answer = NULL, reason = NULL WHERE (answer IS NOT NULL OR reason IS NOT NULL) AND answered_at < $1`, [new Date(now - 365 * DAY)]);
   await ctx.db.query(`UPDATE owner_feedback SET held_text = NULL, held_draft_id = NULL WHERE held_text IS NOT NULL AND held_at < $1`, [new Date(now - DAY)]);
 }

@@ -276,7 +276,7 @@ ${faqItems([
 <div><dt>Hear when your profile changes</dt><dd>We check your name, phone number, website, category and hours once a day. If something is different, or Google takes the profile down, you get a text saying what. We don't change it back, so that's up to you.</dd></div>
 <div><dt>Reviews in Spanish</dt><dd>You get the review in English and a reply in Spanish, with what it says in English. YES posts the Spanish one. Other languages work the same way.</dd></div>
 <div><dt>Catch up on old reviews</dt><dd>If at least three from the past year have no reply, we ask once. Text <strong>CATCHUP</strong> for drafts, up to three a day. <strong>CATCHUP OFF</strong> stops them.</dd></div>
-<div><dt>Get help</dt><dd>Text <strong>HELP</strong> for the list of what you can text and how to reach us.</dd></div>
+<div><dt>Get help</dt><dd>Text <strong>HELP</strong> for the main things you can text and how to reach us.</dd></div>
 </dl></div></section>
 
 <section class="band white" id="first-two-weeks"><div class="wrap">
