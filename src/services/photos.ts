@@ -113,18 +113,31 @@ export function safeGoogleUrl(u: string | undefined): string | null {
   }
 }
 
+const JUST_SENT_MS = 10 * 60_000;
+/** An older one that still isn't up is waiting for Google to answer again, and can be stopped too. */
+const TAKE_BACK_MS = 3 * 3600_000;
+
 /**
- * "Wrong photo", "don't post that" just after sending one: stop it if nothing has gone to Google yet. processPhoto takes
- * the same row before its first call to Google, so either this wins or the owner is told the photo is up.
+ * "Wrong photo", "don't post that" just after sending one: stop it if it isn't on Google yet. processPhoto takes
+ * the same row before each call that adds the photo, so either this wins or the owner is told the photo is up. While
+ * Google is away the photo waits between tries: it can be stopped then, though an earlier try may have got through ("maybe_up").
+ * "some_up": it came with others, and one of those is on Google already. `named`: their words name the photo. If not, a reply
+ * they approved after sending it, and that waits as well, is what they mean.
  */
-export async function takeBackPhoto(ctx: AppContext, account: Account): Promise<boolean> {
-  const since = new Date(ctx.clock.now().getTime() - 10 * 60_000);
-  const r = await ctx.db.query(
-    `UPDATE photos p SET status = 'rejected', error = 'the owner took it back' WHERE account_id = $1 AND status = 'received' AND media_started_at IS NULL AND created_at > $2
-       AND inbound_message_id IS NOT DISTINCT FROM (SELECT inbound_message_id FROM photos WHERE account_id = $1 AND status = 'received' AND created_at > $2 ORDER BY created_at DESC LIMIT 1)`,
-    [account.id, since],
+export async function takeBackPhoto(ctx: AppContext, account: Account, named: boolean): Promise<"stopped" | "maybe_up" | "some_up" | null> {
+  const now = ctx.clock.now().getTime();
+  const stoppable = `status = 'received' AND media_name IS NULL AND created_at > $2
+       AND (media_started_at IS NULL OR EXISTS (SELECT 1 FROM jobs j WHERE j.dedupe_key = 'photo:' || photos.id AND j.status = 'queued'))
+       AND ($3::boolean OR created_at > $4 OR NOT EXISTS (SELECT 1 FROM review_drafts d WHERE d.account_id = $1 AND d.status IN ('approved', 'posting') AND d.decided_at > photos.created_at))`;
+  const r = await ctx.db.query<{ inbound_message_id: string | null; tried: boolean }>(
+    `UPDATE photos SET status = 'rejected', error = 'the owner took it back' WHERE account_id = $1 AND ${stoppable}
+       AND inbound_message_id IS NOT DISTINCT FROM (SELECT inbound_message_id FROM photos WHERE account_id = $1 AND ${stoppable} ORDER BY created_at DESC LIMIT 1)
+     RETURNING inbound_message_id, media_started_at IS NOT NULL AS tried`,
+    [account.id, new Date(now - TAKE_BACK_MS), named, new Date(now - JUST_SENT_MS)],
   );
-  return r.rowCount > 0;
+  if (!r.rowCount) return null;
+  const up = await ctx.db.query(`SELECT 1 FROM photos WHERE account_id = $1 AND inbound_message_id = $2 AND status IN ('received', 'posted') AND media_started_at IS NOT NULL LIMIT 1`, [account.id, r.rows[0]!.inbound_message_id]);
+  return up.rowCount ? "some_up" : r.rows.some((p) => p.tried) ? "maybe_up" : "stopped";
 }
 
 /** One processing job per photo: two at once would each post it to Google. A failed one is revived by the same key. */
@@ -247,7 +260,8 @@ export async function processPhoto(ctx: AppContext, photoId: string, job: Job): 
       const earlier = photo.post_started_at ? await findOurPost(ctx, account, token, caption, photo.post_started_at) : null;
       let post = earlier;
       if (!post) {
-        await ctx.db.query(`UPDATE photos SET post_started_at = $2 WHERE id = $1`, [photoId, ctx.clock.now()]);
+        const mine = await ctx.db.query(`UPDATE photos SET post_started_at = $2 WHERE id = $1 AND status = 'received'`, [photoId, ctx.clock.now()]);
+        if (!mine.rowCount) return;
         post = await ctx.adapters.google.createLocalPost(token, account.google_account_name!, account.google_location_id!, { summary: caption, photoUrl: url });
       }
       postUrl = safeGoogleUrl(post.searchUrl);

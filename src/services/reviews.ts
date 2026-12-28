@@ -792,6 +792,27 @@ export async function lateReply(ctx: AppContext, account: Account, text: string)
   return handleOwnerDecision(ctx, account, text);
 }
 
+/** Whether a reply they approved is still not up. */
+export async function replyOnItsWay(ctx: AppContext, account: Account): Promise<boolean> {
+  return (await ctx.db.query(`SELECT 1 FROM review_drafts WHERE account_id = $1 AND status IN ('approved', 'posting') LIMIT 1`, [account.id])).rowCount > 0;
+}
+
+/**
+ * "Don't post that" about a reply they approved that isn't up yet, because Google isn't answering. postReply takes the same row
+ * before it writes to Google, so either this wins or it is up. The review goes back in line, so they are asked about it again.
+ */
+export async function stopReply(ctx: AppContext, draftId: string): Promise<boolean> {
+  return inTx(ctx, async (tc) => {
+    const r = await tc.db.query<{ account_id: string }>(
+      `UPDATE review_drafts SET status = 'queued', decision = NULL, decided_at = NULL, final_text = NULL, pending_edit = NULL
+       WHERE id = $1 AND (status = 'approved' OR (status = 'posting' AND EXISTS (SELECT 1 FROM jobs WHERE type = 'review.post_reply' AND status = 'queued' AND payload->>'draftId' = $1::text))) RETURNING account_id`,
+      [draftId],
+    );
+    if (r.rowCount) await enqueue(tc, "review.prompt_next", { accountId: r.rows[0]!.account_id });
+    return r.rowCount > 0;
+  });
+}
+
 /** The review their next YES or SKIP is about, in words for "still waiting". */
 export async function reviewWaiting(ctx: AppContext, accountId: string): Promise<{ who: string; what: string; until: Date | null } | null> {
   const r = await ctx.db.query<ReviewDraft>(`SELECT * FROM review_drafts WHERE account_id = $1 AND status = 'awaiting' LIMIT 1`, [accountId]);

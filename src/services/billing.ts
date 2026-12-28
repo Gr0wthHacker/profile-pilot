@@ -147,36 +147,54 @@ export async function reconcileWithStripe(ctx: AppContext): Promise<{ looked: nu
   const all: BillingEvent[] = [];
   for await (const ev of ctx.adapters.billing.allSubscriptions()) all.push(ev);
   let missed = 0;
+  let failure: unknown;
   // Ended ones first: they make room for the one the owner pays for now, which would otherwise look like a duplicate.
   for (const ended of [true, false]) {
     for (const ev of all) {
       if ((ev.type === "subscription_deleted") !== ended || (ev.type !== "subscription_updated" && ev.type !== "subscription_deleted")) continue;
-      const a = await findAccount(ctx, ev);
-      const live = ev.type === "subscription_updated" && LIVE.has(ev.status);
-      if (!a || (a.status === "deleted" && a.stripe_subscription_id === ev.subscriptionId)) {
-        if (live) {
-          await alertOnce(ctx, `stranger:${ev.subscriptionId}`, 7 * DAY, {
-            title: "Stripe is charging someone who has no account here",
-            detail: { customerId: ev.customerId, subscriptionId: ev.subscriptionId, accountId: a?.id ?? ev.accountId },
-          });
-        }
-        continue;
+      try {
+        if (await catchUpWithStripe(ctx, ev, all, created)) missed++;
+      } catch (e) {
+        // One account that can't be put right (it is closing this very moment, say) mustn't keep the ones after it from being looked at.
+        failure ??= e;
+        ctx.log.error("could not catch up with Stripe for one subscription", { subscriptionId: ev.subscriptionId, error: (e as Error).message });
       }
-      if (ev.type === "subscription_deleted") {
-        if (a.stripe_subscription_id !== ev.subscriptionId || !LIVE.has(a.billing_status)) continue;
-        // They have paid again since: only the old one's state is stale, and nobody is leaving.
-        if (all.some((o) => o.type === "subscription_updated" && LIVE.has(o.status) && o.accountId === a.id && o.subscriptionId !== ev.subscriptionId)) {
-          await ctx.db.query(`UPDATE accounts SET billing_status = 'canceled' WHERE id = $1 AND stripe_subscription_id = $2`, [a.id, ev.subscriptionId]);
-          missed++;
-          continue;
-        }
-      } else if (a.stripe_subscription_id === ev.subscriptionId ? sameAsStripe(ctx, a, ev) : !live) continue;
-      missed++;
-      await applyBillingEvent(ctx, { ...ev, created });
     }
   }
   if (missed) ctx.log.warn("Stripe knew more than we did", { looked: all.length, missed });
+  if (failure) throw failure; // the job runs again, and finds only what is left
   return { looked: all.length, missed };
+}
+
+type SubscriptionEvent = Extract<BillingEvent, { type: "subscription_updated" | "subscription_deleted" }>;
+
+/** Returns true when our row was behind and has been put right. */
+async function catchUpWithStripe(ctx: AppContext, ev: SubscriptionEvent, all: BillingEvent[], created: Date): Promise<boolean> {
+  const a = await findAccount(ctx, ev);
+  const live = ev.type === "subscription_updated" && LIVE.has(ev.status);
+  // The Stripe account may sell other things as well. Only a subscription that names an account or has one of our prices is ours.
+  if (ev.type === "subscription_updated" && !ev.accountId && !ev.plan && a?.stripe_subscription_id !== ev.subscriptionId) return false;
+  if (!a || (a.status === "deleted" && a.stripe_subscription_id === ev.subscriptionId)) {
+    // The list was read a while ago: an account that closed since then has had its subscription ended with it.
+    const still = live ? await ctx.adapters.billing.subscriptionNow(ev.subscriptionId) : null;
+    if (live && (!still || LIVE.has(still.status))) {
+      await alertOnce(ctx, `stranger:${ev.subscriptionId}`, 7 * DAY, {
+        title: "Stripe is charging someone who has no account here",
+        detail: { customerId: ev.customerId, subscriptionId: ev.subscriptionId, accountId: a?.id ?? ev.accountId },
+      });
+    }
+    return false;
+  }
+  if (ev.type === "subscription_deleted") {
+    if (a.stripe_subscription_id !== ev.subscriptionId || !LIVE.has(a.billing_status)) return false;
+    // They have paid again since: only the old one's state is stale, and nobody is leaving.
+    if (all.some((o) => o.type === "subscription_updated" && LIVE.has(o.status) && o.accountId === a.id && o.subscriptionId !== ev.subscriptionId)) {
+      await ctx.db.query(`UPDATE accounts SET billing_status = 'canceled' WHERE id = $1 AND stripe_subscription_id = $2`, [a.id, ev.subscriptionId]);
+      return true;
+    }
+  } else if (a.stripe_subscription_id === ev.subscriptionId ? sameAsStripe(ctx, a, ev) : !live) return false;
+  await applyBillingEvent(ctx, { ...ev, created });
+  return true;
 }
 
 /** Whether our row says what Stripe says, in everything the owner is told or charged by. */

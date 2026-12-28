@@ -47,6 +47,8 @@ export function asideOf(text: string): Aside | null {
   if (raw.length > 90) return null;
   const cancel = cancelTalk(raw);
   if (cancel) return cancel;
+  // What people say to a customer: "Please come again!", "Again, thank you".
+  if (!raw.includes("?") && /^(?:(?:please|thanks|thank you)\W+)?come again\W*$|^again\W+(?:thank|thx)/i.test(raw)) return null;
   const t = flat(raw);
   // "Wait" and "thanks" survive the trimming of openers and closers above only when there's something left to read.
   for (const s of [t, raw.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, "").replace(/\s+/g, " ").trim()]) {
@@ -55,11 +57,11 @@ export function asideOf(text: string): Aside | null {
   return null;
 }
 
-/** "How do I cancel?" gets the how. "Cancel it" may mean the review, the hours or us, so we ask. */
+/** "How do I cancel?" gets the how. "Cancel it", or "no, cancel" to a question of ours, may mean the review, the hours or us, so we ask. */
 function cancelTalk(raw: string): "cancel_how" | "cancel_which" | null {
   const t = flat(raw);
   if (/^(?:how (?:do|can|would|should) (?:i|we|you)|can (?:i|we)|where (?:do|can) (?:i|we)|what (?:happens )?if i|when can i|is it easy to|what do i do to) (?:please )?(?:go about )?(?:cancel(?:l?ing)?|quit|stop this|end this|get out of this)\b(?: \w+){0,5}$/.test(t)) return "cancel_how";
-  return /^(?:(?:i (?:want|need) to|can you|just|lets|no|nope|yes) )?cancel (?:it|that|this|them|everything|all|that one|this one|all of (?:it|them|this))$/.test(t) ? "cancel_which" : null;
+  return /^(?:(?:i (?:want|need) to|can you|just|lets|no|nope|yes) )?cancel(?: (?:it|that|this|them|everything|all|that one|this one|all of (?:it|them|this)))?(?: for (?:today|now))?$/.test(t) ? "cancel_which" : null;
 }
 
 /**
@@ -69,9 +71,9 @@ function cancelTalk(raw: string): "cancel_how" | "cancel_which" | null {
 export function isAutoReply(text: string): boolean {
   const t = text.trim().replace(/[\u2018\u2019]/g, "'").toLowerCase();
   return (
-    /\bdo not disturb\b|\b(?:driving|sleep|work|personal) focus\b|\bnotifications? (?:is|are) (?:silenced|off|turned off)\b|^\(?i'm not receiving notifications\b|\breply "?urgent"?\b/.test(t) ||
+    /\bdo not disturb\b|\b(?:driving|sleep|work|personal) focus (?:mode\b|(?:is )?(?:turned |switched )?on(?:$|[.,;!)]))|\bnotifications? (?:is|are) (?:silenced|off|turned off)\b|^\(?i'm not receiving notifications\b|\breply "?urgent"?\b/.test(t) ||
     /^(?:\W*auto(?:matic|mated)?[- ]?(?:reply|response|message|text)\b|this is an auto(?:matic|mated)\b)/.test(t) ||
-    /\b(?:sent|replied) (?:automatically|from my car)\b|\bout of (?:the )?office\b.*\b(?:return|back|until|respond)\b/.test(t) ||
+    /\b(?:sent|replied) (?:automatically|from my car)\b|\b(?:i'm|i am|we're|we are) (?:currently |now )?out of (?:the )?office\b.*\b(?:return|back|until|respond)\b/.test(t) ||
     /^(?:sorry,? )?i(?:'m| am) (?:currently )?driving(?: right now)?[.,!;]? +(?:and |so )?i(?:'ll| will| can't| cannot)\b/.test(t) ||
     /\bi(?:'ll| will) (?:see|get|read) your (?:message|text) when\b/.test(t)
   );
@@ -93,6 +95,13 @@ export function takesPhotoBack(text: string): boolean {
 
 /** Plainly about the photo and not about a review: with both open, these still go to the photo. */
 export const namesPhoto = (text: string): boolean => /\b(?:photo|picture|pic|image)s?\b/i.test(text);
+
+/**
+ * Words that got an answer from us but may have been the owner's reply to a review after all: "please call me", "sorry, my
+ * bad", "we never worked for them". The answer then says how to get them posted.
+ */
+export const maybeForCustomer = (text: string, aside: Aside): boolean =>
+  /\b(?:call me|my bad|(?:call|text|get back to) you)\b/i.test(text) || (aside === "fake" && !/^\W*(?:(?:and|so|but|ok|please) )*(?:how|can|i want|report|flag|dispute)\b/i.test(text));
 
 /** An owner asking us something: "can you post this on facebook", "did you get that". */
 const ASKS_US = /^(?:can|could|will|would|did|do|does|are|is|why|how|when|where|what|who|which|should)\b/i;

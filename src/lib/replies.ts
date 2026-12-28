@@ -93,14 +93,19 @@ function isCancelRequest(t: string): boolean {
   const words = t.split(" ");
   if (!words.every((w) => CANCEL_WORDS.has(w))) return false;
   if (/\b(?:how|can i|can we)\b/.test(t)) return false;
+  // "No, cancel" may answer a question of ours, and "cancel for today" may be about their hours.
+  if (!CANCEL_OBJECT.test(t) && (/^no\b/.test(t) || /\bfor (?:today|now)\b/.test(t))) return false;
   return CANCEL_OBJECT.test(t) || !/\b(?:it|this|that|everything|all)\b/.test(t);
 }
 const CANCEL_OBJECT = /\b(?:account|subscription|plan|trial|service|membership|profile pilot|texts|messages)\b/;
 const CANCEL_WORDS = new Set("cancel canceled cancelled please pls plz i id im d like want wanna would need going gonna to my the this that your our it all of everything account subscription plan trial free service membership profile pilot texts messages today now right away asap immediately thanks thank you hi hey hello ok okay just can could u and stop yes no before charge charged me us get for".split(" "));
 /** The same inside a longer text: "I'd like to cancel, it isn't for me". */
-const CANCEL_US = /^(?:(?:hi|hey|hello|ok|okay|please|pls|yes|no|sorry|thanks|but) )*(?:i|we) (?:d |ll |m |am |would |think i |just )*(?:want|need|like|going|have|think i want)(?: to)? cancel\b|\bcancel (?:my|our|the|this) (?:\w+ )?(?:account|subscription|trial|membership|plan)\b|\bcancel profile pilot\b/;
-/** Other ways of saying it that can only be meant for whoever is texting them. The rules on opting out look at the meaning, not at the word STOP. */
-const LEAVE_ME = /^(?:(?:please|pls|ok|just|hey|hi) )*(?:no more (?:texts?|messages?)|(?:take|remove|get) me (?:off|from)(?: of)? (?:your|the|this) (?:list|texts?|messages?|service)|leave me alone|lose my number|(?:don ?t|do not|quit|never) (?:text(?:ing)?|messag(?:e|ing)|contact(?:ing)?)(?: me| us)?(?: again| any ?more| ever)*)(?: please| pls| thanks| thank you)?$/;
+const CANCEL_US = /^(?:(?:hi|hey|hello|ok|okay|please|pls|yes|no|sorry|thanks|but) )*(?:i|we) (?:d |ll |m |am |would |think i |just )*(?:want|need|like|going|have|think i want)(?: to)? cancel\b|\bcancel (?:my|our|the|this) (?:\w+ )?(?:account|subscription|trial|membership|plan)\b|\bcancel profile pilot\b|^no cancel(?: please| pls)?$|^(?:please )?(?:never|do not|don ?t) contact us\b/;
+/**
+ * Other ways of saying it that can only be meant for whoever is texting them. The rules on opting out look at the meaning, not
+ * at the word STOP. "Never contact us again" is as likely an answer to a nasty review, so that one is asked about (CANCEL_US).
+ */
+const LEAVE_ME = /^(?:(?:please|pls|ok|just|hey|hi) )*(?:no more (?:texts?|messages?)|(?:take|remove|get) me (?:off|from)(?: of)? (?:your|the|this) (?:list|texts?|messages?|service)|leave me alone|lose my number|(?:don ?t|do not|quit|never) (?:(?:text(?:ing)?|messag(?:e|ing))(?: me| us)?|contact(?:ing)?(?: me)?)(?: again| any ?more| ever)*)(?: please| pls| thanks| thank you)?$/;
 
 /** From a phone that has never said yes to us, this means we have somebody else's number. */
 export function isWrongNumber(text: string): boolean {
@@ -151,6 +156,8 @@ export function isNo(text: string): boolean {
  */
 export function noticeAnswer(text: string): "mine" | "not_mine" | null {
   const t = norm(text).replace(/[?;:]+/g, "").replace(/^(?:(?:yes|yep|yeah|yup|no|nope|ok|okay|oh|hi|hey|sorry) )+/, "");
+  // "It was my pleasure", "that's our job", "that was our mistake": said to a customer.
+  if (/\b(?:my|our) (?:pleasure|honou?r|privilege|joy|jobs?|work|goal|aim|motto|promise|specialty|thing|mistake|error|fault|bad|apolog(?:y|ies)|customers?|clients?)\b/.test(t)) return null;
   const who = "(?:me|us|mine|ours|my \\w+|our \\w+)";
   const it = "(?:it|that|this|them|those|anything|the (?:\\w+ )?(?:number|phone|hours|name|website|site|category|profile))";
   if (new RegExp(`^(?:(?:that|it|this) )?(?:wasn'?t|was not|isn'?t|is not|not) ${who}(?: who did (?:it|that))?$`).test(t)) return "not_mine";
@@ -172,7 +179,7 @@ export function isSkipAll(text: string): boolean {
 }
 
 const CHANGE =
-  /^(?:please |pls |can you |could you |can we |just )*(?:make (?:it|that|this) |make (?:shorter|longer)|fix (?:the|my|that|it|her|his|their) |use (?:my|her|his|their|our) |sign (?:it|off) |(?:tell|ask|thank) (?:him|her|them|the customer) |shorten|rewrite|reword|redo|rephrase|try again|another one|change |remove |take out |take off |leave out |delete |add (?:that|a|the|in|my|our|something) |mention |don't (?:say|mention|thank) |say (?:that|we|it|something) |(?:a )?(?:bit |little |lot )?(?:shorter|longer|friendlier|simpler)|(?:more|less) \w+$|too (?:long|short|formal|stiff|wordy|cheesy|much))/i;
+  /^(?:please |pls |can you |could you |can we |just )*(?:make (?:it|that|this) |make (?:shorter|longer)|fix (?:the|my|that|it(?! right)|her|his|their) |use (?:my |her |his |their |our (?:full |real |company |business )*(?:name|company)\b)|sign (?:it|off) |(?:tell|ask|thank) (?:him|her|them|the customer) |shorten|rewrite|reword|redo|rephrase|try again|another one|change (?!your (?!reply|draft|answer|wording|words|response))|remove |take out |take off |leave out |delete |add (?:that|a|the|in|my|our|something) |mention |don't (?:say|mention(?! it(?:,? \w+)?[.!]*$)|thank) |say (?:that|we|it|something) |(?:a )?(?:bit |little |lot )?(?:shorter|longer|friendlier|simpler)|(?:more|less) \w+$|too (?:long|short|formal|stiff|wordy|cheesy|much))/i;
 /** "Say thanks to Mike", "also mention the crew". Not "Say hi to the dog!", which ends a reply. */
 const SAY = /^(?:please |pls |can you |could you |just |also |and |then )*(?:(?:also|and) (?:mention|say|add|thank) |say (?:thanks|thank you|sorry) )/i;
 
