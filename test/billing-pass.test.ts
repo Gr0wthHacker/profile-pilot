@@ -6,7 +6,7 @@ import { hmac } from "../src/lib/crypto.js";
 import { DAY, HOUR } from "../src/lib/time.js";
 import { schedulerTick } from "../src/queue/worker.js";
 import { createAccount, markGoogleDisconnected, requireAccount } from "../src/services/accounts.js";
-import { handleBillingEvent, reconcileWithStripe, sendTrialEndingText, startCheckout } from "../src/services/billing.js";
+import { handleBillingEvent, reconcileWithStripe, sendTrialEndingText, startCheckout, trialDaysFor } from "../src/services/billing.js";
 import { testNotice, sendNotice, writeNotice } from "../src/services/operator.js";
 import { buildServer } from "../src/web/server.js";
 import { createActiveAccount, createTestEnv, drain, OWNER_MOBILE, type TestEnv, textsTo } from "./helpers.js";
@@ -81,6 +81,15 @@ describe("a plan switched in Stripe's portal", () => {
     await drain(t.ctx);
     expect(mails(t, /plan has changed/)).toHaveLength(1);
     expect(mails(t, /plan has changed/)[0]!.text).toContain("Plan: Pilot, $390 a year\nNext charge: $369 on December 2, 2027\nAfter that: $390 every year, until you cancel");
+  });
+
+  it("is confirmed too when only the price changed: we moved them to the new one", async () => {
+    const t = await createTestEnv();
+    await payer(t);
+    await handleBillingEvent(t.ctx, news(t, { priceCents: 4900 }));
+    t.clock.advance(2 * 60_000);
+    await drain(t.ctx);
+    expect(mails(t, /plan has changed/)[0]!.text).toContain("Plan: Pilot, $49 a month\nNext charge: $49 on December 12, 2026");
   });
 
   it("says nothing when the first news of a new subscription fills in what we didn't know", async () => {
@@ -164,6 +173,16 @@ describe("events that never arrive", () => {
     await reconcileWithStripe(t.ctx);
     expect(t.mocks.billing.cancelled).toEqual([]);
     expect(await requireAccount(t.ctx, a.id)).toMatchObject({ status: "active", billing_status: "active", stripe_subscription_id: "sub_2", offboard_at: null });
+  });
+
+  it("find someone who paid and whose checkout we never heard of, before the sign-up is deleted", async () => {
+    const t = await createTestEnv();
+    const a = await createAccount(t.ctx, { ownerName: "Maria Rivera", mobile: OWNER_MOBILE, email: "maria@example.com" });
+    t.mocks.billing.subscriptions = [news(t, { accountId: a.id, status: "trialing", trialEnd: at(t, 14), periodEnd: at(t, 14), startedAt: t.clock.now() })];
+    await reconcileWithStripe(t.ctx);
+    expect(await requireAccount(t.ctx, a.id)).toMatchObject({ billing_status: "trialing", stripe_subscription_id: "sub_1", price_cents: 3900 });
+    const b = await createAccount(t.ctx, { ownerName: "Maria Rivera", mobile: "+15125550143", email: "maria@example.com" });
+    expect(await trialDaysFor(t.ctx, b)).toBe(0); // their one trial is on record
   });
 
   it("alerts when Stripe charges someone we don't have, and runs once a day by itself", async () => {

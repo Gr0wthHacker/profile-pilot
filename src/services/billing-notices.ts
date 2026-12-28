@@ -24,7 +24,7 @@ import { CANCEL_LEAD_MS, cancelsUnfinished, endsUnfinished, finishBy } from "./u
  *   services/unfinished.ts). finish2 goes two days before. Someone in a trial gets the first of the two as their trial7, with the
  *   charge in it as well, because it becomes true the moment they finish. No renewal is announced to anyone unfinished.
  *
- * - switched: another plan, or monthly to yearly. What it costs from now on, and when. Queued by the change itself (services/billing.ts).
+ * - switched: another plan, monthly to yearly, or the same plan at a new price. What it costs from now on, and when. Queued by the change itself (services/billing.ts).
  * - lost: Google has been disconnected for a while, so nothing gets done, and the plan goes on being charged. Once after a week, and again
  *   before each charge. The text on the day it happened (services/accounts.ts) is easily missed.
  * - change: a second word about a price or terms change whose notice (services/announcements.ts) went a month or more ahead. California

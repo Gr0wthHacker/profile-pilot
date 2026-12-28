@@ -168,13 +168,13 @@ it.each(Array.from({ length: COUNT }, (_, i) => FIRST + i))("billing life with s
     } else if (r < 0.68 && s && !stripe.cardWorks.get(s.customerId)) {
       tell("gives Stripe a new card");
       stripe.portalNewCard(s);
-    } else if (r < 0.72 && settled) {
+    } else if (r < 0.71 && settled) {
       tell("cancels in the portal, at the period's end");
       stripe.portalCancel(s);
     } else if (r < 0.77 && s?.cancelAt) {
       tell("keeps it after all");
       stripe.portalKeep(s);
-    } else if (r < 0.8 && s) {
+    } else if (r < 0.785 && s) {
       tell("we end it in Stripe's dashboard");
       stripe.cancelNow(s);
       leaving = now().getTime();
@@ -190,10 +190,10 @@ it.each(Array.from({ length: COUNT }, (_, i) => FIRST + i))("billing life with s
       await completeMobileChange(t.ctx, (await reload())!, to, null);
       mobile = to;
       tell("moves to a new number");
-    } else if (r < 0.92) {
+    } else if (r < 0.905) {
       await text("STOP");
       leaving = now().getTime();
-    } else if (r < 0.94) {
+    } else if (r < 0.915) {
       tell("cancels on our website");
       await requestCancellation(t.ctx, a.id, "cancelled on the web");
       leaving = now().getTime();

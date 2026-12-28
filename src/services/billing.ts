@@ -289,11 +289,11 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
             ev.priceCents ?? null,
           ],
         );
-        // Another plan, or monthly to yearly: they did it in Stripe's portal, or we did it for them. What it costs from now on and when
+        // Another plan, monthly to yearly, or the same plan at another price: they did it in Stripe's portal, or we did it for them. What it costs from now on and when
         // goes to them in writing. In a minute, so that two changes in a row are one email and the plan below is on the account.
         // (The first news of a subscription only fills in what we didn't know yet.)
         const known = before.stripe_subscription_id === ev.subscriptionId && before.subscription_started_at !== null && LIVE.has(before.billing_status);
-        const switched = known && ((ev.interval && ev.interval !== before.billing_interval) || (ev.plan && ev.plan !== before.plan && allowedPlan(ctx, ev.plan) !== before.plan));
+        const switched = known && ((ev.priceCents !== undefined && before.price_cents !== null && ev.priceCents !== before.price_cents) || (ev.interval && ev.interval !== before.billing_interval) || (ev.plan && ev.plan !== before.plan && allowedPlan(ctx, ev.plan) !== before.plan));
         if (switched && LIVE.has(ev.status)) {
           const key = `switched:${(ev.created ?? now).toISOString().slice(0, 16)}`;
           await enqueue({ ...ctx, db: t }, "billing.notice", { accountId: a.id, key }, { dedupeKey: `billing_notice:${a.id}:${key}`, runAt: new Date(now.getTime() + 60_000) });
@@ -331,6 +331,8 @@ async function applyBillingEvent(ctx: AppContext, ev: BillingEvent): Promise<voi
         if (wasHeld && goodStanding && before.sms_opt_in_at) await resumeAfterHold(ctx, a.id, t);
         return true;
       });
+      // The checkout's own event does this too, but it may be the one that never came.
+      if (applied && a.stripe_subscription_id !== ev.subscriptionId) await recordTrialUse(ctx, a);
       if (applied && ev.plan) await applyPlan(ctx, (await getAccount(ctx, a.id)) ?? a, ev.plan);
       return;
     }

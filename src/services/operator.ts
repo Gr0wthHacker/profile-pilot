@@ -721,7 +721,7 @@ function hoursWords(h: { status: string; error: string | null; finished_at: Date
   return words[h.status] ?? `Not changed: ${scrubError(h.error) || h.status}`;
 }
 
-const CONSENT_WORDS: Record<string, string> = { post_and_reply: "post and reply for them", hours_edit: "change their hours", sms_signup: "texts, on the sign-up form", auto_reply: "automatic replies", sms_opt_in: "texts", sms_opt_out: "texts (they opted out)", charge_today: "end the free trial and charge the card that day", took_over: "took over a business that had a free trial before" };
+const CONSENT_WORDS: Record<string, string> = { post_and_reply: "post and reply for them", hours_edit: "change their hours", sms_signup: "texts, on the sign-up form", auto_reply: "automatic replies", sms_opt_in: "texts", sms_opt_out: "texts (they opted out)", auto_renewal: "a plan that renews until they cancel, on the way to checkout", charge_today: "end the free trial and charge the card that day", took_over: "took over a business that had a free trial before" };
 
 function draftWords(d: { status: string; decision: string | null; error: string | null; prompted_at: Date | null; posted_at: Date | null; reply_state: string | null }): string {
   switch (d.status) {
