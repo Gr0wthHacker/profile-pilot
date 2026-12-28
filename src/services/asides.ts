@@ -70,6 +70,14 @@ export async function answerAside(ctx: AppContext, account: Account, aside: Asid
       return say(
         `If it isn't from a real customer, ask Google to take it down: open the review in the Google Maps app, tap the three dots, then Report review. Leave it without a reply meanwhile.${w?.kind === "review" ? ` SKIP drops my draft for ${w.who}, YES posts it anyway.` : still}`,
       );
+    case "hello":
+      return w ? say(w.line) : false;
+    case "posted": {
+      const last = await lastPosted(ctx, account, text);
+      if (!last) return w ? say(`Nothing new has gone up. ${w.line}`) : false;
+      const what = last.kind === "photo" ? "your photo" : last.kind === "hours" ? "your hours change" : `your reply to ${last.who}'s review`;
+      return say(`The last thing I sent to Google was ${what}, on ${shortDate(localParts(last.at, account.timezone))} at ${localTime(last.at, account.timezone)}. It usually shows within 10 minutes.${still}`);
+    }
     case "undo": {
       const how = await undoHowTo(ctx, account, text);
       return how ? say(`${how}${still}`) : w ? say(`Nothing has been posted. ${w.line}`) : false;
@@ -80,11 +88,13 @@ export async function answerAside(ctx: AppContext, account: Account, aside: Asid
   }
 }
 
-/** How to take back the last thing that went up. We can't pull it down for them, so say where they can. */
-async function undoHowTo(ctx: AppContext, account: Account, text: string): Promise<string | null> {
+type Posted = { kind: "reply" | "photo" | "hours"; at: Date; change: HoursChange | null; who: string };
+
+/** The last thing that went to Google in the past few days, or the last of the kind their words name. */
+async function lastPosted(ctx: AppContext, account: Account, text: string): Promise<Posted | null> {
   const since = new Date(ctx.clock.now().getTime() - 3 * DAY);
-  const about = namesPhoto(text) || /\b(?:caption|post)\b/i.test(text) ? "photo" : /\b(?:reply|response|review)\b/i.test(text) ? "reply" : null;
-  const r = await ctx.db.query<{ kind: "reply" | "photo" | "hours"; ref: string | null; change: HoursChange | null }>(
+  const about = namesPhoto(text) || /\b(?:caption|the post|my post)\b/i.test(text) ? "photo" : /\b(?:reply|response|review)\b/i.test(text) ? "reply" : null;
+  const r = await ctx.db.query<Omit<Posted, "who"> & { ref: string | null }>(
     `SELECT * FROM (
        SELECT 'reply' AS kind, COALESCE(posted_at, decided_at) AS at, review_name AS ref, NULL::jsonb AS change FROM review_drafts WHERE account_id = $1 AND status IN ('approved', 'posting', 'posted') AND decided_at > $2
        UNION ALL SELECT 'photo', COALESCE(posted_at, media_started_at), NULL, NULL FROM photos WHERE account_id = $1 AND (status = 'posted' OR (status = 'received' AND media_started_at IS NOT NULL)) AND created_at > $2
@@ -94,10 +104,17 @@ async function undoHowTo(ctx: AppContext, account: Account, text: string): Promi
   );
   const last = r.rows[0];
   if (!last) return null;
+  const who = last.ref ? await ctx.db.query<{ name: string | null }>(`SELECT data->>'reviewerName' AS name FROM api_content WHERE account_id = $1 AND kind = 'review' AND ref = $2`, [account.id, last.ref]) : null;
+  return { ...last, who: reviewerShortName(who?.rows[0]?.name ?? "") };
+}
+
+/** How to take back the last thing that went up. We can't pull it down for them, so say where they can. */
+async function undoHowTo(ctx: AppContext, account: Account, text: string): Promise<string | null> {
+  const last = await lastPosted(ctx, account, text);
+  if (!last) return null;
   if (last.kind === "photo") return "That photo is already on your Google profile, and I can't take it down from here. Open your profile in the Google Maps app, find the photo and the post with it, and delete them there.";
   if (last.kind === "hours") return `That hours change has already gone to Google. To go back to your usual hours, text: open ${commandDates(last.change!.dates, localToday(ctx, account))}.`;
-  const who = await ctx.db.query<{ name: string | null }>(`SELECT data->>'reviewerName' AS name FROM api_content WHERE account_id = $1 AND kind = 'review' AND ref = $2`, [account.id, last.ref]);
-  return `Your reply to ${reviewerShortName(who.rows[0]?.name ?? "")}'s review has already gone to Google, and I can't take it down from here. Open the review in the Google Maps app to change or delete your reply.`;
+  return `Your reply to ${last.who}'s review has already gone to Google, and I can't take it down from here. Open the review in the Google Maps app to change or delete your reply.`;
 }
 
 const CALL_ANSWER_MS = 12 * 3600_000;

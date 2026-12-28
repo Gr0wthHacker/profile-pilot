@@ -701,11 +701,13 @@ async function skipAll(ctx: AppContext, account: Account): Promise<boolean> {
 /** Rewrite the waiting draft the way the owner asked, and show it to them. A job, because the model takes seconds and the carrier won't wait. */
 export async function reviseDraft(ctx: AppContext, draftId: string, request: string, job: Job): Promise<void> {
   const draft = await loadDraft(ctx, draftId);
-  const from = draft?.pending_edit ?? draft?.draft_text;
-  if (!draft || draft.status !== "awaiting" || !from) return;
+  const was = draft?.pending_edit ?? draft?.draft_text;
+  if (!draft || draft.status !== "awaiting" || !was) return;
   const account = await requireAccount(ctx, draft.account_id);
   if (!isServiceable(account)) return;
   const stored = await loadStoredReview(ctx, account.id, draft.review_name);
+  // "Make it shorter" after "on my way" was read back is about the draft, not about those words.
+  const from = draft.pending_edit && draft.draft_text && draft.reply_state !== "REJECTED" && !soundsLikeAReply(draft.pending_edit, reviewerFirstName(stored?.reviewerName ?? "")) ? draft.draft_text : was;
   let out: DraftOutput;
   try {
     out = await ctx.adapters.llm.draftReviewReply({
@@ -735,7 +737,7 @@ export async function reviseDraft(ctx: AppContext, draftId: string, request: str
       `UPDATE review_drafts SET draft_text = CASE WHEN reply_state = 'REJECTED' THEN draft_text ELSE $2 END, pending_edit = CASE WHEN reply_state = 'REJECTED' THEN $2 END,
          pending_edit_at = NULL, expires_at = GREATEST(expires_at, $3), yes_confirm_asked_at = $5 -- they are plainly talking about this one: no "just checking" on the YES
        WHERE id = $1 AND status = 'awaiting' AND COALESCE(pending_edit, draft_text) = $4`,
-      [draftId, text, expiresAt, from, now],
+      [draftId, text, expiresAt, was, now],
     );
     if (!upd.rowCount) return;
     // This is now the last question they were asked, so a YES is for it and not for a question about their hours sent meanwhile.

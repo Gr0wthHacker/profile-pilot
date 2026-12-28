@@ -30,6 +30,7 @@ describe("words owners type", () => {
     ["no make it shorter", "make it shorter"],
     ["yeah um tell her thank you so much", "tell her thank you so much"],
     ["yes but say thanks to Mike", "say thanks to Mike"],
+    ["yes and thank them for the cookies", "thank them for the cookies"],
   ])("a change, not words to post: %s", (x, change) => expect(changeRequest(x)).toBe(change));
   it("a change they haven't spelled out", () => {
     for (const x of list("edit|change it|I want to change it|I don't like it|something else")) expect(isBareChange(x), x).toBe(true);
@@ -41,13 +42,15 @@ describe("words owners type", () => {
     ["person", "can I talk to a person|call me|is anyone there?|what's your number"],
     ["how", "I need help|how does this work|what do I do now"],
     ["thanks", "thanks|Thank you!|ok ty|thanks so much"],
-    ["later", "not now|busy|not now im driving|I'll do it later|wait|hold on|give me a minute|remind me tomorrow|busy call you later"],
+    ["later", "not now|busy|not now im driving|I'll do it later|wait|hold on|give me a minute|hold up im on a roof|remind me tomorrow|busy call you later"],
     ["again", "what did they say|send it again|which one|who wrote this|show me the review"],
     ["fake", "this is fake|not my customer|never worked for this guy|how do I report this|I don't know this person|Spam"],
     ["undo", "undo|oops wrong picture|take that down|wait take it down|delete my reply|that caption is wrong|I didn't mean to post that"],
     ["confused", "huh?|??|what|yes no|I don't understand"],
     ["account", "billing|how much is this|update my card|I need an invoice|change my plan"],
     ["numbers", "stats|how am I doing"],
+    ["hello", "good morning|hey|lol"],
+    ["posted", "did it post|is it up yet?|did you post that"],
     ["cancel_how", "how do I cancel|can I cancel this"],
     ["cancel_which", "cancel it|no cancel that"],
   ] as const)("meant for us (%s): %s", (kind, xs) => {

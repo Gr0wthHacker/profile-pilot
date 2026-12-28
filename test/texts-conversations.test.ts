@@ -144,6 +144,18 @@ describe("texts meant for us with a draft waiting", () => {
     expect(lastText(t)).toContain("Your reply to Ann A.'s review has already gone to Google");
   });
 
+  it("a change asked for after some chat was read back is made to the draft, not to the chat", async () => {
+    const { t, a, says } = await setup();
+    await review(t, a.id);
+    await says("on my way");
+    await says("make it shorter");
+    expect(lastText(t)).toContain(`Here's the new version: "${DRAFT} (make it shorter)"`);
+    await says("yes");
+    expect(posted(t)).toEqual([`${DRAFT} (make it shorter)`]);
+    await says("did it post?");
+    expect(lastText(t)).toContain("The last thing I sent to Google was your reply to Ann A.'s review, on Dec 2");
+  });
+
   it("a complaint about lawyers, or a threat, comes with a word of care", async () => {
     const { t, a, says } = await setup();
     await review(t, a.id, "Bob Kerr", 1, "Flooded my kitchen. My lawyer will be in touch.");

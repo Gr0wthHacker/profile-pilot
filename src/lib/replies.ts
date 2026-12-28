@@ -172,7 +172,7 @@ export function isSkipAll(text: string): boolean {
 }
 
 const CHANGE =
-  /^(?:please |pls |can you |could you |can we |just )*(?:make (?:it|that|this) |make (?:shorter|longer)|fix (?:the|my|that|it|her|his|their) |use (?:my|her|his|their|our) |sign (?:it|off) |(?:tell|ask) (?:him|her|them|the customer) |shorten|rewrite|reword|redo|rephrase|try again|another one|change |remove |take out |take off |leave out |delete |add (?:that|a|the|in|my|our|something) |mention |don't (?:say|mention|thank) |say (?:that|we|it|something) |(?:a )?(?:bit |little |lot )?(?:shorter|longer|friendlier|simpler)|(?:more|less) \w+$|too (?:long|short|formal|stiff|wordy|cheesy|much))/i;
+  /^(?:please |pls |can you |could you |can we |just )*(?:make (?:it|that|this) |make (?:shorter|longer)|fix (?:the|my|that|it|her|his|their) |use (?:my|her|his|their|our) |sign (?:it|off) |(?:tell|ask|thank) (?:him|her|them|the customer) |shorten|rewrite|reword|redo|rephrase|try again|another one|change |remove |take out |take off |leave out |delete |add (?:that|a|the|in|my|our|something) |mention |don't (?:say|mention|thank) |say (?:that|we|it|something) |(?:a )?(?:bit |little |lot )?(?:shorter|longer|friendlier|simpler)|(?:more|less) \w+$|too (?:long|short|formal|stiff|wordy|cheesy|much))/i;
 /** "Say thanks to Mike", "also mention the crew". Not "Say hi to the dog!", which ends a reply. */
 const SAY = /^(?:please |pls |can you |could you |just |also |and |then )*(?:(?:also|and) (?:mention|say|add|thank) |say (?:thanks|thank you|sorry) )/i;
 

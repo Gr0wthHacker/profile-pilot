@@ -167,9 +167,9 @@ function twoInOne(text: string, isCommand: (t: string) => boolean): { answer: st
     if (word(lines[0]!) && isCommand(lines[1]!)) return { answer: lines[0]!, command: lines[1]! };
     if (word(lines[1]!) && isCommand(lines[0]!)) return { answer: lines[1]!, command: lines[0]! };
   }
-  const m = /^(yes|yep|yeah|yea|yup|ok|okay|sure|no|nope|skip(?: it)?|post it|send it)(?: please| thanks)?(\s*[.!;]+\s*|,?\s+(?:and|also|then)\s+|,\s*|\s+)(?:(?:and|also|then|please|we'?re|we are) )*(.+)$/i.exec(text.trim());
+  const m = /^(yes|yep|yeah|yea|yup|ok|okay|sure|perfect|great|good|cool|thanks|no|nope|skip(?: it)?|post it|send it)(?: please| thanks)?(\s*[.!;]+\s*|,?\s+(?:and|also|then)\s+|,\s*|\s+)(?:(?:and|also|then|please|we'?re|we are) )*(.+)$/i.exec(text.trim());
   if (!m) return null;
-  const plainly = /[.!;]|and|also|then/i.test(m[2]!) && !/^(?:ok|okay|sure)$/i.test(m[1]!);
+  const plainly = /[.!;]|and|also|then/i.test(m[2]!) && /^(?:y|no|skip|post|send)/i.test(m[1]!);
   if (isCommand(m[3]!)) return { answer: plainly ? m[1]! : null, command: m[3]! };
   if (plainly && /^(?:(?:skip|post|yes to|no to|do) )(?:the )?(?:next|other|rest|second|last)\b[\w\s]*[.!]*$/i.test(m[3]!)) return { answer: m[1]!, command: null }; // the next one comes with a question of its own
   return null;
