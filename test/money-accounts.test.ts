@@ -102,7 +102,8 @@ describe("signing in without Google", () => {
     expect(opened.statusCode).toBe(200);
     expect(opened.body).toContain("Maria Rivera");
     expect((await b.go("POST", "/resume", { t: field(opened.body, "t") })).headers.location).toBe("/onboarding");
-    expect((await b.go("GET", second)).statusCode).toBe(400);
+    expect((await b.go("GET", second)).headers.location).toBe("/onboarding"); // signed in here already
+    expect((await app.inject({ method: "GET", url: second })).statusCode).toBe(400); // spent anywhere else
     await app.close();
   });
 

@@ -310,10 +310,10 @@ describe("setup page", () => {
       throw new Error("carrier down");
     };
     const r = await b.post("/calls/test", { csrf });
-    expect(r.headers.location).toBe("/calls/setup?test=error");
+    expect(r.headers.location).toBe("/calls/setup?test=error#test");
     expect((await b.get("/calls/setup?test=error")).body).toContain("couldn't place the test call");
     for (let i = 0; i < 6; i++) await b.post("/calls/test", { csrf });
-    expect((await b.post("/calls/test", { csrf })).headers.location).toBe("/calls/setup?test=limit");
+    expect((await b.post("/calls/test", { csrf })).headers.location).toBe("/calls/setup?test=limit#test");
     await b.app.close();
   });
 

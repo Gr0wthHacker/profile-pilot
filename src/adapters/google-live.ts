@@ -152,16 +152,16 @@ export class LiveGoogle implements GoogleBusinessAdapter {
     for (const acct of accounts) {
       let pageToken: string | undefined;
       do {
-        const qs = new URLSearchParams({ readMask: "name,title,websiteUri", pageSize: "100" });
+        const qs = new URLSearchParams({ readMask: "name,title,websiteUri,storefrontAddress", pageSize: "100" });
         if (pageToken) qs.set("pageToken", pageToken);
-        const page = await this.call<{ locations?: Array<{ name: string; title: string; websiteUri?: string }>; nextPageToken?: string }>(
+        const page = await this.call<{ locations?: Array<{ name: string; title: string; websiteUri?: string; storefrontAddress?: { addressLines?: string[]; locality?: string } }>; nextPageToken?: string }>(
           token,
           "GET",
           `https://mybusinessbusinessinformation.googleapis.com/v1/${acct.name}/locations?${qs}`,
         );
         for (const loc of page.locations ?? []) {
           const locationId = loc.name.replace(/^locations\//, "");
-          if (!out.has(locationId)) out.set(locationId, { accountName: acct.name, locationId, title: loc.title, websiteUri: loc.websiteUri });
+          if (!out.has(locationId)) out.set(locationId, { accountName: acct.name, locationId, title: loc.title, websiteUri: loc.websiteUri, address: [...(loc.storefrontAddress?.addressLines ?? []), loc.storefrontAddress?.locality].filter(Boolean).join(", ") || undefined });
         }
         pageToken = page.nextPageToken;
       } while (pageToken);

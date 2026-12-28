@@ -501,13 +501,14 @@ export function plainPage(f: SiteFacts, path: string, title: string, description
 }
 
 /** The answer to every sign-up, whether or not the number already has an account. */
-export function checkEmailPage(f: SiteFacts, form = "/start"): string {
+export function checkEmailPage(f: SiteFacts, form = "/start", typed = ""): string {
   return plainPage(
     f,
     "/signup",
     "Check your email",
     "Your setup link is on its way.",
     html`<h1>Check your email</h1><p class="lead">We've emailed you a link to continue setting up Profile Pilot. It works once and expires after an hour.</p>
+${typed ? html`<p>You typed <strong>${typed}</strong>. If that has a mistake in it, <a href="${form}">sign up again</a> with the right one.</p>` : ""}
 <p>If that mobile number already has a Profile Pilot account, the link goes to the email address on that account instead. Nothing arrived after a few minutes? Check your spam folder, or <a href="${form}">sign up again</a>.</p>`,
     true,
   );

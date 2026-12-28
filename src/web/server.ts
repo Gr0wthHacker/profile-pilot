@@ -113,7 +113,8 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
     if (status >= 500) await alertOnce(ctx, `http:${route}`, 3600_000, { title: "a page or webhook failed", detail: { route, error: err.message, reqId: req.id } });
     // A body we can't read stays unreadable: only ask the sender to try again when the fault is ours.
     if (req.url.startsWith("/webhooks/")) return reply.code(status).send({ error: status >= 500 ? "internal error" : "bad request" });
-    return reply.code(status).type("text/html; charset=utf-8").send(errorPage("Please try again in a minute."));
+    const words = status >= 500 ? `That's on our side, and nothing you did. Please try again in a minute. If it keeps happening, write to ${ctx.config.SUPPORT_EMAIL}.` : `We couldn't read what was sent. Please go back and try again. If it keeps happening, write to ${ctx.config.SUPPORT_EMAIL}.`;
+    return reply.code(status).type("text/html; charset=utf-8").send(errorPage(words));
   });
 
   // /healthz: the process answers. /readyz: it can serve requests, which takes only the database. The host uses this

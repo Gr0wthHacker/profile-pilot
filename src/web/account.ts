@@ -5,7 +5,6 @@ import { localParts, isoDate } from "../lib/time.js";
 import { type Account, ValidationError } from "../services/accounts.js";
 import { cancelMobileChange, checkEmailToken, confirmEmailChange, pendingMobileLabel, requestEmailChange, requestMobileChange, TIME_ZONES, updateDetails } from "../services/details.js";
 import { exportAccount } from "../services/export.js";
-import { onboardingStep } from "../services/onboarding.js";
 import { hitRateLimit } from "../services/ratelimit.js";
 import { checkCsrf, csrfToken, currentAccount, fields } from "./session.js";
 import { errorPage, html, page } from "./views.js";
@@ -83,7 +82,7 @@ ${TIME_ZONES.map(([z, label]) => html`<option value="${z}" ${z === (problem?.tim
     const a = await currentAccount(ctx, req);
     if (!a) return reply.redirect("/login");
     // Before setup is done, the setup pages cover all of this.
-    if (a.status === "pending") return reply.redirect(onboardingStep(a, true) === "done" ? "/history" : "/onboarding");
+    if (a.status !== "active") return reply.redirect("/onboarding");
     return send(reply, accountPage(a, fields(req.query).done));
   });
 

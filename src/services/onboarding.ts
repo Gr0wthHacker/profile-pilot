@@ -54,6 +54,8 @@ export function startByTextLine(line: string): string {
 
 /** An error whose message is written for the owner and safe to show on a page. */
 export class UserFacingError extends Error {}
+/** The Google account they signed in with manages no business profile. */
+export class NoProfilesError extends UserFacingError {}
 
 const SCOPE_MANAGE = "https://www.googleapis.com/auth/business.manage";
 
@@ -71,19 +73,19 @@ export function onboardingStep(a: Account, billingRequired: boolean): Onboarding
 
 /** Store tokens from the Google connect flow and return the profiles the owner manages. */
 export async function connectGoogle(ctx: AppContext, accountId: string, tokens: GoogleTokens): Promise<GoogleLocation[]> {
-  if (!tokens.refreshToken) throw new UserFacingError("Google did not return a refresh token. Please try connecting again.");
+  if (!tokens.refreshToken) throw new UserFacingError("Google didn't give us lasting access. Please connect again, and allow everything it asks for.");
   // Google's consent screen lets the owner untick a scope. Without business.manage nothing works.
   if (tokens.scope !== undefined && !tokens.scope.split(" ").includes(SCOPE_MANAGE)) {
-    throw new UserFacingError("Profile Pilot needs permission to manage your business profile. Please connect again and leave that box ticked.");
+    throw new UserFacingError("Profile Pilot needs permission to manage your business profile. Google's page has a box for it. Please connect again and make sure that box is ticked.");
   }
   const sub = tokens.idToken?.sub ?? null;
   if (sub) {
     const clash = await ctx.db.query(`SELECT 1 FROM accounts WHERE google_sub = $1 AND id <> $2 AND status <> 'deleted'`, [sub, accountId]);
-    if (clash.rowCount) throw new UserFacingError("That Google account is already connected to another Profile Pilot account.");
+    if (clash.rowCount) throw new UserFacingError("That Google account is already connected to another Profile Pilot account. Use a different one, or sign in to that account.");
   }
   // Look before saving anything: a Google account that manages no profile is the wrong one.
   const locations = await ctx.adapters.google.listLocations(tokens.accessToken);
-  if (locations.length === 0) throw new UserFacingError("That Google account doesn't manage any business profiles. Sign in with the account that owns your profile.");
+  if (locations.length === 0) throw new NoProfilesError("That Google account doesn't manage any business profiles. Sign in with the account that owns your profile.");
   const before = await requireAccount(ctx, accountId);
   try {
     await ctx.db.query(
@@ -94,7 +96,7 @@ export async function connectGoogle(ctx: AppContext, accountId: string, tokens: 
     );
   } catch (e) {
     // Two accounts connected the same Google login at the same moment: the database lets only one through.
-    if ((e as { code?: string }).code === "23505") throw new UserFacingError("That Google account is already connected to another Profile Pilot account.");
+    if ((e as { code?: string }).code === "23505") throw new UserFacingError("That Google account is already connected to another Profile Pilot account. Use a different one, or sign in to that account.");
     throw e;
   }
   // Reconnecting after a lost grant: keep the profile they picked if this Google account still manages it.
@@ -140,7 +142,7 @@ export async function listLocationsFor(ctx: AppContext, account: Account): Promi
 export async function selectLocation(ctx: AppContext, accountId: string, loc: GoogleLocation): Promise<void> {
   // Two accounts on one profile would both draft and post replies to the same reviews.
   const taken = await ctx.db.query(`SELECT 1 FROM accounts WHERE google_location_id = $1 AND id <> $2 AND status <> 'deleted'`, [loc.locationId, accountId]);
-  const takenMsg = "That business profile is already connected to another Profile Pilot account. Sign in to that account, or contact support if it isn't yours.";
+  const takenMsg = `That business profile is already connected to another Profile Pilot account. Sign in to that account, or write to ${ctx.config.SUPPORT_EMAIL} if it isn't yours.`;
   if (taken.rowCount) throw new UserFacingError(takenMsg);
   const before = await requireAccount(ctx, accountId);
   if (before.google_location_id && before.google_location_id !== loc.locationId) await leaveProfile(ctx, accountId);

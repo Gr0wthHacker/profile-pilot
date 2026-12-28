@@ -11,13 +11,15 @@ export class PostmarkEmail implements EmailAdapter {
     private from: string,
     private fetchImpl: typeof fetch = withTimeout(fetch),
     private noticesStream = "broadcasts",
+    /** Where an answer to one of our emails goes: people press reply, whatever the email says. */
+    private replyTo?: string,
   ) {}
 
   async send({ to, subject, text, notice }: OutboundEmail) {
     const res = await this.fetchImpl("https://api.postmarkapp.com/email", {
       method: "POST",
       headers: { "x-postmark-server-token": this.serverToken, "content-type": "application/json", accept: "application/json" },
-      body: JSON.stringify({ From: this.from, To: to, Subject: subject, TextBody: text, MessageStream: notice ? this.noticesStream : "outbound", ...(notice ? { Metadata: { notice: notice.ref } } : {}) }),
+      body: JSON.stringify({ From: this.from, To: to, ...(this.replyTo ? { ReplyTo: this.replyTo } : {}), Subject: subject, TextBody: text, MessageStream: notice ? this.noticesStream : "outbound", ...(notice ? { Metadata: { notice: notice.ref } } : {}) }),
     });
     const body = await res.text();
     if (res.ok) return { providerId: (JSON.parse(body) as { MessageID?: string }).MessageID };

@@ -558,7 +558,7 @@ async function sendUnfinishedTrialEmail(ctx: AppContext, a: Account, trialEnd: D
     subject: `Profile Pilot: your trial ends ${when}, and setup isn't finished`,
     text:
       `Hi ${a.owner_name.split(/\s+/)[0]},\n\nYour Profile Pilot trial ends ${when}. After that your card is charged ${priceLabel(a.billing_interval, a.plan)}, even though you haven't finished setting up.\n\n` +
-      `To finish, or to cancel and pay nothing, sign up again at ${base} with the same mobile number. We'll email you a link back into your account, and the cancel button is at the bottom of the setup page.\n\n` +
+      `To finish, open ${base}/onboarding. To cancel and pay nothing, open ${base}/account/cancel. If you're signed out, we'll email you a sign-in link first.\n\n` +
       `Stuck, or can't get in? Email ${ctx.config.SUPPORT_EMAIL} before then and we'll sort it out.\n\nProfile Pilot`,
   });
 }

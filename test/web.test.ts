@@ -176,7 +176,7 @@ describe("web onboarding with mocks", () => {
     const victim = browser(app);
     const res = await victim.go("GET", new URL(callback).pathname + new URL(callback).search);
     expect(res.statusCode).toBe(400);
-    expect(res.body).toContain("start sign-in again");
+    expect(res.body).toContain("Please start again");
     expect(victim.jar.get("__Host-pp_session")).toBeUndefined();
     await app.close();
   });
@@ -364,7 +364,7 @@ describe("pages: UI audit", () => {
     const saved = [...t.mocks.google.locations];
     t.mocks.google.locations.splice(0); // no profiles at all
     let res = await b.follow("/auth/google/start");
-    expect(res.body).toContain("doesn&#39;t manage any business profiles");
+    expect(res.body).toContain("manage any business profiles");
 
     t.mocks.google.locations.push(...saved, { accountName: "accounts/1001", locationId: "2003", title: "Rivera Plumbing North" });
     res = await b.follow("/auth/google/start");

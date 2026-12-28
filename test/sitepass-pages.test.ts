@@ -62,7 +62,7 @@ describe("signed-in pages", () => {
     const b = await signIn(t);
     const csrf = field((await b.go("GET", "/account")).body, "csrf");
     const email = (await b.go("POST", "/account/email", { csrf, email: "maria@" })).body;
-    expect(email).toContain("<title>Error: Account settings</title>");
+    expect(email).toContain("<title>Error: Account settings | Profile Pilot</title>");
     expect(email).toMatch(/id="new_email"[^>]*aria-invalid="true"[^>]*autofocus/);
     const name = (await b.go("POST", "/account/details", { csrf, owner_name: "", timezone: "America/Denver" })).body;
     expect(name).toMatch(/value="America\/Denver" selected/);
