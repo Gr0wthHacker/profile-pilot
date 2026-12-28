@@ -125,7 +125,7 @@ Every secret, what breaks and in what order to change it: [INCIDENT.md](INCIDENT
 
 Telnyx handles STOP itself and that can't be turned off: it blocks the owner's number on the whole messaging profile, sends its own reply, and refuses our confirmation (error 40300, which we expect and don't retry). Only START or UNSTOP lifts the block. So set the profile up like this:
 
-- Inbound webhook `{PUBLIC_BASE_URL}/webhooks/telnyx`, API version 2. Put the same address in the failover field: it buys two more tries.
+- Inbound webhook `{PUBLIC_BASE_URL}/webhooks/telnyx`, API version 2. Put the same address in the failover field: Telnyx tries each address up to three times.
 - Opt-out rule for `*`: keywords STOP, STOPALL, STOP ALL, UNSUBSCRIBE, CANCEL, END, QUIT, REVOKE, OPT OUT, OPTOUT, OPT-OUT. Reply: `Profile Pilot: you're unsubscribed and won't get more texts. Your account will be closed in up to 3 days. Changed your mind? Reply START before then.`
 - Opt-in rule for `*`: keywords START, UNSTOP. Reply: `Profile Pilot: texts are on. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to cancel.` (For someone who left the texting box unticked, this is the first text they get from us.) Don't add YES: owners use it to approve replies.
 - No rule for HELP: the app answers it.
@@ -373,5 +373,5 @@ Calls tier. Checked against the Telnyx and Deepgram API references in Dec 2026: 
 - The Pub/Sub handler reads `type` and `review` (or `review_name`) from the notification. Google's docs don't show the payload; two developers who logged live ones in 2026 report `type`, `location` and `review`. Confirm against a real notification.
 - Performance numbers lag a few days, so the Monday summary covers the 7 days ending 5 days earlier. A metric with a missing day reads "Google is still counting" instead of a wrong comparison.
 - Owner tools: that `updateMask=specialHours` with an empty list clears them (undoing the only closure on a profile), that Google accepts past special hours sent back unchanged, and which key names the location in `GOOGLE_UPDATE` and `VOICE_OF_MERCHANT_UPDATED` notifications (we read `location` or `locationName`; without them the daily check still catches the change).
-- `TELNYX_MEDIA_HOSTS`: confirm the hosts Telnyx serves texted photos from.
+- `TELNYX_MEDIA_HOSTS`: confirm the hosts Telnyx serves texted photos from. Its guide (Dec 2026) shows `media.telnyx.com` and asks for the API key, so the key is sent to `*.telnyx.com` and to nobody else.
 - Stripe dispute events (`src/adapters/stripe.ts`, marked `VERIFY`): a Dispute names its charge but not the customer, so the customer is looked up from the charge.

@@ -82,7 +82,7 @@ const handlers: { [T in JobType]: Handler<T> } = {
   "hours.check": (ctx, p) => checkHours(ctx, p.requestId, p.attempt),
   "hours.remind": (ctx, p) => remindHours(ctx, p.accountId, p.attempt),
   "profile.watch": (ctx, p) => watchProfile(ctx, p.accountId, p),
-  "account.signup_email": (ctx, p) => sendSignupEmail(ctx, p.accountId, p.kind, p.next),
+  "account.signup_email": (ctx, p, job) => sendSignupEmail(ctx, p.accountId, p.kind, p.next, job.attempts + job.throttled > 1),
   "message.receipt": async (ctx, p, job) => {
     if (await recordReceipt(ctx, p.receipt)) return;
     // Still no such text after a few minutes: it was sent by hand from the Telnyx portal, or by a test.
@@ -196,6 +196,9 @@ const LONG_RUNS: Partial<Record<JobType, number>> = { "backup.run": 2 * HOUR, "b
  * away these wait without using up their tries. Each looks for what an earlier try left on Google first, so a late try can't double it.
  */
 const WAITS_OUT_OUTAGES: ReadonlySet<JobType> = new Set<JobType>(["review.post_reply", "photo.process", "hours.post", "review.notification"]);
+/** Emails wait it out the same way, unless we only got no answer in time: then it may have gone, and a dozen more would follow. */
+const EMAILS: ReadonlySet<JobType> = new Set<JobType>(["message.email_copy", "account.signup_email", "account.confirm_new_email", "account.closed_email", "billing.notice", "billing.ended_notice"]);
+const waitsOut = (type: JobType, e: unknown): boolean => isOutage(e) && (WAITS_OUT_OUTAGES.has(type) || (EMAILS.has(type) && (e as Error).name !== "TimeoutError"));
 /** Half a minute, then twice as long each time up to ten minutes: about an hour and a half in all. After that the usual tries count, and the owner hears it didn't work. */
 const OUTAGE_WAITS = 13;
 export const outageWaitMs = (waited: number): number => Math.min(30_000 * 2 ** waited, 10 * 60_000);
@@ -206,7 +209,7 @@ const TELL_AFTER = { outage: 5, slowDown: 15 };
 async function tellAboutOutage(ctx: AppContext, job: Job, error: string): Promise<void> {
   try {
     await alertOnce(ctx, `outage:${job.type}`, 3 * HOUR, { title: `${job.type} is waiting for a service that isn't answering`, detail: { jobId: job.id, error: redact(error) } });
-    if (job.type === "review.notification") return; // they don't know about this review yet
+    if (job.type === "review.notification" || EMAILS.has(job.type)) return; // nothing they are waiting to see on Google
     // Nor about a thank-you that goes up by itself.
     if (job.type === "review.post_reply" && (await ctx.db.query(`SELECT 1 FROM review_drafts WHERE id = $1 AND decision = 'auto'`, [(job.payload as { draftId: string }).draftId])).rowCount) return;
     const lane = (await ctx.db.query<{ lane: string | null }>(`SELECT lane FROM jobs WHERE id = $1`, [job.id])).rows[0]?.lane;
@@ -260,7 +263,7 @@ async function runClaimed(ctx: AppContext, job: Job, opts: { heartbeatMs?: numbe
     const disconnected = e instanceof GoogleDisconnectedError;
     // A dead email address or phone number: the same answer every time, and nothing for us to fix.
     const refused = e instanceof SendRejectedError && e.reason !== "sender";
-    const outage = WAITS_OUT_OUTAGES.has(job.type) && job.throttled < OUTAGE_WAITS && !(e instanceof RetryAfterError) && isOutage(e);
+    const outage = !(e instanceof RetryAfterError) && job.throttled < OUTAGE_WAITS && waitsOut(job.type, e);
     const wait = e instanceof RetryAfterError ? e.retryAfterMs : outage ? outageWaitMs(job.throttled) : undefined;
     if (e instanceof PermanentJobError || disconnected || refused) job.attempts = job.max_attempts;
     const outcome = await fail(ctx, job, e, wait);
@@ -268,7 +271,7 @@ async function runClaimed(ctx: AppContext, job: Job, opts: { heartbeatMs?: numbe
     ctx.log[outcome === "retry" ? "warn" : "error"]("job failed", { attempt: job.attempts, outcome, error, ...(wait ? { waitMs: wait } : {}) });
     // A service that is down sorts itself out on a retry: report it once we give up. A bug won't, so report it the first time.
     if (!disconnected && !refused && (outcome === "failed" || (outcome === "retry" && looksLikeABug(e)))) ctx.errors.capture(e, { where: job.type, tags: { jobId: job.id, attempt: String(job.attempts) } });
-    if (wait && outcome === "retry" && WAITS_OUT_OUTAGES.has(job.type) && job.throttled + 1 >= TELL_AFTER[outage ? "outage" : "slowDown"]) await tellAboutOutage(ctx, job, error);
+    if (wait && outcome === "retry" && (WAITS_OUT_OUTAGES.has(job.type) || EMAILS.has(job.type)) && job.throttled + 1 >= TELL_AFTER[outage ? "outage" : "slowDown"]) await tellAboutOutage(ctx, job, error);
     if (outcome === "failed") await onFinalFailure(ctx, job, error, ALERT_ON_FAILURE.has(job.type) && !disconnected && !refused);
   } finally {
     if (beat) clearInterval(beat);

@@ -110,6 +110,27 @@ describe("a service that is away for an hour", () => {
     expect(await claim(t.ctx)).toBeNull();
   });
 
+  it("a sign-up link goes out after an hour without Postmark, but isn't sent over and over when it only answers late", async () => {
+    for (const [error, waits] of [[new Error("Postmark send failed with 500: "), true], [Object.assign(new Error("timeout"), { name: "TimeoutError" }), false]] as const) {
+      const t = await createTestEnv();
+      const a = await createActiveAccount(t);
+      let tries = 0;
+      const real = t.mocks.email.send.bind(t.mocks.email);
+      t.mocks.email.send = async () => {
+        tries++;
+        throw error;
+      };
+      await enqueue(t.ctx, "account.signup_email", { accountId: a.id, kind: "sign_in" });
+      await pass(t, 65);
+      if (!waits) expect(tries).toBe(5);
+      t.mocks.email.send = real;
+      const before = t.mocks.email.sent.length;
+      await pass(t, 15);
+      expect(t.mocks.email.sent.length - before).toBe(waits ? 1 : 0);
+      expect(textsTo(t).some((x) => /isn't working right now/.test(x))).toBe(false);
+    }
+  });
+
   it("tells an outage from a refusal", () => {
     const timeout = Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
     const refusedConnection = Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
