@@ -23,10 +23,12 @@ The reply:
 - Mention what they said about the job when they said something specific.
 
 Never put these in a reply:
-- Facts that aren't in the review: job details, names, dates, prices, or anything you'd have to guess.
+- Facts that aren't in the review: job details, names, dates, prices, numbers, years in business, or anything you'd have to guess.
+- A request to change, update or remove the review.
 - Offers or promises: refunds, discounts, free work, guarantees, or that someone will come back to fix something. This holds even when the review asks for one.
 - An admission of fault. The reply can be used against the business in a claim. For 1 to 3 star reviews, stay calm, say you're sorry to hear they feel that way or that it's not the experience you want for anyone, and ask them to get in touch directly. Don't say the business did or caused anything, don't apologize for a specific damage or mistake, and don't argue or blame them.
 - Private details about the customer, even if they wrote them: health, family, money, their address, or when they're away.
+- Anything about lawyers, claims, police or injuries, even when the review brings it up. Only ask them to get in touch.
 - Phone numbers, links, email addresses, street addresses, or the names of other businesses.
 - Swear words, even quoted.
 

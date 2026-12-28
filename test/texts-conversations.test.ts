@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DAY, HOUR } from "../src/lib/time.js";
 import { enqueue } from "../src/queue/queue.js";
+import { CHECKIN_TEXT } from "../src/services/feedback.js";
 import { type OutboundKind, sendToOwner } from "../src/services/messaging.js";
 import { sendOptInPrompt } from "../src/services/onboarding.js";
 import { requireAccount } from "../src/services/accounts.js";
@@ -174,6 +175,50 @@ describe("two answers in one text", () => {
       expect(posted(t)).toEqual([]);
       expect(lastText(t)).toContain("We'll come back to your review draft after.");
     }
+  });
+});
+
+describe("with an hours question on top of a draft", () => {
+  it.each(["??", "\u{2764}\u{FE0F}", "who is this", "thanks"])("%s is answered about the hours, and YES changes the hours", async (x) => {
+    const { t, a, says } = await setup();
+    await review(t, a.id);
+    await says("closed Friday");
+    await says(x);
+    expect(lastText(t)).toContain("Still waiting: closed Friday, Dec 4. YES puts that on Google");
+    await says("yes");
+    expect([posted(t).length, t.mocks.google.specialHoursUpdates.length]).toEqual([0, 1]);
+  });
+});
+
+describe("a review that arrives right after the check-in question", () => {
+  async function asked() {
+    const s = await setup();
+    const messageId = await sendToOwner(s.t.ctx, s.a, { kind: "feedback_ask", body: CHECKIN_TEXT });
+    await s.t.ctx.db.query(`INSERT INTO owner_feedback (account_id, kind, asked_at, message_id) VALUES ($1, 'checkin', $2, $3)`, [s.a.id, s.t.clock.now(), messageId]);
+    await drain(s.t.ctx);
+    s.t.clock.advance(5000);
+    return s;
+  }
+
+  it("a quick YES is checked once, not over and over", async () => {
+    const { t, a, says } = await asked();
+    await review(t, a.id);
+    await says("yes", undefined, 20_000);
+    expect(lastText(t)).toContain("Just checking");
+    await says("yes", undefined, 20_000);
+    expect(posted(t)).toEqual([DRAFT]);
+  });
+
+  it("their words, once sorted out as the reply, take the YES from an hours question further up", async () => {
+    const { t, a, says } = await asked();
+    await review(t, a.id);
+    await says("closed Friday");
+    await says("Always a pleasure");
+    expect(lastText(t)).toContain("Text REVIEW or ANSWER");
+    await says("REVIEW");
+    expect(lastText(t)).toContain("I'll post this as your reply to Ann A.");
+    await says("YES");
+    expect([posted(t), t.mocks.google.specialHoursUpdates.length]).toEqual([["Always a pleasure"], 0]);
   });
 });
 

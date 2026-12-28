@@ -9,7 +9,7 @@ import { catchUpTrialReminder } from "./billing.js";
 import { alertOnce } from "./alerting.js";
 import { completeMobileChange, declineMobileChange, pendingMobileChange } from "./details.js";
 import { type Account, findByMobile, isServiceable, recordConsent } from "./accounts.js";
-import { answerAside, notToTheCaller } from "./asides.js";
+import { answerAside, followsMissedCall, notToTheCaller } from "./asides.js";
 import { logInbound, newestText, newestTextIfNotAQuestion, toldOfProfileChange, OPT_OUT_CHECK, sendHeldQuestion, sendToOwner } from "./messaging.js";
 import { noteFeedback, takeFeedback } from "./feedback.js";
 import { hitRateLimit } from "./ratelimit.js";
@@ -242,7 +242,9 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
   // Said to us, not to a customer: "who is this", "not now", "how do I cancel". The ones about the account itself are
   // answered whatever is going on, before anything can take them for feedback, a caption or a public reply.
   const plainText = !sms.media.length && !otherMedia && !saysPost(text) && !isYes(text) && !isNo(text) && !isSkip(text);
-  const aside = plainText ? asideOf(text) : null;
+  // A heart or a "." with an hours question on top would otherwise be answered as if it were about the review.
+  const wordless = plainText && text !== "" && !/[\p{L}\p{N}]/u.test(text) && (await hoursOnTop(ctx, account)) !== null;
+  const aside = plainText ? (asideOf(text) ?? (wordless ? "confused" : null)) : null;
   if (aside === "cancel_which" && (await takeBackPhoto(ctx, account))) return photoTakenBack(ctx, account);
   if (aside && ["cancel_how", "cancel_which", "who", "person", "how", "account"].includes(aside) && (await answerAside(ctx, account, aside, text, helpText(ctx)))) return "aside";
 
@@ -337,19 +339,27 @@ async function routeInbound(ctx: AppContext, account: Account, sms: InboundSms, 
   }
   // Owner tools come before captions and drafts: LINK or "closed Friday" is never a caption or a review reply.
   if (await handleLinkText(ctx, account, text)) return "link";
+  const waits = await hasAwaitingDraft(ctx, account.id);
+  const answers = isYes(text) || isSkip(text) || isNo(text);
+  // A reply to a customer, even one typed while a photo was on its way or a caller was ringing.
+  const forReview = waits && (saysPost(text) || looksLikeLateReply(text, ""));
+  const forDraft = answers || (changeRequest(text) !== null && !/^(?:please )?(?:tell|ask)\b/i.test(text));
+  const readable = parseHours(text, localToday(ctx, account)) !== null;
+  if (!readable && !forReview && !isTapback(text) && !catchUpWord(text)) {
+    // "On my way": meant for the caller they've just been told about. A one-word answer to something waiting is asked about below.
+    if (!(forDraft && (await somethingWaits(ctx, account))) && !isLooseYes(text) && (await followsMissedCall(ctx, account))) {
+      if (!answers && (await attachCaptionToRecentPhoto(ctx, account, text))) return "photo";
+      await notToTheCaller(ctx, account);
+      return "other";
+    }
+    // Half of an hours change with a draft waiting: "closed Christmas and maybe Saturday". Hardly a reply to a customer.
+    if (waits && !forDraft && mentionsHours(text) && !soundsLikeAReply(text, "")) return explainHours(ctx, account, "I haven't changed anything.");
+  }
   const hours = await handleHoursText(ctx, account, text, messageId, unsure);
   if (hours) return hours;
 
   // A phone often sends a photo and its words as two texts. Words right after an uncaptioned photo describe the photo.
-  // Not a reply to a customer typed while the photo was on its way.
-  const waits = await hasAwaitingDraft(ctx, account.id);
-  const forReview = waits && (saysPost(text) || looksLikeLateReply(text, ""));
-  if (!isYes(text) && !isSkip(text) && !isNo(text) && !isTapback(text) && !catchUpWord(text) && !forReview && (await attachCaptionToRecentPhoto(ctx, account, text))) return "photo";
-  // "On my way": meant for the caller they've just been told about. Not a one-word answer to a draft, which is asked about below.
-  const forDraft = isYes(text) || isSkip(text) || isNo(text) || (changeRequest(text) !== null && !/^(?:please )?(?:tell|ask)\b/i.test(text));
-  if (!isTapback(text) && !catchUpWord(text) && !forReview && !(waits && forDraft) && !(isLooseYes(text) && !waits) && (await notToTheCaller(ctx, account))) return "other";
-  // Half of an hours change with a draft waiting: "closed Christmas and maybe Saturday". Hardly a reply to a customer.
-  if (waits && !saysPost(text) && mentionsHours(text) && !soundsLikeAReply(text, "") && !forDraft) return explainHours(ctx, account, "I haven't changed anything.");
+  if (!answers && !isTapback(text) && !catchUpWord(text) && !forReview && (await attachCaptionToRecentPhoto(ctx, account, text))) return "photo";
 
   if (await handleOwnerDecision(ctx, account, text, unsure)) return "decision";
   if (isTapback(text)) return "other"; // a reaction to one of our texts, with nothing waiting

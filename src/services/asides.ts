@@ -75,7 +75,7 @@ export async function answerAside(ctx: AppContext, account: Account, aside: Asid
       return how ? say(`${how}${still}`) : w ? say(`Nothing has been posted. ${w.line}`) : false;
     }
     case "confused":
-      if (w?.kind === "hours") return false; // hours.ts spells the change out again
+      if (w?.kind === "hours" && !(await reviewWaiting(ctx, account.id))) return false; // hours.ts spells the change out again
       return w ? say(`${w.line} Text HELP for everything I can do.`) : say(help, "help");
   }
 }
@@ -103,14 +103,18 @@ async function undoHowTo(ctx: AppContext, account: Account, text: string): Promi
 const CALL_ANSWER_MS = 12 * 3600_000;
 const NOT_TO_CALLER = "That only came to me.";
 
+/** Whether the last thing they read was a missed-call alert, or our word that the caller can't see their answer to one. */
+export async function followsMissedCall(ctx: AppContext, account: Account): Promise<boolean> {
+  const last = await newestText(ctx, account.id);
+  return last !== null && (last.kind === "missed_call" || last.body.startsWith(NOT_TO_CALLER)) && ctx.clock.now().getTime() - last.at.getTime() <= CALL_ANSWER_MS;
+}
+
 /**
  * "On my way", straight after a missed-call alert. The owner may think the caller gets it. Nobody but the owner ever hears
  * from us, so say so and give the number again: a caller left waiting is a lost job.
  */
-export async function notToTheCaller(ctx: AppContext, account: Account): Promise<boolean> {
-  const last = await newestText(ctx, account.id);
-  if (!last || (last.kind !== "missed_call" && !last.body.startsWith(NOT_TO_CALLER)) || ctx.clock.now().getTime() - last.at.getTime() > CALL_ANSWER_MS) return false;
-  if (await hitRateLimit(ctx, `to_caller:${account.id}`, MORE_THAN_ENOUGH, DAY)) return true;
+export async function notToTheCaller(ctx: AppContext, account: Account): Promise<void> {
+  if (await hitRateLimit(ctx, `to_caller:${account.id}`, MORE_THAN_ENOUGH, DAY)) return;
   const r = await ctx.db.query<{ caller: string }>(`SELECT caller FROM calls WHERE account_id = $1 AND alerted_at IS NOT NULL ORDER BY alerted_at DESC LIMIT 1`, [account.id]);
   const number = callbackNumber(r.rows[0]?.caller === account.mobile ? null : r.rows[0]?.caller);
   const w = await waiting(ctx, account);
@@ -119,5 +123,4 @@ export async function notToTheCaller(ctx: AppContext, account: Account): Promise
     body: `${NOT_TO_CALLER} The caller can't see it, and I never text your customers. ${number ? `Call or text them at ${number}.` : "Call them back from your phone."}${w ? `\n\n${w.line}${w.kind === "review" ? " If that was your reply to the review, text it again starting with POST:" : ""}` : ""}`,
     containsApiContent: Boolean(w),
   });
-  return true;
 }

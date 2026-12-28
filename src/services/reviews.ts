@@ -654,6 +654,8 @@ export async function handleOwnerDecision(ctx: AppContext, account: Account, tex
       await sendToOwner(tc, account, { kind: "info", body: `Your YES came in first, so I'm posting the draft reply to ${who}'s review. You can change it later in the Google Maps app.`, containsApiContent: true });
       return;
     }
+    // Now the last question they were asked, so a YES is for this one and not for a question about their hours further up.
+    await tc.db.query(`UPDATE hours_requests SET yielded_at = $2 WHERE account_id = $1 AND status = 'awaiting' AND yielded_at IS NULL`, [account.id, now]);
     await sendToOwner(tc, account, { kind: "info", body: readBack, containsApiContent: who !== "the customer" && who !== "a customer" });
     if (!draft.expires_at || draft.expires_at.getTime() < expiresAt.getTime()) await enqueue(tc, "review.expire", { draftId: draft.id }, { runAt: expiresAt });
   });
