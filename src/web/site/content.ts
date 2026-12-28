@@ -489,7 +489,7 @@ export function faqs(f: SiteFacts): FaqGroup[] {
           home: true,
           a: [
             `Text CANCEL or STOP, or use the cancel button on the website. By text, we stop texting and posting at once. The account closes ${f.stopGraceDays} days later, or just before your next charge if that's sooner. Text START before then to keep it.`,
-            "On the website it closes right away.",
+            "On the website it closes right away. Either way the service stops then, even if you've paid for more time. To keep it until the end of what you've paid for, sign in, open Manage billing and cancel there instead.",
             "Replies and photos already on Google stay there. They're yours.",
           ],
         },

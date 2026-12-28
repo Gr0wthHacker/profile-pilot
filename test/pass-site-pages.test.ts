@@ -82,6 +82,8 @@ describe("terms, privacy and prices against what the app does", () => {
     expect(terms).toContain("If your line gets more than 10 hours of calls in a calendar month, it takes no more messages until the next month. We still tell you who called.");
     expect(terms).toContain("If you dispute a charge with your bank, we stop drafting and posting while it's looked into.");
     expect(await on.text("/pricing")).toContain("Can I change plans later?");
+    // STOP and the web page close the account there and then. Only Stripe's portal, set to cancel at the end of the period, keeps what was paid for.
+    for (const url of ["/terms", "/questions"]) expect(await on.text(url), url).toContain("even if you've paid for more time");
     const off = await site();
     expect(await off.text("/terms")).not.toContain("hours of calls");
     expect(await off.text("/pricing")).toContain("Can I change between monthly and yearly later?");

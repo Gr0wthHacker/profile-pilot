@@ -300,7 +300,7 @@ ${faqItems([
 <section class="band ink" id="leaving"><div class="wrap split top">
 <div><h2>Leaving is one text</h2>
 <p>Text CANCEL or STOP and we stop texting and posting at once. The account closes ${f.stopGraceDays} days later, or just before your next charge if that's sooner. Changed your mind? Text START before then and your account carries on.</p>
-<p>You can also cancel on the website, and that closes it right away.</p>${f.calls ? html`<p>On Pilot + Calls, your line keeps taking messages until the account closes, and those come by email. Then we send the code that turns forwarding off. Until you dial it, callers hear that the line can't take a message. Dial it soon: after 60 days we give the number up, and calls could reach someone else.</p>` : ""}</div>
+<p>You can also cancel on the website, and that closes it right away. Paid up and want to use the rest first? Cancel under Manage billing instead, and it runs to the end of the month or year you paid for.</p>${f.calls ? html`<p>On Pilot + Calls, your line keeps taking messages until the account closes, and those come by email. Then we send the code that turns forwarding off. Until you dial it, callers hear that the line can't take a message. Dial it soon: after 60 days we give the number up, and calls could reach someone else.</p>` : ""}</div>
 <div><h3>When the account closes</h3>${list(["We remove our access to your Google profile.", "Your subscription is cancelled.", "Stored photos, review text and drafts are deleted.", "Replies and photos already on Google stay there."])}</div>
 </div></section>
 ${closing(f)}`;
